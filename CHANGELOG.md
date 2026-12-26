@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- [Serve your own WebSocket](docs/server.md) with `createHub` from `eventradio/server`. It publishes to the same event map the client uses, checks every join and closes clients that read too slowly or send too much. There are recipes for Bun, Node.js, Deno and Cloudflare Durable Objects.
+- Turn on `history` to number the changes of each channel. An `ordered` channel can then replay what it missed or load a snapshot over HTTP. A shared store can replace the memory.
+- Send server-sent events with `createStream` from `eventradio/server/sse`. It returns a standard `Response` and continues from `Last-Event-ID`. It says so when the history no longer reaches back.
+- Nothing changes for existing programs. There are no new runtime dependencies.
+
 ## 0.5.0
 
 - [Show live values and status](docs/recipes.md#framework-bindings) with Vue refs, Svelte stores, Solid accessors and Angular signals. Use the matching event binding when you need every event instead of the latest value.

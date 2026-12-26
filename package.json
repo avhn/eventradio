@@ -1,6 +1,6 @@
 {
   "name": "eventradio",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Typed live events for web and mobile apps, with a WebSocket hub and event streams for your server. Share connections and recover gaps in numbered streams.",
   "license": "MIT",
   "author": "Mert Dede",
