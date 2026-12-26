@@ -14,6 +14,9 @@ import type {
 } from "./types.js";
 
 export { fakeClock, type FakeClock } from "./fake-clock.js";
+export { record, type RecordedInput, type Recording } from "./recording.js";
+export { replay } from "./playback.js";
+export { faults, type Fault, type FaultPlan } from "./faults.js";
 
 /** Keep a peer after it stops to send late answers in a test.
  * @example
