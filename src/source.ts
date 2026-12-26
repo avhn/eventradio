@@ -1,0 +1,371 @@
+import { handles, closed, type Host } from "./channel.js";
+import { list, reporter, type Run } from "./list.js";
+import type { Definition, Plan } from "./rules.js";
+import { delay, settings } from "./time.js";
+import type { Adapter, Attempt, Connection, Link, Online, Sink, Stop } from "./types.js";
+
+export const disconnected: Connection = { phase: "idle", failures: 0, ready: 0, retryAt: null };
+const ended: Connection = { ...disconnected, phase: "ended" };
+// Devices correct their clocks by small steps. Only a larger one leaves the elapsed time unknown.
+const slack = 1000;
+
+type Phase = Connection["phase"];
+export function entries<T>(map: Readonly<Record<string, T>>): [string, T][] {
+  return Reflect.ownKeys(map).map((name) => {
+    const field = Object.getOwnPropertyDescriptor(map, name)!;
+    if (typeof name !== "string" || !name || !("value" in field))
+      throw new TypeError("Use plain values and nonempty names.");
+    return [name, map[name]!];
+  });
+}
+
+export function bind(name: string, spec: Definition, run: Run) {
+  const adapter = spec["eventradio.v1.adapter"];
+  const owned = adapter?.owner === "owned";
+  function invalid(event?: string): never {
+    throw new TypeError(`${name}${event ? `.${event}` : ""}: Use a compatible source or rule.`);
+  }
+  if ((!owned && adapter?.owner !== "borrowed") || typeof adapter.create !== "function") invalid();
+  const policy = settings(name, spec.policy);
+  const { clock } = run;
+  const report = reporter(run, name);
+  const watchers = list(run, report);
+  const slots: Host["slots"] = new Set();
+  let factory: ReturnType<Adapter["create"]> | undefined;
+  let current: AbortController | undefined,
+    interval: AbortController | undefined,
+    link: Link | undefined,
+    join: ((sink: Sink) => Stop) | undefined,
+    snapshot = disconnected;
+  let ready = 0,
+    failures = 0,
+    bypass = true,
+    refresh = false;
+  let localAt = -Infinity,
+    serverAt = -Infinity,
+    minimum = 0;
+  let deadline = Infinity,
+    stable = Infinity,
+    rebuildAt = Infinity;
+  let explicit = false,
+    probing = false,
+    evidence = false;
+  let last = -Infinity,
+    wakeAt = Infinity,
+    cancel: Stop | undefined;
+  let checking = false,
+    joining = 0,
+    retiring = false,
+    reconcile = false;
+
+  function terminal() {
+    return closed[snapshot.phase];
+  }
+  function show(phase: Phase, defer = false) {
+    const retryAt = phase === "waiting" ? Math.max(localAt, serverAt) : null;
+    if (
+      snapshot.phase === phase &&
+      snapshot.ready === ready &&
+      snapshot.failures === failures &&
+      snapshot.retryAt === retryAt
+    )
+      return;
+    snapshot = { phase, ready, failures, retryAt };
+    watchers.mark();
+    if (!defer) watchers.flush();
+  }
+  function wanted(held?: boolean) {
+    for (const slot of slots) if (slot.wants(held)) return true;
+    return false;
+  }
+  function schedule(): void {
+    if (joining) return;
+    let due = Infinity;
+    if (!run.dead && !run.paused && !terminal()) {
+      due = Math.min(deadline, rebuildAt, snapshot.retryAt ?? Infinity, stable);
+      let settled = failures && evidence && interval && stable === Infinity;
+      for (const slot of slots) {
+        due = Math.min(due, slot.due(!!join && rebuildAt === Infinity));
+        if (settled && slot.wants() && slot.health().phase !== "active") settled = false;
+      }
+      if (settled) {
+        failures = 0;
+        bypass = true;
+        show(snapshot.phase);
+        return schedule();
+      }
+    }
+    if (due === wakeAt) return;
+    cancel?.();
+    wakeAt = due;
+    cancel = undefined;
+    if (due !== Infinity) {
+      const stop = clock.after(Math.max(0, due - clock.now()), () => {
+        if (stop !== cancel) return;
+        wakeAt = Infinity;
+        update(true);
+      });
+      cancel = stop;
+    }
+  }
+  function check() {
+    if (!run.dead && !run.paused) {
+      const now = clock.now();
+      if (now >= deadline || now < last - slack || (!checking && now >= wakeAt)) update();
+      else last = Math.max(last, now);
+    }
+    return !run.dead && !run.paused;
+  }
+  function beat() {
+    if (deadline !== Infinity && !explicit) {
+      probing = false;
+      deadline = last + policy.silenceMs;
+    }
+    // Settle the first receipt after it enters the channel gate. A watcher can send another.
+    const settle = deadline < wakeAt || (!evidence && failures && stable === Infinity);
+    evidence = true;
+    return settle ? schedule : undefined;
+  }
+  function rebuild(serial = ready) {
+    if (ready !== serial || !owned || !interval || rebuildAt !== Infinity || run.dead || run.paused)
+      return;
+    rebuildAt = clock.now() + policy.keepMs;
+    show("rebuilding");
+    schedule();
+  }
+  function cleanup(link?: Link) {
+    try {
+      link?.stop();
+    } catch (cause) {
+      report("adapter", undefined, cause);
+    }
+  }
+  function retire(phase: Phase, lostAll = false) {
+    const old = current,
+      online = interval,
+      previous = link;
+    interval = join = undefined;
+    const detach = phase !== "offline";
+    if (detach) current = link = undefined;
+    deadline = stable = rebuildAt = Infinity;
+    show(phase, true);
+    // Abort and leave callbacks may request another attempt before the old link has stopped.
+    retiring = true;
+    const pending: Stop[] = [];
+    for (const slot of slots) {
+      if (phase === "refused" || phase === "ended") pending.push(slot.retire(phase));
+      else if (slot.wants())
+        pending.push(
+          slot.retire("waiting", lostAll || (!!online && slot.health().phase !== "waiting")),
+        );
+      else if (slot.wants(true)) pending.push(slot.retire("idle"));
+    }
+    schedule();
+    online?.abort();
+    if (detach) old?.abort();
+    for (const finish of pending) finish();
+    if (detach) cleanup(previous);
+    watchers.flush();
+    retiring = false;
+    if (reconcile) {
+      reconcile = false;
+      update();
+    }
+  }
+  function fail(reason: Parameters<Attempt["fail"]>[0] | "timeout" | "adapter", cause?: unknown) {
+    if (!current || run.dead || run.paused) return;
+    if (reason === "refused" || reason === "unsupported" || reason === "complete") {
+      retire(reason === "refused" ? "refused" : "ended");
+      if (reason !== "complete") report(reason, undefined, cause);
+      return;
+    }
+    const now = clock.now();
+    refresh = reason === "refresh";
+    const credentials = refresh || reason === "now";
+    failures++;
+    localAt = now + (credentials && bypass ? 0 : delay(policy, failures, clock));
+    if (credentials) bypass = false;
+    serverAt = Math.max(serverAt, now + minimum);
+    retire(wanted() ? "waiting" : "idle", reason === "overflow" || reason === "decode");
+    report(credentials || reason === "retry" ? "transport" : reason, undefined, cause);
+  }
+  function open(now: number) {
+    const attempt = (current = new AbortController());
+    deadline = owned ? now + policy.connectTimeoutMs : Infinity;
+    function live() {
+      return attempt === current && check() && attempt === current;
+    }
+    const request: Attempt = {
+      signal: attempt.signal,
+      clock,
+      limits: policy.limits,
+      refresh,
+      live,
+      fail(reason, cause) {
+        if (live()) fail(reason, cause);
+      },
+      rebuild() {
+        if (live()) rebuild();
+      },
+      retryAfter(ms, from) {
+        if (!live()) return;
+        if (ms < 0 || !Number.isSafeInteger(ms)) return fail("decode");
+        if (from === "now") serverAt = Math.max(serverAt, clock.now() + ms);
+        else minimum = ms;
+      },
+      ready(acquire): Online {
+        const next = new AbortController();
+        function online() {
+          return next === interval && check() && next === interval;
+        }
+        if (!live() || interval) next.abort();
+        else {
+          interval = next;
+          join = acquire;
+          explicit = probing = evidence = false;
+          ready++;
+          deadline = owned ? last + policy.silenceMs : Infinity;
+          stable = failures ? last + policy.stableMs : Infinity;
+          show("open");
+          if (online()) update();
+        }
+        return {
+          signal: next.signal,
+          beat() {
+            if (online()) beat()?.();
+          },
+          expect(at) {
+            if (!owned || !online()) return;
+            explicit = true;
+            if (!Number.isSafeInteger(at) || at <= clock.now()) return fail("timeout");
+            deadline = at;
+            schedule();
+          },
+          down() {
+            if (!online()) return;
+            if (owned) fail("retry");
+            else retire(wanted() ? "offline" : "idle");
+          },
+        };
+      },
+    };
+    if (snapshot.phase !== "rebuilding") show("connecting");
+    schedule();
+    if (!live()) return;
+    try {
+      factory ??= adapter.create(host.scope);
+      if (!live()) return;
+      refresh = false;
+      const next = factory(request);
+      if (!live()) return cleanup(next);
+      link = next;
+      link.start();
+      if (live() && !owned && !interval) show("offline");
+    } catch (cause) {
+      if (live()) fail("adapter", cause);
+    }
+  }
+  function expire(now: number) {
+    const delta = now - last;
+    last = delta < -slack ? now : Math.max(last, now);
+    if (delta < -slack) {
+      localAt += delta;
+      serverAt += delta;
+      for (const slot of slots) slot.rebase(delta);
+      if (current) return fail("timeout");
+    }
+    if (now >= deadline && current) {
+      const probe = interval && link?.probe;
+      if (!probe || explicit || probing || now >= deadline + policy.answerTimeoutMs)
+        return fail("timeout");
+      probing = true;
+      deadline += policy.answerTimeoutMs;
+      const old = current;
+      try {
+        probe();
+      } catch (cause) {
+        if (old === current) fail("adapter", cause);
+      }
+    }
+  }
+  function update(timed = false) {
+    if (run.dead) {
+      watchers.clear();
+      factory = undefined;
+      return retire("ended");
+    }
+    if (terminal()) return;
+    if (retiring) {
+      reconcile = true;
+      return;
+    }
+    if (run.paused) return retire("paused");
+    const now = clock.now();
+    // A probe can receive a synchronous reply. Its answer deadline still applies.
+    if (checking) return expire(now);
+    checking = true;
+    expire(now);
+    for (const slot of slots) slot.tick(now);
+    if (now >= stable) stable = Infinity;
+    if ((timed || policy.keepMs) && now >= rebuildAt) retire(wanted() ? "rebuilding" : "idle");
+    checking = false;
+    if (run.dead || run.paused || terminal()) return;
+    if (!wanted()) {
+      if (!current || !wanted(true)) return retire("idle");
+    } else if (!current) {
+      if (now >= Math.max(localAt, serverAt)) return open(now);
+      else if (snapshot.phase === "rebuilding") deadline = serverAt;
+      else show("waiting");
+    } else {
+      // Synchronous join answers share the final deadline sweep.
+      joining++;
+      for (const slot of slots) {
+        if (!join || rebuildAt !== Infinity) break;
+        slot.join(join);
+      }
+      joining--;
+    }
+    schedule();
+  }
+  const host: Host = {
+    name,
+    scope: { signal: run.signal, clock },
+    run,
+    policy,
+    report,
+    slots,
+    keys: 0,
+    check,
+    schedule,
+    update,
+    beat,
+    rebuild,
+    terminal,
+    claim: spec.claim,
+    connected: () => !!current,
+    ready: () => ready,
+  };
+  const events = Object.create(null) as Record<string, unknown>;
+  for (const [event, definition] of entries(spec["eventradio.v1.source"])) {
+    const keyed = typeof definition === "object" && definition && "key" in definition;
+    const rule = (keyed ? definition.rule : definition) as Plan | ((raw: unknown) => unknown);
+    if (
+      typeof rule !== "function" &&
+      (typeof rule?.decode !== "function" || typeof rule["eventradio.v1.project"] !== "function")
+    )
+      invalid(event);
+    const handle = handles(host, event, rule, !!keyed);
+    if (keyed) {
+      if (typeof definition.key !== "function") invalid(event);
+      events[event] = (...args: never[]) => handle(definition.key(...args));
+    } else events[event] = handle();
+  }
+  return {
+    events,
+    update,
+    status: {
+      getSnapshot: () => (run.dead ? ended : snapshot),
+      subscribe: watchers.add,
+    },
+  };
+}

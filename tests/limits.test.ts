@@ -1,0 +1,271 @@
+import { expect, test } from "bun:test";
+import { createClient, latest, source, type Adapter, type Events, type Source } from "eventradio";
+import { local } from "eventradio/local";
+import { testSource } from "eventradio/testing";
+import { projection, type Writer } from "../src/rules.js";
+import { setup } from "./helper.js";
+
+const limits = { count: 3, bytes: 6, ageMs: 5 };
+
+test("a reentrant delivery charges the in-flight head and drains in arrival order", () => {
+  const options = setup();
+  const input = local({ n: Number }, limits);
+  const live = createClient({ bus: input.source }, options);
+  const { n } = live.events.bus;
+  const log: number[] = [];
+  n.on((value) => {
+    if (value === 1) {
+      input.emit("n", 2, 2);
+      input.emit("n", 3, 2);
+    }
+    if (value === 4) {
+      input.emit("n", 5, 2);
+      input.emit("n", 6, 3);
+    }
+    log.push(value);
+  });
+  input.emit("n", 1, 2);
+  expect(log).toEqual([1, 2, 3]);
+  input.emit("n", 4, 2);
+  expect(log).toEqual([1, 2, 3, 4]);
+  expect(options.errors.map((p) => p.code)).toEqual(["overflow"]);
+  expect(n.status.getSnapshot()).toMatchObject({ freshness: "stale", losses: 1 });
+  options.clock.advance(125);
+  input.emit("n", 7, 6);
+  expect(log.at(-1)).toBe(7);
+  live.end();
+});
+
+test("the work bound stops a chain that never queues more than one item", () => {
+  const options = setup();
+  const input = local({ n: Number }, limits);
+  const live = createClient({ bus: input.source }, options);
+  const log: number[] = [];
+  live.events.bus.n.on((n) => {
+    log.push(n);
+    if (n < 10) input.emit("n", n + 1, 1);
+  });
+  input.emit("n", 1, 1);
+  expect(log).toEqual([1, 2, 3]);
+  expect(options.errors.map((p) => p.code)).toEqual(["overflow"]);
+  live.end();
+});
+
+test("a long drain yields to the clock and drops the continuation after end", () => {
+  const options = setup();
+  const input = local({ n: Number });
+  const live = createClient({ bus: input.source }, options);
+  const log: number[] = [];
+  live.events.bus.n.on((n) => {
+    log.push(n);
+    if (n < 130) input.emit("n", n + 1);
+  });
+  input.emit("n", 1);
+  expect(log).toHaveLength(128);
+  expect(options.clock.pending()).toBe(1);
+  options.clock.advance(0);
+  expect(log).toHaveLength(130);
+  input.emit("n", 1);
+  live.end();
+  expect(options.clock.pending()).toBe(0);
+  expect(options.errors).toEqual([]);
+});
+
+test("the age deadline applies before a queued input can reach the decoder", () => {
+  const options = setup();
+  let checks = 0;
+  const input = local(
+    {
+      n: (raw: unknown) => {
+        checks++;
+        return Number(raw);
+      },
+    },
+    limits,
+  );
+  const live = createClient({ bus: input.source }, options);
+  const log: number[] = [];
+  live.events.bus.n.on((n) => {
+    log.push(n);
+    if (n === 1) {
+      input.raw("n", "2", 1);
+      options.clock.jump(5);
+    }
+  });
+  input.emit("n", 1, 1);
+  expect(log).toEqual([1]);
+  expect(checks).toBe(0);
+  expect(options.errors.map((p) => p.code)).toEqual(["overflow"]);
+  live.end();
+});
+
+test("default charges distinguish text, binary and other values and reject unsafe sizes", () => {
+  const options = setup();
+  const input = local({ note: String }, limits);
+  const live = createClient({ input: input.source }, options);
+  const log: string[] = [];
+  live.events.input.note.on((n) => log.push(n));
+  input.emit("note", "ab");
+  input.raw("note", new Uint8Array(6));
+  input.raw("note", new ArrayBuffer(6));
+  for (const raw of ["abc", new Uint8Array(7), {}, new ArrayBuffer(7)]) {
+    input.raw("note", raw);
+    options.clock.advance(30000);
+  }
+  for (const bytes of [0, NaN, -1, 1.2, 7, Number.MAX_SAFE_INTEGER + 1]) {
+    input.emit("note", "a", bytes);
+    options.clock.advance(30000);
+  }
+  expect(log).toHaveLength(3);
+  expect(options.errors.map((p) => p.code)).toEqual(Array.from({ length: 10 }, () => "overflow"));
+  live.end();
+});
+
+test("a promise or an absent decoder result breaks coverage and reports once", async () => {
+  const options = setup();
+  const result = Promise.reject(new Error("async"));
+  const wire = testSource({ sample: (raw: unknown): unknown => raw });
+  const live = createClient({ wire: wire.source }, options);
+  const log: unknown[] = [];
+  live.events.wire.sample.on((value) => log.push(value));
+  wire.at(0).open();
+  wire.raw("sample", result);
+  await result.catch(() => {});
+  expect(options.errors[0]?.message).toContain("synchronous");
+  options.clock.advance(125);
+  wire.raw("sample", undefined);
+  expect(log).toEqual([]);
+  expect(options.errors.map((p) => p.code)).toEqual(["decode", "decode"]);
+  live.end();
+});
+
+test("early data is a loss, not an implicit answer to a join", () => {
+  const options = setup();
+  const wire = testSource({ n: Number }, { holdAck: true, owner: "borrowed" });
+  const live = createClient({ feed: wire.source }, options);
+  const { n } = live.events.feed;
+  n.on(() => {});
+  wire.at(0).open();
+  wire.emit("n", 1);
+  expect(n.value.getSnapshot()).toBeUndefined();
+  expect(n.status.getSnapshot()).toMatchObject({ losses: 1, ready: 0 });
+  expect(options.errors[0]?.code).toBe("loss");
+  options.clock.advance(125);
+  expect(wire.at(0).joins).toHaveLength(2);
+  wire.at(0).joins[1]!.joined();
+  wire.emit("n", 2);
+  expect(n.value.getSnapshot()).toBe(2);
+  live.end();
+});
+
+test("overflow before ready marks all wanted channels stale without a join", () => {
+  const options = setup();
+  const wire = testSource({ n: latest(Number), m: Number });
+  const live = createClient({ wire: wire.source }, options);
+  const { n, m } = live.events.wire;
+  n.on(() => {});
+  m.on(() => {});
+  wire.at(0).fail("overflow");
+  for (const channel of [n, m])
+    expect(channel.status.getSnapshot()).toMatchObject({ freshness: "stale", losses: 1, ready: 0 });
+  expect(options.errors).toHaveLength(1);
+  live.end();
+});
+
+test("a projection can hold an input, replace state without an event, and lose authority", () => {
+  const options = setup();
+  const writers: Writer[] = [];
+  const plan = projection<number, string>({
+    decode: Number,
+    "eventradio.v1.project": () => ({
+      joined(writer) {
+        writers.push(writer);
+      },
+      input(value, writer) {
+        if (value !== 0) writer.publish(String(value), "current", value);
+      },
+    }),
+  });
+  const wire = testSource({ n: plan });
+  const live = createClient({ feed: wire.source }, options);
+  const { n } = live.events.feed;
+  const log: number[] = [];
+  n.on((value) => log.push(value));
+  wire.at(0).open();
+  wire.emit("n", 0);
+  const first = writers[0]!;
+  first.run(() => first.publish("seed", "stale"));
+  expect(n.value.getSnapshot()).toBe("seed");
+  expect(log).toEqual([]);
+  wire.emit("n", 1);
+  expect(log).toEqual([1]);
+  first.reserve(1);
+  options.clock.advance(5000);
+  expect(first.signal.aborted).toBe(true);
+  options.clock.advance(125);
+  first.publish("late", "current", 9);
+  first.lost();
+  expect(n.value.getSnapshot()).toBe("1");
+  expect(writers).toHaveLength(2);
+  expect(options.errors.map((p) => p.code)).toEqual(["overflow"]);
+  live.end();
+});
+
+test("configuration rejects invalid ranges, accessors and incompatible descriptors before opening", () => {
+  const adapter: Adapter = { owner: "owned", create: () => () => ({ start() {}, stop() {} }) };
+  for (const policy of [
+    { keepMs: -1 },
+    { maxKeys: 0 },
+    { joinTimeoutMs: 0 },
+    { limits: { ...limits, bytes: 0 } },
+    { retryMaxMs: 100 },
+    { silenceMs: Infinity },
+  ]) {
+    expect(() => createClient({ feed: source(adapter, { n: Number }, policy) })).toThrow(
+      RangeError,
+    );
+  }
+  let reads = 0;
+  expect(() =>
+    createClient({
+      feed: source(adapter, {
+        get n() {
+          reads++;
+          return Number;
+        },
+      }),
+    }),
+  ).toThrow();
+  expect(reads).toBe(0);
+  const fake: Source<Events> = { "eventradio.v1.source": { n: Number } };
+  expect(() => createClient({ fake })).toThrow(/compatible/);
+  expect(() =>
+    createClient({ feed: source(adapter, { n: { "eventradio.v1.projection": [1, 1] } }) }),
+  ).toThrow(/compatible/);
+  expect(() => createClient({ "": source(adapter, { n: Number }) })).toThrow();
+  const live = createClient({ ["__proto__"]: source(adapter, { ["__proto__"]: Number }) });
+  expect(Object.getPrototypeOf(live.events)).toBeNull();
+  expect(Object.getPrototypeOf(live.events.__proto__)).toBeNull();
+  live.end();
+});
+
+test("a replacement that expires during its proof check cannot publish current", () => {
+  const options = setup();
+  const input = local(
+    {
+      n: latest(Number, () => {
+        options.clock.jump(5);
+        return true;
+      }),
+    },
+    limits,
+  );
+  const live = createClient({ bus: input.source }, options);
+  const { n } = live.events.bus;
+  n.on(() => {});
+  input.emit("n", 1, 1);
+  expect(n.value.getSnapshot()).toBeUndefined();
+  expect(n.status.getSnapshot().freshness).toBe("stale");
+  expect(options.errors.map((p) => p.code)).toEqual(["overflow"]);
+  live.end();
+});
