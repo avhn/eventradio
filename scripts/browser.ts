@@ -1,0 +1,337 @@
+// Run after site:build. Use installed Chrome, or pass --firefox or --webkit for CI.
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium, firefox, webkit, type Browser, type Page } from "playwright-core";
+import { homepage } from "../package.json";
+import { serveSite } from "./serve.js";
+
+const engine = [firefox, webkit].find((item) => Bun.argv.includes(`--${item.name()}`));
+const root = join(import.meta.dir, "..");
+const site = serveSite();
+const errors: string[] = [];
+
+function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+async function open(browser: Browser, colorScheme: "light" | "dark", width: number) {
+  const page = await browser.newPage({
+    colorScheme,
+    reducedMotion: colorScheme === "dark" ? "reduce" : "no-preference",
+    viewport: { width, height: 844 },
+  });
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  page.on("response", (response) => {
+    if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
+  });
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url.startsWith(site.url)) return route.continue();
+    errors.push(`Unexpected request: ${url}`);
+    return route.abort();
+  });
+  await page.routeWebSocket(/.*/, (socket) => {
+    errors.push(`Unexpected socket: ${socket.url()}`);
+    return socket.close();
+  });
+  return page;
+}
+
+async function fits(page: Page, widths: number[]) {
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 844 });
+    const overflow = await page.evaluate(async () => {
+      await document.fonts.ready;
+      const html = document.documentElement;
+      return html.scrollWidth - html.clientWidth;
+    });
+    check(overflow === 0, `${page.url()} overflows by ${overflow}px at ${width}px.`);
+  }
+}
+
+async function code(page: Page) {
+  const tabs = page.getByRole("tab");
+  await tabs.first().focus();
+  for (const [i, file] of ["connect.ts", "listen.ts", "price.tsx"].entries()) {
+    if (i) await page.keyboard.press("ArrowRight");
+    check(
+      await tabs.nth(i).evaluate((tab) => tab === document.activeElement),
+      `Focus missed ${file}.`,
+    );
+    const expected = await Bun.file(join(root, "site", file)).text();
+    const panel = page.getByRole("tabpanel");
+    check(
+      (await panel.locator("code").textContent()) === expected,
+      `${file} differs from the code that runs.`,
+    );
+    check(await panel.locator(".keyword").count(), `No colors in ${file}.`);
+    await page.locator(".example button[data-copy]").click();
+    check(
+      (await page.locator("html").getAttribute("data-copied")) === expected,
+      `Copy changed ${file}.`,
+    );
+    await tabs.nth(i).focus();
+    const label = page.locator(".example button[data-copy]");
+    check((await label.innerText()) === "Copied", `No answer after copying ${file}.`);
+    await tabs.nth((i + 1) % 3).click();
+    check((await label.innerText()) === "Copy", "The answer moved to another tab.");
+    await tabs.nth(i).click();
+  }
+  await page.keyboard.press("ArrowRight");
+  check(
+    (await tabs.first().getAttribute("aria-selected")) === "true",
+    "The last tab did not wrap.",
+  );
+  await page.locator(".command button").click();
+  check(
+    (await page.locator("html").getAttribute("data-copied")) === "npm install eventradio",
+    "Copy missed the install command.",
+  );
+}
+
+async function demo(browser: Browser) {
+  const page = await open(browser, "light", 390);
+  await page.addInitScript(() => {
+    // Reproduce the same prices and retry delays. A random walk can return to its starting price.
+    let step = 0;
+    Math.random = () => ((++step * 37) % 101) / 101;
+    // Capture just what the example writes. No browser permissions or system clipboard needed.
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: (text: string) => {
+          document.documentElement.dataset.copied = text;
+          return Promise.resolve();
+        },
+      },
+    });
+  });
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(start + 10000);
+  await page.goto(site.url);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const heading = page.locator(".radio h2");
+  const log = page.getByRole("status");
+  const quotes = page.locator(".quotes strong");
+  const prices = () => quotes.allTextContents().then((values) => values.join(","));
+  const messages = page.locator(".messages");
+  const counts = (listeners: number, connections: number) =>
+    heading.filter({ hasText: `${listeners} listeners, ${connections} open connection` }).waitFor();
+  async function current() {
+    await counts(9, 2);
+    await page.locator('.app [data-state="current"]').nth(4).waitFor();
+    check(
+      (await page.locator('.radio [data-state="open"]').count()) === 2,
+      "One feed never opened.",
+    );
+  }
+  async function stale(count: number, values: string) {
+    await page
+      .locator('.app [data-state="stale"]')
+      .nth(count - 1)
+      .waitFor();
+    check((await prices()) === values, "A stale price changed or disappeared.");
+  }
+  await current();
+  await fits(page, [320, 360, 390, 740, 741, 820, 1024, 1280, 1920, 2560, 390]);
+  const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const light = await background();
+  await button("Switch to dark mode").press("Enter");
+  check((await background()) !== light, "The switch did not change the background.");
+  await page.reload();
+  await current();
+  check((await background()) !== light, "The theme was lost on reload.");
+  await button("Switch to light mode").click();
+  check((await background()) === light, "Could not return to light mode.");
+  const initial = await prices();
+  const news = await messages.innerText();
+  const last = await log.innerText();
+  await page.clock.runFor(3900);
+  check(
+    (await prices()) !== initial && (await log.innerText()) === last,
+    "Prices must move without making announcements.",
+  );
+
+  const before = await prices();
+  await page.locator("#install a").focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await counts(9, 1);
+  await stale(3, before);
+  check(
+    await button("Drop WebSocket").evaluate(
+      (control) => control === document.activeElement && control.matches(":focus-visible"),
+    ),
+    "Dropped keyboard focus during the retry.",
+  );
+  const retry = page.locator('.radio [data-state="waiting"]');
+  const countdown = await retry.innerText();
+  check(/retry in [1-4]s/.test(countdown), `No retry time: ${countdown}`);
+  await page.clock.runFor(1250);
+  await stale(3, before);
+  check(countdown !== (await retry.innerText()), "The retry did not count down.");
+  check((await messages.innerText()) !== news, "The inbox stopped with prices.");
+  check(
+    (await page.locator('.app [data-state="current"]').count()) === 2,
+    "Messages or notice went stale.",
+  );
+  await page.clock.runFor(4000);
+  await current();
+  await log.filter({ hasText: "current" }).waitFor();
+
+  const previous = await prices();
+  const activity = await messages.innerText();
+  await button("Restart server").click();
+  await counts(9, 0);
+  await stale(5, previous);
+  check((await messages.innerText()) === activity, "The restart erased activity.");
+  check((await retry.count()) === 2, "Both connections should retry.");
+  await page.clock.runFor(5100);
+  await current();
+
+  const old = await prices();
+  await button("Expire token").click();
+  await page.clock.runFor(100);
+  await stale(3, old);
+  await counts(9, 1);
+  await log.filter({ hasText: "expired" }).waitFor();
+  await page.clock.runFor(2600);
+  await current();
+  await page.locator(".log").filter({ hasText: "new token" }).waitFor();
+
+  const frozen = await prices();
+  await button("Pause tab").click();
+  await counts(9, 0);
+  await page.clock.runFor(12000);
+  await stale(5, frozen);
+  check(
+    (await page.locator('[data-state="paused"]').count()) === 2,
+    "The paused tab reopened a feed.",
+  );
+  await button("Resume tab").press("Space");
+  await current();
+
+  // A second press at the same place must undo the first one, not hit a different button.
+  const place = await button("Add component").boundingBox();
+  await button("Add component").click();
+  await counts(10, 2);
+  check(
+    JSON.stringify(await button("Remove component").boundingBox()) === JSON.stringify(place),
+    "The buttons moved under the pointer.",
+  );
+  await fits(page, [320, 820, 1280]);
+  await page.clock.runFor(2200);
+  check(
+    (await quotes.count()) === 4 &&
+      (await quotes.first().innerText()) === (await quotes.last().innerText()),
+    "The extra component missed the shared value.",
+  );
+  check((await page.locator(".signal g path").count()) === 10, "The mast missed a listener.");
+  await button("Remove component").click();
+  await current();
+  check((await quotes.count()) === 3, "The extra component stayed mounted.");
+
+  // Switch once while the socket can still queue a price, then during token refresh.
+  await button("Switch user").click();
+  await current();
+  await messages.filter({ hasText: "Bo" }).waitFor();
+  await page.evaluate(() => {
+    const demo = document.getElementById("demo")!;
+    new MutationObserver(() => {
+      if (/Ada|-1\.00|new token/.test(demo.textContent)) demo.dataset.leak = "true";
+    }).observe(demo, { subtree: true, childList: true, characterData: true });
+  });
+  await page.clock.runFor(5500);
+  check(
+    !(await page.locator("#demo").getAttribute("data-leak")),
+    "The old session reached the new one.",
+  );
+  check(
+    !(await page.locator("#demo").innerText()).includes("Ada"),
+    "Old activity survived the switch.",
+  );
+  await button("Expire token").click();
+  await page.clock.runFor(100);
+  await button("Switch user").click();
+  await current();
+  await page.clock.runFor(2500);
+  await messages.filter({ hasText: "Ada" }).waitFor();
+  check(
+    !/Bo\b|new token/.test(await page.locator("#demo").innerText()),
+    "An old token request survived the switch.",
+  );
+  await code(page);
+  await page.close();
+}
+
+async function documents(browser: Browser) {
+  const page = await open(browser, "dark", 1280);
+  const built = await readdir(join(root, "site/dist"));
+  const files = built.filter((file) => file.endsWith(".html"));
+  const targets = new Map<string, Set<string>>();
+  const links: { from: string; href: string }[] = [];
+  for (const file of files) {
+    await page.goto(site.url + file);
+    await fits(page, [320, 390, 820, 1280, 2560]);
+    if (file === "index.html") {
+      await page.getByRole("button", { name: "Switch to light mode" }).waitFor();
+      check(
+        await page.evaluate(() => document.fonts.check("600 24px Onest")),
+        "Onest did not load.",
+      );
+    } else if (file !== "404.html") {
+      check((await page.locator("article h1").count()) === 1, `Missing title: ${file}`);
+      check(await page.locator('aside a[aria-current="page"]').count(), `Missing menu: ${file}`);
+      check(await page.locator(".contents a").count(), `Missing contents: ${file}`);
+      await page.getByRole("link", { name: "Edit on GitHub" }).waitFor();
+    }
+    const ids = await page
+      .locator("[id]")
+      .evaluateAll((elements) => elements.map((item) => item.id));
+    check(new Set(ids).size === ids.length, `Duplicate id: ${file}`);
+    targets.set(file, new Set(ids));
+    for (const href of await page
+      .locator("a[href]")
+      .evaluateAll((elements) => elements.map((link) => link.getAttribute("href")!))) {
+      if (/^[a-z]+:/i.test(href)) continue;
+      links.push({ from: file, href });
+    }
+  }
+  const llms = await Bun.file(join(root, "site/dist/llms.txt")).text();
+  for (const [, href = ""] of llms.matchAll(/\]\(([^)]+)\)/g)) {
+    check(href.startsWith(homepage), `llms.txt: ${href} is not a page of this site.`);
+    links.push({ from: "llms.txt", href: `./${href.slice(homepage.length)}` });
+  }
+  for (const { from, href } of links) {
+    const url = new URL(href, site.url + from);
+    const target = url.pathname.slice(new URL(site.url).pathname.length) || "index.html";
+    check(url.href.startsWith(site.url) && built.includes(target), `${from}: no page for ${href}`);
+    if (url.hash)
+      check(
+        targets.get(target)?.has(decodeURIComponent(url.hash.slice(1))),
+        `${from}: no anchor for ${href}`,
+      );
+  }
+  console.log(`${files.length} pages, ${links.length} local links and anchors.`);
+  await page.close();
+}
+
+try {
+  const browser = await (engine ? engine.launch() : chromium.launch({ channel: "chrome" }));
+  try {
+    await demo(browser);
+    await documents(browser);
+    check(errors.length === 0, errors.join("\n"));
+    console.log(
+      `${engine?.name() ?? "Chrome"}: demo, keyboard, themes, layout and requests passed.`,
+    );
+  } finally {
+    await browser.close();
+  }
+} finally {
+  await site.stop();
+}

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>eventradio: live events for TypeScript apps</title>
+    <meta
+      name="description"
+      content="Share WebSocket and server-sent events across your app. Try a dropped connection, an expired token or a different user in a live TypeScript demo."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://avhn.github.io/eventradio/" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="preload" href="./onest-latin-600.woff2" as="font" type="font/woff2" crossorigin />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://avhn.github.io/eventradio/" />
+    <meta property="og:title" content="eventradio: live events for TypeScript apps" />
+    <meta
+      property="og:description"
+      content="Share WebSocket and server-sent events across your app. Drop a connection and see which values are still current."
+    />
+    <meta property="og:image" content="https://avhn.github.io/eventradio/og.png" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="640" />
+    <meta property="og:image:alt" content="eventradio: typed live events for web and mobile apps" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      try {
+        const theme = localStorage.getItem("eventradio-theme");
+        if (theme) document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+    <link rel="stylesheet" href="./site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap row">
+        <a class="brand" href="./"
+          ><img src="./favicon.svg" width="32" height="32" alt="" />eventradio</a
+        >
+        <nav aria-label="Main">
+          <a href="./guide.html">Guide</a>
+          <a href="./api.html">API</a>
+          <a class="repo" href="https://github.com/avhn/eventradio">GitHub</a>
+          <button id="theme" aria-label="Switch color scheme">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path class="moon" d="M20.6 14.5A9 9 0 0 1 9.5 3.4a9 9 0 1 0 11.1 11.1Z" />
+              <g class="sun">
+                <circle cx="12" cy="12" r="4" />
+                <path
+                  d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
+                />
+              </g>
+            </svg>
+          </button>
+        </nav>
+      </div>
+    </header>
+    <main id="main" class="wrap">
+      <div class="intro">
+        <h1>Live events for TypeScript apps</h1>
+        <p class="lead">
+          Your components share one WebSocket or one stream of server-sent events (SSE).
+          <span>Drop the WebSocket to see which values go stale.</span>
+        </p>
+        <div id="install">
+          <div class="command row">
+            <code>npm install eventradio</code><button data-copy=".command code">Copy</button>
+          </div>
+          <p>React is optional. <a href="./guide.html">Read the guide</a></p>
+        </div>
+      </div>
+      <div id="demo"></div>
+      <noscript>Turn on JavaScript to try the demo.</noscript>
+      <div class="details">
+        <section id="code">
+          <h2>Code from the demo</h2>
+          <div class="example"></div>
+          <p>
+            <a href="https://github.com/avhn/eventradio/blob/main/site/session.ts"
+              >See how the app connects both sources</a
+            >
+          </p>
+        </section>
+        <section id="features">
+          <h2>What eventradio handles</h2>
+          <ul>
+            <li>Checks incoming data with your decoder.</li>
+            <li>Shares a subscription until the last listener leaves.</li>
+            <li>Retries each failed connection separately.</li>
+            <li>Tracks which values are still current.</li>
+            <li>Clears values and listeners when you end a session.</li>
+          </ul>
+          <p>Socket.IO, push, polling, event ordering and replay are not available yet.</p>
+          <div id="numbers"></div>
+        </section>
+      </div>
+    </main>
+    <footer>
+      <div class="wrap row">
+        <span>eventradio, MIT license</span>
+        <nav aria-label="More">
+          <a href="./guide.html">Docs</a>
+          <a href="https://github.com/avhn/eventradio">GitHub</a>
+          <a href="https://www.npmjs.com/package/eventradio">npm</a>
+        </nav>
+      </div>
+    </footer>
+    <script type="module" src="./controls.ts"></script>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
