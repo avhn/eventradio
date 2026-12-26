@@ -46,7 +46,7 @@ export function dispatch(
     active: live,
     live() {
       if (!live()) return false;
-      if (clock.now() < deadline) return true;
+      if (run.now < deadline) return true;
       expired();
       return false;
     },
@@ -63,16 +63,18 @@ export function dispatch(
       publish(state, freshness, change);
       committed = false;
     },
-    run: (step) => enter(undefined, 1, step),
+    run(step) {
+      if (live()) enter(undefined, 1, step);
+    },
   };
+  // Call this right after a check that the subscription is live. That check read the clock.
   function enter(
     raw: unknown,
     bytes = size(raw),
     action?: Action,
-    until = clock.now() + limits.ageMs,
+    until = run.now + limits.ageMs,
     expire: Stop = overflow,
   ) {
-    if (!live()) return;
     if (
       !positive(bytes) ||
       ++steps > limits.count ||
@@ -105,7 +107,7 @@ export function dispatch(
         deadline = until;
         // Expiring a buffered snapshot breaks the entire opening, not just one route.
         expired = expire;
-        if (clock.now() >= deadline) return expired();
+        if (run.now >= deadline) return expired();
         if (typeof action === "object") {
           writer.problem(action[0]);
           action = action[1] || (raw == null ? noop : false);
@@ -158,6 +160,7 @@ export function dispatch(
     tick(now: number) {
       if (now < due || !queue || publishing()) return;
       due = Infinity;
+      run.now = clock.now();
       drain(...take());
     },
     stop() {

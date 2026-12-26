@@ -1,10 +1,12 @@
 import { heapStats } from "bun:jsc";
 import { expect, spyOn, test } from "bun:test";
-import { createClient, keyed, type Stop } from "eventradio";
+import { createClient, keyed, source, type Sink, type Stop } from "eventradio";
 import { local } from "eventradio/local";
 import { testSource } from "eventradio/testing";
+import { webSocket } from "eventradio/websocket";
 import { identity } from "../src/channel.js";
 import { setup } from "./helper.js";
+import { network } from "./wire.js";
 
 function rooms(holdAck: boolean) {
   const options = setup();
@@ -49,8 +51,9 @@ test("a late join after a retry never turns hot deliveries into scans of unrelat
   live.end();
 });
 
-test("a joined channel with no silence policy skips disabled clock checks", () => {
+test("a delivered value reads the clock once before its decoder and once after", () => {
   const time = setup();
+  const { make, sockets } = network();
   let reads = 0;
   const clock = {
     ...time.clock,
@@ -60,11 +63,62 @@ test("a joined channel with no silence policy skips disabled clock checks", () =
     },
   };
   const bus = local({ price: Number });
-  const live = createClient({ bus: bus.source }, { clock });
+  const feed = webSocket("wss://example.org/feed", { price: Number }, { make });
+  const live = createClient({ bus: bus.source, feed }, { clock });
   live.events.bus.price.on(() => {});
+  live.events.feed.price.on(() => {});
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message('{"event":"price","data":1}');
   reads = 0;
   bus.raw("price", "1");
-  expect(reads).toBeLessThanOrEqual(6);
+  expect(reads).toBe(2);
+  reads = 0;
+  // The socket checks its attempt before and after it reads the frame.
+  socket.message('{"event":"price","data":2}');
+  expect(reads).toBe(4);
+  live.end();
+});
+
+test("a value does not slip past a deadline that a slow cleanup crossed", () => {
+  const { clock, errors, onError } = setup();
+  const sinks = new Map<string, Sink>();
+  const seen: unknown[] = [];
+  const feed = source(
+    {
+      owner: "owned",
+      create: () => (attempt) => ({
+        start() {
+          attempt.ready((sink) => {
+            sinks.set(sink.event, sink);
+            sink.joined();
+            return () => {
+              if (sink.event === "slow") clock.jump(40);
+            };
+          });
+        },
+        stop() {},
+      }),
+    },
+    {
+      slow: Number,
+      price: (raw: unknown) => {
+        seen.push(raw);
+        return raw;
+      },
+    },
+    { keepMs: 5, silenceMs: 30 },
+  );
+  const live = createClient({ feed }, { clock, onError });
+  const { slow, price } = live.events.feed;
+  price.on(() => {});
+  slow.on(() => {})();
+  clock.jump(5);
+  // Receiving runs the cleanup that is due. It takes longer than the silence limit.
+  sinks.get("price")!.receive(1);
+  expect(seen).toEqual([]);
+  expect(errors.map(({ code }) => code)).toEqual(["timeout"]);
+  expect(live.status.feed.getSnapshot().phase).toBe("waiting");
   live.end();
 });
 

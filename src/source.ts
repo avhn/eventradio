@@ -180,11 +180,15 @@ export function bind(name: string, spec: Definition, run: Run) {
   }
   function check() {
     if (running()) {
-      const now = clock.now();
+      const now = (run.now = clock.now());
+      run.swept = false;
       run.guard?.(now);
       // Check every deadline, but avoid rewriting the same timestamp several times per event.
-      if (now >= deadline || now < last - slack || (!checking && now >= wakeAt)) update();
-      else if (now !== last) last = Math.max(last, now);
+      if (now >= deadline || now < last - slack || (!checking && now >= wakeAt)) {
+        update();
+        run.now = clock.now();
+        run.swept = true;
+      } else if (now !== last) last = Math.max(last, now);
     }
     return running();
   }

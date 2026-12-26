@@ -17,6 +17,10 @@ export interface Run extends Scope {
   paused: boolean;
   returning?: boolean | undefined;
   guard?: Controls["guard"];
+  /** The time of the last session check. Use it only until the next call into app code. */
+  now: number;
+  /** The last check ran cleanup or other due work, which can take longer than a deadline allows. */
+  swept: boolean;
   ticket: number;
   depth: number;
   jobs: Set<(wake?: boolean) => void>;

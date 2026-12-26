@@ -22,6 +22,8 @@ export function createClient<const M extends Readonly<Record<string, Source<Inpu
     ...scope,
     dead: false,
     paused: false,
+    now: 0,
+    swept: false,
     ticket: 0,
     depth: 0,
     jobs,

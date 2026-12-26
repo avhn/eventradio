@@ -1,7 +1,7 @@
 import { dispatch, type Action } from "./dispatch.js";
 import { list, noop, probe, type Probe, type Report, type Run } from "./list.js";
 import type { Plan } from "./rules.js";
-import { delay, type settings } from "./time.js";
+import { delay, size, type settings } from "./time.js";
 import type {
   Channel,
   Connection,
@@ -281,7 +281,7 @@ function channel(
       // A final diagnostic still goes through the decoder, but cannot restore erased state.
       if (notice && previous && demand && !run.dead) {
         const last = prepare(true);
-        last.enter(...notice);
+        if (last.writer.active()) last.enter(...notice);
         last.stop();
         work = undefined;
       }
@@ -409,12 +409,12 @@ function channel(
     let holding = false;
     function live() {
       if (lease !== current || !host.check() || lease !== current) return false;
-      if (joining !== Infinity && clock.now() >= joining) fault("timeout");
+      if (host.run.now >= joining) fault("timeout");
       return lease === current;
     }
     function deliver(
       raw: unknown,
-      bytes?: number,
+      bytes = size(raw),
       decoded?: Action,
       deadline?: number,
       expire?: Stop,
@@ -436,7 +436,7 @@ function channel(
           deadline -= earlier;
           expire = undefined;
         }
-        work.enter(raw, bytes, decoded, deadline, expire);
+        if (!host.run.swept || live()) work.enter(raw, bytes, decoded, deadline, expire);
       }
       settle?.();
     }
