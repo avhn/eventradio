@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+
+- Listen to a server you already run. `eventradio/graphql` follows GraphQL subscriptions over `graphql-transport-ws`. `eventradio/phoenix` joins Phoenix channels and Supabase Realtime. `eventradio/pusher` speaks Pusher protocol 7, the protocol that Laravel Reverb and Soketi serve. `eventradio/signalr` connects to ASP.NET Core SignalR hubs with JSON. See [Protocols](docs/protocols.md) for logins and limits.
+- Keep the listeners, status and bindings you use now. Listeners of one channel share one subscription, which is made again after a reconnect. Each source retries with back-off, can ask for new credentials after a refused login, marks values stale after a break and checks input with your decoders. All four work with `fromWorker` and `tabs`.
+- A server can refuse or end one channel while the others keep running.
+- Changed: a queue now holds 4096 items by default instead of 256. The limits of 262144 bytes and five seconds are the same. A busy server can pack more than 256 small messages into one frame.
+- Changed: tabs share a connection only with tabs that use the same relay format, and this version has a new one. While you deploy it, old and new tabs open one connection each.
+- Fixed: a server-sent events connection that ended after only a comment, a `retry` line or a blank line forgot its last event id. The next connection then started without `Last-Event-ID` and could miss events.
+- Fixed: a frame that a custom WebSocket or Socket.IO protocol splits into several values was charged in full for each value. A list that waited for a join or a slow listener could then report `overflow` too early.
+- Existing code needs no change. You pay for a new source only when you import it. The core grows by about 0.6 kB. There are no new runtime dependencies.
+
 ## 0.6.0
 
 - [Serve your own WebSocket](docs/server.md) with `createHub` from `eventradio/server`. It publishes to the same event map the client uses, checks every join and closes clients that read too slowly or send too much. There are recipes for Bun, Node.js, Deno and Cloudflare Durable Objects.
