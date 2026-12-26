@@ -1,4 +1,4 @@
-import type { Lifecycle, Options, Problem, Scope, Trace, TraceEntry } from "./types.js";
+import type { Decoder, Lifecycle, Options, Problem, Scope, Trace, TraceEntry } from "./types.js";
 
 export const noop = () => {};
 export type Report = (
@@ -88,6 +88,48 @@ export function probe(
 
 export const asynchronous = "Use a synchronous decoder.";
 
+let checked: WeakSet<object> | undefined;
+
+/** Remember a decoder that checks its own output before returning it. Reading then again
+ * could run an input getter outside the decoder's error handler.
+ * @example
+ * const count = synchronous(Number);
+ */
+export function synchronous(decode: Decoder<unknown>) {
+  (checked ??= new WeakSet()).add(decode);
+  return decode;
+}
+
+/** Reject asynchronous results without leaving an unhandled rejection.
+ * @example
+ * const pending = asyncResult(Promise.resolve(1));
+ */
+export function asyncResult(value: unknown, decode?: object): value is PromiseLike<unknown> {
+  if ((decode && checked?.has(decode)) || !thenable(value)) return false;
+  Promise.resolve(value).catch(noop);
+  return true;
+}
+
+let hints: WeakMap<object, string> | undefined;
+
+/** Read only a hint supplied by the decoder adapter, never a thrown object's properties.
+ * @example
+ * const hint = decodeHint(decodeError("Check the input against the schema."));
+ */
+export function decodeHint(cause: unknown) {
+  return hints?.get(cause as object);
+}
+
+/** Mark a hint as safe to show without inspecting arbitrary thrown values.
+ * @example
+ * const error = decodeError("Check the input against the schema.");
+ */
+export function decodeError(hint: string) {
+  const error = new TypeError(hint);
+  (hints ??= new WeakMap()).set(error, hint);
+  return error;
+}
+
 export function reporter(run: Run, source: string, trace?: Probe): Report {
   // Only block a cycle back to this source and handler.
   const reporting = new Set<Options["onError"]>();
@@ -97,7 +139,8 @@ export function reporter(run: Run, source: string, trace?: Probe): Report {
     const hint =
       (code === "unsupported" && typeof cause === "string") || cause === asynchronous
         ? cause
-        : `Check the ${code === "decode" ? "input" : code === "listener" ? "listener" : "source"}.`;
+        : (code === "decode" && decodeHint(cause)) ||
+          `Check the ${code === "decode" ? "input" : code === "listener" ? "listener" : "source"}.`;
     const message =
       code === "transport" && cause === undefined
         ? `${where} has no connection. Retrying.`

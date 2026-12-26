@@ -1,4 +1,4 @@
-import { asynchronous, noop, thenable, type Run } from "./list.js";
+import { asynchronous, asyncResult, type Run } from "./list.js";
 import type { Plan, Projector, Writer } from "./rules.js";
 import { positive, size } from "./time.js";
 import type { Limits, Problem, Stop } from "./types.js";
@@ -102,10 +102,7 @@ export function dispatch(
         if (typeof action === "function") action();
         else {
           const value = action ? raw : decode(raw);
-          if (thenable(value)) {
-            Promise.resolve(value).catch(noop);
-            return fault("decode", asynchronous);
-          }
+          if (asyncResult(value, action ? undefined : decode)) return fault("decode", asynchronous);
           if (!project) writer.publish(value, "unknown", value);
           else {
             if (!live()) return;

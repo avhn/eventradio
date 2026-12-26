@@ -17,6 +17,19 @@ export interface Gate {
   down(cause?: unknown): void;
   held?: Stop | undefined;
   update: Stop;
+  name: string;
+  report: Host["report"];
+  slots: Host["slots"];
+  prepare?: Stop | undefined;
+  borrow: Stop;
+}
+
+/** Read the binding shared by the attempts of a built-in adapter.
+ * @example
+ * const name = (attempt: Attempt) => gateOf(attempt).name;
+ */
+export function gateOf(attempt: Attempt) {
+  return (attempt as Attempt & { gate: Gate }).gate;
 }
 
 /** Keep a physical request slot until settlement, even if the request ignores abort.
@@ -24,7 +37,7 @@ export interface Gate {
  * const start = (attempt: Attempt) => hold(attempt);
  */
 export function hold(attempt: Attempt): Stop {
-  const { gate } = attempt as Attempt & { gate: Gate };
+  const gate = gateOf(attempt);
   function release() {
     if (gate.held !== release) return;
     gate.held = undefined;
@@ -47,7 +60,7 @@ export function entries<T>(map: Readonly<Record<string, T>>): [string, T][] {
 
 export function bind(name: string, spec: Definition, run: Run) {
   const adapter = spec["eventradio.v1.adapter"];
-  const owned = adapter?.owner === "owned";
+  let owned = adapter?.owner === "owned";
   function invalid(event?: string): never {
     throw new TypeError(`${name}${event ? `.${event}` : ""}: Use a compatible source or rule.`);
   }
@@ -60,6 +73,9 @@ export function bind(name: string, spec: Definition, run: Run) {
   const slots: Host["slots"] = new Set();
   const gate: Gate = {
     update,
+    name,
+    slots,
+    report,
     expect(at = clock.now() + policy.connectTimeoutMs) {
       explicit = true;
       if (!Number.isSafeInteger(at) || at <= clock.now()) return fail("timeout");
@@ -70,6 +86,14 @@ export function bind(name: string, spec: Definition, run: Run) {
       const lost = gate.buffered;
       retire(wanted() ? "offline" : "idle", "down");
       if (lost) report("loss", undefined, cause);
+    },
+    // A dedicated worker can identify its adapter only after the script starts.
+    borrow() {
+      if (interval || !owned) return;
+      owned = false;
+      deadline = Infinity;
+      show("offline");
+      schedule();
     },
   };
   let factory: ReturnType<Adapter["create"]> | undefined;
@@ -251,6 +275,7 @@ export function bind(name: string, spec: Definition, run: Run) {
   }
   function open(now: number) {
     const attempt = (current = new AbortController());
+    owned = adapter.owner === "owned";
     deadline = owned ? now + policy.connectTimeoutMs : Infinity;
     const live = () => attempt === current && check() && attempt === current;
     const request: Attempt & { gate: Gate; trace: Probe | undefined } = {
@@ -379,6 +404,8 @@ export function bind(name: string, spec: Definition, run: Run) {
       else if (snapshot.phase === "rebuilding") deadline = serverAt;
       else show("waiting");
     } else {
+      // A remote adapter needs the routes before the first frame can make it ready.
+      if (!join) gate.prepare?.();
       // Synchronous join answers share the final deadline sweep.
       joining++;
       for (const slot of slots) {

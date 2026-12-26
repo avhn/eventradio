@@ -1,4 +1,4 @@
-import { asynchronous, noop, thenable, type Report } from "./list.js";
+import { asynchronous, asyncResult, noop, type Report } from "./list.js";
 import { projection, source, type Projector, type Writer } from "./rules.js";
 import { positive, size } from "./time.js";
 import type { Decoder, Payload, Policy, Projection, Source, Stop, Store, Valid } from "./types.js";
@@ -122,8 +122,7 @@ function watch<R, T, N extends string>(
       if (!live()) return;
       if (!positive(charge) || charge > work.limits.bytes) return work.lost("overflow");
       const value = decode ? decode(snapshot) : snapshot;
-      if (thenable(value)) {
-        Promise.resolve(value).catch(noop);
+      if (asyncResult(value, decode)) {
         if (live()) work.lost("decode", asynchronous);
         return;
       }

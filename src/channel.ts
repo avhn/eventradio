@@ -43,12 +43,20 @@ export interface Host {
 }
 type Slot = ReturnType<typeof channel>;
 
-// Built-in inputs can pass an already checked value or an earlier buffer deadline.
-// Keep these arguments off receive, which an adapter can pass straight to a native API.
+// Built-in inputs can pass an already checked value, a deferred failure or an earlier
+// deadline. Keep these off receive, which can be passed straight to a native API.
 export interface Delivery extends Sink {
   trace?: Probe | undefined;
-  deliver(raw: unknown, bytes?: number, decoded?: boolean, deadline?: number, expire?: Stop): void;
+  deliver(
+    raw: unknown,
+    bytes?: number,
+    decoded?: boolean | Stop,
+    deadline?: number,
+    expire?: Stop,
+  ): void;
   needed(): boolean;
+  demand?: (active: boolean) => void;
+  skipped?: (loss: boolean) => void;
 }
 
 interface Identity {
@@ -157,7 +165,8 @@ function channel(
     joining = Infinity,
     retry = -Infinity,
     skipped = false;
-  let lease: AbortController | undefined,
+  let member: Delivery | undefined,
+    lease: AbortController | undefined,
     release: Stop | undefined,
     work: ReturnType<typeof dispatch> | undefined;
   function set(phase: Phase, freshness = health.freshness, loss = false) {
@@ -209,7 +218,7 @@ function channel(
     const old = lease,
       stop = release,
       previous = work;
-    lease = release = work = undefined;
+    member = lease = release = work = undefined;
     if (invalid) plan?.invalid?.();
     joining = hold = Infinity;
     const erase = phase !== "waiting";
@@ -286,17 +295,16 @@ function channel(
       health.freshness === "current",
     );
   }
-  function interrupt() {
-    if (skipped) return;
-    skipped = true;
-    set(health.phase, "stale", true);
-    trace?.("loss");
+  function interrupt(loss = true) {
+    if (skipped && loss && health.freshness === "stale") return;
+    skipped = loss;
+    set(health.phase, "stale", loss);
+    if (loss) trace?.("loss");
     notify();
   }
   function acquire(join: Join) {
-    if (lease || !slot.wants()) return;
+    if (lease || !slot.eligible()) return;
     const now = clock.now();
-    if (now < retry) return;
     retry = -Infinity;
     const ready = host.ready();
     const current = (lease = new AbortController());
@@ -309,7 +317,7 @@ function channel(
     function deliver(
       raw: unknown,
       bytes?: number,
-      decoded?: boolean,
+      decoded?: boolean | Stop,
       deadline?: number,
       expire?: Stop,
     ) {
@@ -334,6 +342,7 @@ function channel(
       ...(key !== undefined && { key }),
       signal: current.signal,
       deliver,
+      skipped: interrupt,
       receive: (raw, bytes) => deliver(raw, bytes),
       needed() {
         if (!live()) return false;
@@ -373,16 +382,23 @@ function channel(
           host.rebuild(ready);
         }
       }
-      if (lease === current) release = leave;
-      else leave();
+      if (lease === current) {
+        release = leave;
+        member = sink;
+        // The last listener can stop in the joining notification, before join runs.
+        if (!demand) sink.demand?.(false);
+      } else leave();
     } catch (cause) {
       if (live()) fault("adapter", cause);
     }
   }
   const slot = {
+    event,
+    key,
     health: () => health,
     value: () => value,
-    wants: (held?: boolean) => (demand > 0 || (held && hold !== Infinity)) && !closed[health.phase],
+    wants: (held = false) => (demand > 0 || (held && hold !== Infinity)) && !closed[health.phase],
+    eligible: (): boolean => slot.wants() && clock.now() >= retry,
     retire,
     due(canJoin: boolean) {
       return Math.min(
@@ -407,6 +423,7 @@ function channel(
       if (kind !== "status" && ++demand === 1) {
         hold = Infinity;
         skipped = false;
+        member?.demand?.(true);
         if (health.phase === "idle") {
           set("waiting");
           notify();
@@ -420,6 +437,7 @@ function channel(
           const old = work;
           work = undefined;
           hold = host.connected() ? clock.now() + policy.keepMs : -Infinity;
+          member?.demand?.(false);
           if (old?.stop() || health.phase === "recovering") interrupt();
           plan?.stop?.("interrupt");
           host.update();

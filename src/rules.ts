@@ -73,9 +73,15 @@ export function projection<T, S>(plan: Plan): Projection<T, S> {
   return plan as unknown as Projection<T, S>;
 }
 
-/** Use this when each event replaces the entire value. A failed check marks it stale.
+/** Use this when each event replaces the entire value. The decoder rejects invalid input.
+ * The optional predicate decides whether a decoded value is complete. A false result still
+ * reaches listeners but marks the value stale.
  * @example
- * const temperature = latest(Number, n => Number.isFinite(n));
+ * const temperature = latest((raw: unknown) => {
+ *   if (typeof raw !== "number" || !Number.isFinite(raw))
+ *     throw new TypeError("weather.temperature: Send a finite number.");
+ *   return raw;
+ * });
  */
 export function latest<T>(
   decode: Decoder<T> & Valid<T>,
