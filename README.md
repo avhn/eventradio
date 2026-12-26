@@ -8,15 +8,15 @@
   <a href="https://www.npmjs.com/package/eventradio"><img alt="npm" src="https://img.shields.io/npm/v/eventradio?color=0a7f7d"></a>
   <a href="https://github.com/avhn/eventradio/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/avhn/eventradio/ci.yml?branch=main&label=ci&color=0a7f7d"></a>
   <a href="https://github.com/avhn/eventradio/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/avhn/eventradio?color=0a7f7d"></a>
-  <a href="#size"><img alt="Core: 6.2 kB gzip" src="https://img.shields.io/badge/core-6.2%20kB%20gzip-0a7f7d"></a>
+  <a href="#size"><img alt="Core: 6.9 kB gzip" src="https://img.shields.io/badge/core-6.9%20kB%20gzip-0a7f7d"></a>
   <a href="#size"><img alt="Runtime dependencies: 0" src="https://img.shields.io/badge/dependencies-0-0a7f7d"></a>
 </p>
 
-**Share one subscription between the inbox and its unread badge.** Both can read the same count and see when it goes stale. If the mail socket drops, the other sources keep running.
+Use `live.events.mail.unread.on(showCount)` whether the count comes from a WebSocket, Socket.IO, server-sent events or polling. The inbox and its badge share one subscription. Both can see when the count goes stale.
 
-Use `live.events.mail.unread.on(showCount)` whether the count comes from a WebSocket, Socket.IO or polling. Change the source without changing the listener.
+If the mail connection drops, other sources keep running. If the server assigns a sequence number to each change, eventradio can [catch up after a gap](docs/ordered.md). You can [see what happened](docs/debugging.md) without logging messages.
 
-[Try the demo](https://avhn.github.io/eventradio/), [find your source](#size) or [start with a socket you already have](docs/moving.md).
+[Try the demo](https://avhn.github.io/eventradio/), [find your import](#size) or [start with a socket you already have](docs/moving.md).
 
 ## Install
 
@@ -87,61 +87,48 @@ There are two statuses. `live.status.mail` tells you about the connection. `unre
 | `current` | Show the value. Use `latest(count)` only if one event gives the entire count.                     |
 | `stale`   | Hide the old value or label it. Opening a new connection alone cannot fix it.                     |
 
-If the server sends changes such as “add one”, leave off `latest`. Fetch the full count again after a break. Watch `ready` for a join on a new connection and `losses` for breaks even on the same connection. Neither tells you how many messages you missed.
+If each event means “add one”, leave off `latest`. For unnumbered changes, fetch the full count after a break. Watch the channel's `ready` for a join on a new connection and `losses` for breaks even on the same connection. Neither counts missing messages.
+
+For [numbered changes](docs/ordered.md), use `ordered` with `mode: "dense"` for consecutive numbers or `"linked"` if each event names its predecessor. Both can replay missing changes or fetch a snapshot. `on` sees accepted changes. `value` holds `{ at, state }`.
+
+If numbers only increase, `"increasing"` drops repeats and keeps the last event. It cannot prove the value current.
 
 ## One connection for many components
 
 Create one client for the app or login. Pass a channel to each component that needs it. The first listener or value subscriber opens the source. The last one to leave gives the channel back after `keepMs` (100 ms by default). A quick remount can reuse the subscription. Calling a stop function twice is safe.
 
-For a feed with many rooms, use `keyed`. The two listeners below share one request for the harbor. A different station gets its own request on the same socket.
+For a count per folder, import `keyed` from `eventradio` and use `unread: keyed(latest(count))`. Listeners on `live.events.mail.unread("Inbox")` share a channel. `unread("Sent")` gets a separate one on the same socket.
 
-```ts
-import { createClient, keyed } from "eventradio";
-import { channels, webSocket } from "eventradio/websocket";
-
-function text(raw: unknown) {
-  if (typeof raw !== "string") throw new Error("Expected a weather warning.");
-  return raw;
-}
-
-const weather = webSocket(
-  "wss://weather.example/live",
-  { warning: keyed(text) },
-  { protocol: channels },
-);
-const live = createClient({ weather });
-const { warning } = live.events.weather;
-const stopLog = warning("harbor").on(console.log);
-const stopAlert = warning("harbor").on(console.warn);
-```
-
-With [`channels`](docs/api.md#channels), answer `{"join":"warning","key":"harbor","id":1}` with `{"type":"joined","id":1}` before sending data. Echo the actual request id. The default protocol sends nothing and accepts JSON like `{"event":"warning","key":"harbor","data":"Fog"}`.
-
-For a different format, [write a protocol](docs/recipes.md#your-own-protocol). Its `read` function can return several packets or ignore a frame. WebSocket gives it text or binary data. Socket.IO gives it `[name, ...args]`.
+The default protocol sends nothing and reads JSON like `{"event":"unread","key":"Inbox","data":3}`. If the server expects a join, pass `{ protocol: channels }` as the third argument to `webSocket`. [Echo the join id](docs/api.md#channels) before sending data or [write a protocol](docs/recipes.md#your-own-protocol) for your server.
 
 ## Size
 
-Choose the imports you need. Each row measures a separate minified browser bundle after gzip, without React. Shared code can appear in several rows. The last row measures two imports together.
+Choose the imports you need. Each row measures a separate minified bundle after gzip, without React. Shared code can appear in several rows. We measure the command for Node.js and the imports with the browser build.
 
-| Import                        |       Size | Use it to                                                                                                             |
-| ----------------------------- | ---------: | --------------------------------------------------------------------------------------------------------------------- |
-| `eventradio`                  | 6246 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                  |
-| `eventradio/websocket`        | 2382 bytes | [Listen on a WebSocket](#quick-start) with `webSocket(url, events)`.                                                  |
-| `eventradio/socket-io`        | 2445 bytes | [Borrow a socket](docs/moving.md) with `socketIO(socket, events)` or pass a factory.                                  |
-| `eventradio/sse`              | 2850 bytes | [Read an HTTP stream](docs/recipes.md#server-sent-events) with `sse(url, events)`.                                    |
-| `eventradio/poll`             | 1694 bytes | [Choose the next delay](docs/recipes.md#from-polling-to-server-sent-events) with `poll(request, events)`.             |
-| `eventradio/local`            |  416 bytes | [Send local events](#local-events) with `local(events)`.                                                              |
-| `eventradio/store`            |  966 bytes | [Read a snapshot](docs/recipes.md#borrowing-a-store) with `fromStore(store)`.                                         |
-| `eventradio/react`            | 1235 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                   |
-| `eventradio/resume`           |  908 bytes | [Follow a page or app](docs/recipes.md#returning-to-the-app) with `page` or `native(AppState)`.                       |
-| `eventradio/push`             |  916 bytes | [Listen for hints](docs/recipes.md#push-hints) with `push(listen, { audience })`.                                     |
-| `eventradio/push/worker`      |  462 bytes | [Forward a hint](docs/recipes.md#in-the-service-worker) with `handlePush` and `forwardPush`.                          |
-| `eventradio/query`            | 2178 bytes | [Refresh TanStack Query 5 keys](docs/recipes.md#refreshing-a-tanstack-query-key) with `refetch(channel, cache, key)`. |
-| `eventradio/testing`          | 1001 bytes | [Test a reconnect](#testing-without-a-network) with `testSource` and `fakeClock`.                                     |
-| `eventradio/testing/contract` | 7866 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                              |
-| `createClient` + `webSocket`  | 7642 bytes | Run the [quick start](#quick-start).                                                                                  |
+| Import                        |        Size | Use it to                                                                                                             |
+| ----------------------------- | ----------: | --------------------------------------------------------------------------------------------------------------------- |
+| `eventradio`                  |  6895 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                  |
+| `eventradio/websocket`        |  2410 bytes | [Listen on a WebSocket](#quick-start) with `webSocket(url, events)`.                                                  |
+| `eventradio/socket-io`        |  2468 bytes | [Borrow a socket](docs/moving.md) with `socketIO(socket, events)` or pass a factory.                                  |
+| `eventradio/sse`              |  2849 bytes | [Read an HTTP stream](docs/recipes.md#server-sent-events) with `sse(url, events)`.                                    |
+| `eventradio/poll`             |  1729 bytes | [Choose the next delay](docs/recipes.md#from-polling-to-server-sent-events) with `poll(request, events)`.             |
+| `eventradio/local`            |   429 bytes | [Send local events](#local-events) with `local(events)`.                                                              |
+| `eventradio/store`            |   988 bytes | [Read a snapshot](docs/recipes.md#borrowing-a-store) with `fromStore(store)`.                                         |
+| `eventradio/ordered`          |  3590 bytes | [Recover missing changes](docs/ordered.md) with `ordered(options)`.                                                   |
+| `eventradio/react`            |  1232 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                   |
+| `eventradio/resume`           |   909 bytes | [Follow a page or app](docs/recipes.md#returning-to-the-app) with `page` or `native(AppState)`.                       |
+| `eventradio/push`             |   937 bytes | [Listen for hints](docs/recipes.md#push-hints) with `push(listen, { audience })`.                                     |
+| `eventradio/push/worker`      |   462 bytes | [Forward a hint](docs/recipes.md#in-the-service-worker) with `handlePush` and `forwardPush`.                          |
+| `eventradio/query`            |  2209 bytes | [Refresh TanStack Query 5 keys](docs/recipes.md#refreshing-a-tanstack-query-key) with `refetch(channel, cache, key)`. |
+| `eventradio/trace`            |   934 bytes | [Keep a history of decisions](docs/debugging.md) with `createRecorder()`.                                             |
+| `eventradio/devtools`         |  5271 bytes | [Inspect a timeline](docs/debugging.md#open-the-panel) with `mountPanel(host, recorder)` or `panelPlugin(recorder)`.  |
+| `eventradio/mcp`              |  4684 bytes | [Serve a report](docs/debugging.md#share-a-report-over-mcp) with `serveTrace(read)`.                                  |
+| `eventradio/testing`          |  3981 bytes | [Test a reconnect](#testing-without-a-network) or [repeat a failure](docs/recipes.md#repeating-a-failure).            |
+| `eventradio/testing/contract` |  8540 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                              |
+| CLI                           | 17558 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                          |
+| `createClient` + `webSocket`  |  8313 bytes | Build a basic WebSocket client.                                                                                       |
 
-CI checks these sizes and that unused imports add nothing to the core. See the [API reference](docs/api.md) for all options and the [recipes](docs/recipes.md) for complete files.
+CI checks these sizes and that unused imports add nothing to the core. See the [API reference](docs/api.md), [recipes](docs/recipes.md) and [delivery benchmarks](docs/benchmarks.md).
 
 ## Local events
 
@@ -176,10 +163,12 @@ On logout, call `live.end()`. It clears values and aborts `live.signal`. Remove 
 
 - If an owned connection breaks, that source retries. Check `phase` and `retryAt`. A permanent refusal stops retries. A borrowed socket keeps its owner's retry policy.
 - A quiet connection stays open by default. Set `silenceMs` only if you expect regular traffic, or use a heartbeat.
-- A break in coverage means a channel may have missed an update. Even on an open connection, a bad payload counts as a break for its channel. A bad frame in `read` affects the whole source. After [an overflow](docs/architecture.md#limits), fetch fresh state.
+- A decoder error first retires its channel. An owned connection with joins but no leave message then [plans a reconnect](docs/architecture.md#planned-reconnects), which can break coverage for other channels on that source. A bad frame in `read` affects the whole source. After a [channel overflow](docs/architecture.md#limits), dense and linked channels request a snapshot. For unnumbered changes, fetch fresh state yourself.
 - A handler that throws does not stop the other listeners. The failed call is never repeated.
 
-Pass `onError` as an option to `createClient` to handle [problems](docs/api.md#problem). Without it the message and original cause go to `console.error`. The cause can contain private data.
+Pass `onError` to `createClient` to handle [problems](docs/api.md#problem). Otherwise the message and cause go to `console.error`. The cause can contain private data.
+
+To [trace decisions](docs/debugging.md), make a recorder with `createRecorder()` and pass `{ trace: recorder.trace }` to `createClient`. Read `recorder.read()` or open the panel. Save a report for `npx eventradio mcp report.json`. Without `trace` the client records nothing.
 
 ## React
 
@@ -214,15 +203,7 @@ mail.emit("unread", 0);
 live.end();
 ```
 
-See [testing a component](docs/recipes.md#testing-a-component) for the screen during that break. To check a custom adapter, register each `{ name, run }` from `checkAdapter(make)` with your test runner.
-
-## Speed
-
-See [measurements and code](docs/benchmarks.md) for the cost of parsing, checking and delivering a message to one or more listeners.
-
-## Next
-
-We plan to add sequence checks, gap detection, replay and tools to inspect delivery. For now, fetch a fresh copy after a break. Send commands and merge partial changes in your app.
+See [testing a component](docs/recipes.md#testing-a-component) for the screen during that break. To [repeat a failure](docs/recipes.md#repeating-a-failure), capture test inputs with `record(source, { redact })`. Play them with `replay(recording)` and add `faults(source, plan)` to try the same dropped or repeated events again.
 
 ## Contributing
 

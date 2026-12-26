@@ -9,6 +9,7 @@ Use [Bun](https://bun.com/) 1.5.0, Node.js 22 or newer and Google Chrome. Run `b
 | While working on         | Run                                                                                                               |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------- |
 | A single behavior        | `bun test tests/session.test.ts` or the file for that behavior                                                    |
+| Recovery or tracing      | `bun test tests/acceptance` to check outages, restarts and account switches with and without tracing              |
 | Types and tests          | `bun run verify typecheck test`                                                                                   |
 | Lint and formatting      | `bun run lint` and `bun run format`                                                                               |
 | An export or doc comment | `bun run docs` and `bun test tests/docs.test.ts`                                                                  |

@@ -2,8 +2,11 @@
 
 These are the exports of each entry point. The descriptions come from the comments your editor shows. Each example includes its imports and is checked separately.
 
-- `eventradio`: [`createClient`](#createclient), [`source`](#source), [`keyed`](#keyed), [`latest`](#latest), [`sampled`](#sampled), [`Stop`](#stop), [`Clock`](#clock), [`Limits`](#limits), [`Scope`](#scope), [`Session`](#session), [`Store`](#store), [`Connection`](#connection), [`Health`](#health), [`Channel`](#channel), [`Decoder`](#decoder), [`Safe`](#safe), [`Valid`](#valid), [`Projection`](#projection), [`Rule`](#rule), [`Keyed`](#keyed-type), [`Events`](#events), [`Checked`](#checked), [`Payload`](#payload), [`Source`](#source-type), [`Policy`](#policy), [`Problem`](#problem), [`Lifecycle`](#lifecycle), [`Options`](#options), [`Client`](#client), [`Route`](#route), [`Sink`](#sink), [`Online`](#online), [`Decision`](#decision), [`Failure`](#failure), [`Attempt`](#attempt), [`Link`](#link), [`Adapter`](#adapter)
+- `eventradio`: [`createClient`](#createclient), [`source`](#source), [`keyed`](#keyed), [`latest`](#latest), [`sampled`](#sampled), [`Stop`](#stop), [`Clock`](#clock), [`Limits`](#limits), [`Scope`](#scope), [`Session`](#session), [`Store`](#store), [`Connection`](#connection), [`Health`](#health), [`Channel`](#channel), [`Decoder`](#decoder), [`Safe`](#safe), [`Valid`](#valid), [`Projection`](#projection), [`Rule`](#rule), [`Keyed`](#keyed-type), [`Events`](#events), [`Checked`](#checked), [`Payload`](#payload), [`Source`](#source-type), [`Policy`](#policy), [`Problem`](#problem), [`Lifecycle`](#lifecycle), [`TraceEntry`](#traceentry), [`Trace`](#trace), [`Options`](#options), [`Client`](#client), [`Route`](#route), [`Sink`](#sink), [`Online`](#online), [`Decision`](#decision), [`Failure`](#failure), [`Attempt`](#attempt), [`Link`](#link), [`Adapter`](#adapter)
+- `eventradio/devtools`: [`mountPanel`](#mountpanel), [`panelPlugin`](#panelplugin), [`PanelOptions`](#paneloptions)
 - `eventradio/local`: [`local`](#local)
+- `eventradio/mcp`: [`serveTrace`](#servetrace)
+- `eventradio/ordered`: [`ordered`](#ordered), [`Position`](#position), [`Snapshot`](#snapshot), [`Recovery`](#recovery), [`Replay`](#replay-type), [`Order`](#order)
 - `eventradio/poll`: [`poll`](#poll), [`PollRequest`](#pollrequest), [`Answer`](#answer), [`PollOptions`](#polloptions)
 - `eventradio/push`: [`serviceWorker`](#serviceworker), [`push`](#push), [`Hint`](#hint)
 - `eventradio/push/worker`: [`handlePush`](#handlepush), [`forwardPush`](#forwardpush), [`PushInput`](#pushinput), [`PushClients`](#pushclients)
@@ -13,8 +16,9 @@ These are the exports of each entry point. The descriptions come from the commen
 - `eventradio/socket-io`: [`socketIO`](#socketio), [`SocketFrame`](#socketframe), [`SocketProtocol`](#socketprotocol), [`Socket`](#socket), [`SocketIOOptions`](#socketiooptions)
 - `eventradio/sse`: [`sse`](#sse), [`StreamFetch`](#streamfetch), [`StreamPlan`](#streamplan), [`StreamOptions`](#streamoptions)
 - `eventradio/store`: [`fromStore`](#fromstore)
-- `eventradio/testing`: [`fakeClock`](#fakeclock), [`testSource`](#testsource), [`FakeClock`](#fakeclock-type), [`Peer`](#peer), [`TestSource`](#testsource-type)
+- `eventradio/testing`: [`fakeClock`](#fakeclock), [`record`](#record), [`replay`](#replay), [`faults`](#faults), [`testSource`](#testsource), [`FakeClock`](#fakeclock-type), [`RecordedInput`](#recordedinput), [`Recording`](#recording), [`Fault`](#fault), [`FaultPlan`](#faultplan), [`Peer`](#peer), [`TestSource`](#testsource-type)
 - `eventradio/testing/contract`: [`checkAdapter`](#checkadapter), [`Harness`](#harness)
+- `eventradio/trace`: [`createRecorder`](#createrecorder), [`Row`](#row), [`Report`](#report), [`Recorder`](#recorder)
 - `eventradio/websocket`: [`channels`](#channels), [`webSocket`](#websocket), [`Packet`](#packet), [`Protocol`](#protocol), [`Frame`](#frame), [`Wire`](#wire), [`SocketPlan`](#socketplan), [`SocketOptions`](#socketoptions)
 
 ## `eventradio`
@@ -636,12 +640,87 @@ const client = createClient({}, { lifecycle: online });
 client.end();
 ```
 
+### `TraceEntry`
+
+A decision names only the source and event from your configuration, never the data or key.
+
+```ts
+interface TraceEntry {
+  /** This identifies the decision, not the underlying message or error. */
+  readonly code:
+    | "attempt"
+    | "open"
+    | "down"
+    | "retry"
+    | "refused"
+    | "rebuild"
+    | "join"
+    | "joined"
+    | "leave"
+    | "loss"
+    | "gap"
+    | "buffer"
+    | "duplicate"
+    | "replay"
+    | "expired"
+    | "snapshot"
+    | "restored"
+    | "accept"
+    | "current"
+    | "hint"
+    | "refresh"
+    | "overflow"
+    | "pause"
+    | "resume"
+    | "wake"
+    | "error"
+    | "end";
+  /** This is the source name in the client. Keep private information out of names. */
+  readonly source: string;
+  /** This is the configured event name for a channel decision. */
+  readonly event?: string;
+  /** A session assigns each channel a number instead of exposing its key. */
+  readonly channel?: number;
+  /** This is the difference between dense positions, not the number of missing changes.
+   * A jump from 41 to 43 has distance 2 and one missing change. */
+  readonly distance?: number;
+}
+```
+
+Example:
+
+```ts
+import { type TraceEntry } from "eventradio";
+
+const opened: TraceEntry = { code: "open", source: "market" };
+```
+
+### `Trace`
+
+Observe decisions synchronously. Throwing disables this hook for the session.
+
+```ts
+type Trace = (entry: TraceEntry) => void;
+```
+
+Example:
+
+```ts
+import { type Trace } from "eventradio";
+
+const trace: Trace = (entry) => console.log(entry.code);
+```
+
 ### `Options`
 
 Configure time, lifecycle and error reporting for a session.
 
 ```ts
 interface Options {
+  /** Observe decisions without adding listeners or reading event data. To keep channel numbers
+   * stable across subscriptions, the client remembers keys only for recorded decisions.
+   * Tracing stops after 4096 channels or 524288 key characters, without affecting subscriptions. */
+  readonly trace?: Trace;
   /** Replace the wall clock, timers and random draws together. */
   readonly clock?: Clock;
   /** Follow the host's lifecycle independently of calls to pause and resume on the client. */
@@ -876,6 +955,81 @@ import { type Adapter } from "eventradio";
 const ownsConnection = (adapter: Adapter) => adapter.owner === "owned";
 ```
 
+## `eventradio/devtools`
+
+### `mountPanel`
+
+Show retained decisions, not live status. Stop the display before changing sessions. Copy and save include the entire displayed report, even when filters hide some rows.
+
+```ts
+declare function mountPanel(
+  host: HTMLElement,
+  recorder: Pick<Recorder, "read">,
+  options?: PanelOptions,
+): Stop;
+```
+
+Example:
+
+```ts
+import { mountPanel } from "eventradio/devtools";
+import { createRecorder } from "eventradio/trace";
+
+const recorder = createRecorder();
+const close = mountPanel(document.body, recorder);
+window.addEventListener("pagehide", close, { once: true });
+```
+
+### `panelPlugin`
+
+Register a read-only panel with the core from `@tanstack/devtools`, not a framework wrapper. Pass the same recorder to the plugin and its trace hook to the client. See [host setup](debugging.md#open-the-panel) to mount the core.
+
+```ts
+declare function panelPlugin(
+  recorder: Pick<Recorder, "read">,
+  options?: PanelOptions,
+): {
+  /** The core uses this stable name to remember the tab. */
+  readonly id: "eventradio";
+  /** This is the title of the tab. */
+  readonly name: "eventradio";
+  /** Mount the display or update its theme and visibility. */
+  readonly render: (host: HTMLDivElement, props: unknown) => void;
+  /** Stop the display when the core removes the tab. */
+  readonly destroy: (id: string) => void;
+};
+```
+
+Example:
+
+```ts
+import { panelPlugin } from "eventradio/devtools";
+import { createRecorder } from "eventradio/trace";
+
+const recorder = createRecorder();
+const config = { plugins: [panelPlugin(recorder)] };
+```
+
+### `PanelOptions`
+
+Control how the display keeps time without changing how the client runs.
+
+```ts
+interface PanelOptions {
+  /** Supply a separate clock for the display. By default the panel uses real time. */
+  readonly clock?: Clock;
+}
+```
+
+Example:
+
+```ts
+import { type PanelOptions } from "eventradio/devtools";
+import { fakeClock } from "eventradio/testing";
+
+const options: PanelOptions = { clock: fakeClock() };
+```
+
 ## `eventradio/local`
 
 ### `local`
@@ -911,6 +1065,234 @@ const client = createClient({ desk: bus.source });
 client.events.desk.count.on(console.log);
 bus.emit("count", 3);
 client.end();
+```
+
+## `eventradio/mcp`
+
+### `serveTrace`
+
+Serve a read-only trace over MCP 2026-07-28 until standard input closes. Each resource read or tool call checks a fresh version 1 report of at most 128 KiB and 2048 rows. Return the report itself or a promise for it. The server starts at most four reads at a time and 32 per second. A read has five seconds to finish. A failed write stops the server and rejects the returned promise. Use public names of 1 to 128 letters, digits, dots, underscores, colons, @ or hyphens. See [the summary request](debugging.md#share-a-report-over-mcp) for the required metadata.
+
+```ts
+declare function serveTrace(
+  read: () => unknown,
+  io?: {
+    /** Supply newline-delimited UTF-8 messages instead of standard input. */
+    readonly input: AsyncIterable<Uint8Array>;
+    /** Write one JSON-RPC reply including its newline. Resolve when ready for more. */
+    readonly write: (line: string) => void | Promise<void>;
+    /** Use this clock for incomplete messages and read deadlines. */
+    readonly clock?: Clock;
+  },
+): Promise<void>;
+```
+
+Example:
+
+```ts
+import { serveTrace } from "eventradio/mcp";
+
+const report = { version: 1, evicted: 0, rows: [] };
+await serveTrace(() => report);
+```
+
+## `eventradio/ordered`
+
+### `ordered`
+
+Share one ordered stream across listeners. Dense and linked streams publish changes to handlers and a position with state to the value store. For inline inference, put decode before previous and position, and readSnapshot before apply. Increasing streams only drop old or repeated events.
+
+```ts
+declare function ordered<T, S>(options: Order<T, S>): Projection<Safe<T>, Snapshot<Safe<S>>>;
+declare function ordered<T>(options: {
+  /** Numbers only grow. They cannot prove a complete history. */
+  readonly mode: "increasing";
+  /** Check one event synchronously. */
+  readonly decode: Decoder<T> & Valid<T>;
+  /** Return the position of this event. */
+  readonly position: (event: Safe<T>) => Position;
+}): Projection<Safe<T>, Safe<T>>;
+```
+
+Example:
+
+```ts
+import { ordered } from "eventradio/ordered";
+
+const changes = ordered({
+  mode: "dense",
+  decode: Number,
+  position: (n) => n,
+  snapshot: () => Promise.resolve(0),
+  readSnapshot: (raw) => ({ at: Number(raw), state: Number(raw) }),
+  apply: (total) => total + 1,
+});
+```
+
+Example:
+
+```ts
+import { ordered } from "eventradio/ordered";
+
+const samples = ordered({ mode: "increasing", decode: Number, position: (n) => n });
+```
+
+### `Position`
+
+Use nonnegative safe integers. A number is a sequence in epoch zero. Increase the epoch when the server starts numbering from scratch. In linked mode a reset can start with a snapshot at sequence zero, but the first change must name an earlier position in the new epoch.
+
+```ts
+type Position =
+  | number
+  | {
+      /** This number increases on each reset. */
+      readonly epoch: number;
+      /** This number identifies one change in that epoch. */
+      readonly seq: number;
+    };
+```
+
+Example:
+
+```ts
+import { type Position } from "eventradio/ordered";
+
+const start: Position = { epoch: 3, seq: 41 };
+```
+
+### `Snapshot`
+
+Save and restore the position and the state together.
+
+```ts
+interface Snapshot<S> {
+  /** The state includes every change up to this position. */
+  readonly at: Position;
+  /** Treat this value as immutable. */
+  readonly state: S;
+}
+```
+
+Example:
+
+```ts
+import { type Snapshot } from "eventradio/ordered";
+
+const saved: Snapshot<number> = { at: 41, state: 100 };
+```
+
+### `Recovery`
+
+Each request has its own abort signal. Read credentials again for each one.
+
+```ts
+interface Recovery extends Scope {
+  /** This is the channel key, or undefined for an event without keys. */
+  readonly key: string | undefined;
+  /** Start after the last accepted position, if there is one. */
+  readonly after: Position | undefined;
+  /** This is the highest position known when the request starts. */
+  readonly through: Position | undefined;
+  /** Keep the response within these bounds while reading it. */
+  readonly limits: Limits;
+  /** Continue to the head of the first page, not a newer one. */
+  readonly head: Position | undefined;
+  /** Pass this token back to the server for the next page. */
+  readonly next: string | undefined;
+}
+```
+
+Example:
+
+```ts
+import { type Recovery } from "eventradio/ordered";
+
+const cancelled = (request: Recovery) => request.signal.aborted;
+```
+
+### `Replay` type
+
+Return expired when history no longer reaches back far enough. Return refused only for a permanent denial. Throw to try the same page again.
+
+```ts
+type Replay =
+  | "expired"
+  | "refused"
+  | {
+      /** Every page of this reply must name the same head. */
+      readonly head: Position;
+      /** Include every change after the requested position up to and including this one. */
+      readonly end: Position;
+      /** Supply a nonempty token only when more pages follow. */
+      readonly next?: string;
+      /** These are raw changes. The live decoder checks each of them. */
+      readonly items: readonly unknown[];
+    };
+```
+
+Example:
+
+```ts
+import { type Replay } from "eventradio/ordered";
+
+const reply: Replay = { head: 43, end: 42, next: "second", items: [42] };
+```
+
+### `Order`
+
+Describe one sequence per channel. The subscription must cover new changes before the server reads the snapshot or the first page of history. Put an inline decoder before previous and position so TypeScript can infer the change type, or type its input as unknown. Put readSnapshot before apply to infer the state type.
+
+```ts
+type Order<T, S> = (
+  | {
+      /** Each number follows the previous one by exactly one. */
+      readonly mode: "dense";
+    }
+  | {
+      /** Numbers may skip ahead, but each event names its predecessor. */
+      readonly mode: "linked";
+      /** Return the actual predecessor. It must be strictly earlier and in the same epoch. */
+      readonly previous: (event: Safe<T>) => Position;
+    }
+) & {
+  /** Check a live or replayed change synchronously. */
+  readonly decode: Decoder<T> & Valid<T>;
+  /** Return the number the server assigned to this event. */
+  readonly position: (event: Safe<T>) => Position;
+  /** Estimate the size of a decoded change in bytes if it expands during decoding. */
+  readonly bytes?: (event: Safe<T>) => number;
+  /** Fetch a complete value. Return refused only for permanent denial. */
+  readonly snapshot: (request: Recovery) => Promise<unknown>;
+  /** Validate the raw response and return the position with its state. */
+  readonly readSnapshot: Decoder<Snapshot<S>> & Valid<S>;
+  /** Return a new state synchronously without changing either argument. */
+  readonly apply: (state: NoInfer<Safe<S>>, event: Safe<T>) => NoInfer<S>;
+  /** Fetch one page of changes. Without history, a gap requests a snapshot. */
+  readonly replay?: (request: Recovery) => Promise<Replay>;
+  /** Restore a validated pair for this login and key. It stays stale until checked. */
+  readonly seed?: (key: string | undefined) => Snapshot<NoInfer<S>> | undefined;
+  /** Override the source limits for this channel, including pending recovery work. */
+  readonly limits?: Limits;
+};
+```
+
+Example:
+
+```ts
+import { ordered } from "eventradio/ordered";
+
+const visits = ordered({
+  mode: "linked",
+  decode: (raw) => {
+    if (typeof raw !== "number") throw new Error("gate.visit: Send a visit number.");
+    return { seq: raw, after: raw - 1 };
+  },
+  previous: (change) => ({ epoch: 1, seq: change.after }),
+  position: (change) => ({ epoch: 1, seq: change.seq }),
+  snapshot: () => Promise.resolve(0),
+  readSnapshot: (raw) => ({ at: { epoch: 1, seq: Number(raw) }, state: Number(raw) }),
+  apply: (total) => total + 1,
+});
 ```
 
 ## `eventradio/poll`
@@ -969,7 +1351,7 @@ const headers = ({ cursor }: PollRequest) => (cursor ? { "If-None-Match": cursor
 
 ### `Answer`
 
-Return one answer after reading the response. Omit the change when nothing changed. One cursor covers the whole source. Changes for unsubscribed names can be skipped. The cursor advances after the subscribed channels accept their inputs, without waiting for listeners to finish. A decoder failure or a pause midway keeps the old cursor. Accept valid repeats on retry. Check operation ids in the listener before applying side effects. See [Polling](architecture.md#polling).
+Return one answer after reading the response. Omit the change when nothing changed. One cursor covers the whole source. Changes for unsubscribed names can be skipped. The cursor advances after the subscribed channels accept their inputs, without waiting for listeners to finish. A decoder failure or a pause midway does not commit the answer's cursor. A stream keeps its old cursor, but releasing a covered subscription can clear a conditional ETag. Accept valid repeats on retry. Check operation ids in the listener before applying side effects. See [Polling](architecture.md#polling).
 
 ```ts
 type Change<N extends string> = {
@@ -995,7 +1377,8 @@ type Answer<N extends string> = {
       /** A 304 skips the change. Other responses outside the 2xx range trigger a retry. */
       readonly status?: number;
       /** Omit this field to keep the cursor or send null to clear it. In conditional mode,
-       * only an accepted response with change can set or clear the ETag. A 304 ignores change. */
+       * a 304 or an answer without change keeps the ETag. A replacement ETag must cover
+       * at least one subscribed event. */
       readonly cursor?: string | null;
       /** Send one change or a list in order to channels with listeners. Limit the list to limits.count items. */
       readonly change?: Change<N> | readonly Change<N>[];
@@ -1402,7 +1785,7 @@ function useFreshness(price: Channel<number>) {
 
 ### `useValue`
 
-Subscribe to the latest value. The value is undefined before the first event, on the server and during the first render of hydration.
+Subscribe to the latest value. The channel's value is undefined until its first publication. An ordered channel can publish from a seed or snapshot without delivering an event. On the server and during the first render of hydration, the hook reads undefined instead. If you pass a selector, it receives undefined on those renders and can return a fallback.
 
 Pass a selector to read just the part you need. React compares results with `Object.is`, so return a primitive or an object that keeps its identity. Sampling slows only this reader, not event handlers. Freshness describes the newest value of the channel, and a sampled value can be older. Do not call it current.
 
@@ -1972,6 +2355,104 @@ clock.jump(60000);
 clock.advance(0);
 ```
 
+### `record`
+
+Wrap one source for one test session. Only the returned event, optional key and data are kept. The wrapper sees only inputs routed to existing joins, including during keepMs. Subscribe to every channel you need. Zero evictions does not mean every source input was captured. Give a synchronous redactor. Returning undefined skips the input. Use synthetic data and plain JSON with at most 64 levels of nesting. A throw, invalid data or an oversized result adds one eviction without changing the original delivery.
+
+```ts
+declare function record<E extends Events>(
+  source: Source<E>,
+  options: {
+    /** Return the entire safe input. Never mutate the original value. */
+    readonly redact: (input: RecordedInput) => RecordedInput | undefined;
+    /** Keep 512 inputs, 256 KiB and 60 seconds by default. Allow at most 8192 rows and 4 MiB.
+     * Each row costs three bytes per JSON code unit. Expiry runs on arrival and read. */
+    readonly limits?: Partial<Limits>;
+  },
+): {
+  /** Give this source to the client instead of the original. */
+  readonly source: Source<E>;
+  /** Read a detached copy, including after the client ends. */
+  readonly read: () => Recording;
+};
+```
+
+Example:
+
+```ts
+import { createClient } from "eventradio";
+import { fakeClock, record, testSource } from "eventradio/testing";
+
+const wire = testSource({ price: Number });
+const tape = record(wire.source, { redact: ({ event }) => ({ event, data: 20 }) });
+const live = createClient({ feed: tape.source }, { clock: fakeClock() });
+live.events.feed.price.on(console.log);
+wire.at(0).open();
+wire.raw("price", 23);
+live.end();
+const saved = tape.read();
+```
+
+### `replay`
+
+Play a saved recording once per client, starting when the playback source first opens. With no event map, listen to input for every row. Supply rules to route by name and key and decode each stored value as raw input instead. For decoded fixtures, use a decoder that accepts the saved shape. Time keeps running while paused. Overdue rows are skipped on reattachment. Advance the client's fake clock to deliver rows. Ordinary timers at the same time run first.
+
+```ts
+declare function replay(recording: unknown): Source<{
+  /** Listen to every stored input in order. */
+  readonly input: Decoder<Recording["rows"][number]>;
+}>;
+declare function replay<const E extends Events>(recording: unknown, events: Checked<E>): Source<E>;
+```
+
+Example:
+
+```ts
+import { createClient } from "eventradio";
+import { fakeClock, replay } from "eventradio/testing";
+
+const clock = fakeClock();
+const saved = { version: 1, evicted: 0, rows: [{ ms: 10, event: "n", data: 4 }] };
+const live = createClient({ feed: replay(saved, { n: Number }) }, { clock });
+live.events.feed.n.on(console.log);
+clock.advance(10);
+live.end();
+```
+
+### `faults`
+
+Apply a repeatable plan to the inputs of one source in one test session. The client's clock controls delays. Pending inputs use the source limits per join. Read the log to find a failure, then run the same script with the same seed. A swap consumes two inputs on that join.
+
+```ts
+declare function faults<E extends Events>(
+  source: Source<E>,
+  plan: FaultPlan,
+): {
+  /** Give this source to the test client. */
+  readonly source: Source<E>;
+  /** Read the retained decisions in order without clearing them. */
+  readonly read: () => readonly Fault[];
+};
+```
+
+Example:
+
+```ts
+import { createClient } from "eventradio";
+import { fakeClock, faults, testSource } from "eventradio/testing";
+
+const wire = testSource({ count: Number });
+const noisy = faults(wire.source, { seed: 7, delay: 0.2, repeat: 0.1 });
+const clock = fakeClock();
+const live = createClient({ feed: noisy.source }, { clock });
+live.events.feed.count.on(console.log);
+wire.at(0).open();
+wire.raw("count", 2);
+clock.advance(25); // Prints 2.
+const log = noisy.read(); // [{ n: 1, event: "count", action: "delay" }]
+live.end();
+```
+
 ### `testSource`
 
 Open each connection explicitly. Joins succeed at once unless you hold the answer.
@@ -2022,6 +2503,113 @@ import { fakeClock, type FakeClock } from "eventradio/testing";
 
 const time: FakeClock = fakeClock();
 time.advance(100);
+```
+
+### `RecordedInput`
+
+Choose what can leave a test, including the event name and key. Return only plain JSON data.
+
+```ts
+interface RecordedInput {
+  /** This is the event name to play back. */
+  readonly event: string;
+  /** Include the wire key for a keyed event. An empty key is still a key. */
+  readonly key?: string;
+  /** This is the input to the decoder, or the value for an already decoded fixture or store. */
+  readonly data: unknown;
+}
+```
+
+Example:
+
+```ts
+import { type RecordedInput } from "eventradio/testing";
+
+const hideKey = ({ event }: RecordedInput): RecordedInput => ({ event, data: 0 });
+```
+
+### `Recording`
+
+Save this detached result as JSON. A recording contains inputs, not connection state.
+
+```ts
+interface Recording {
+  /** This identifies the format of the saved data. */
+  readonly version: 1;
+  /** Count inputs that could not be stored or no longer fit. Intentional omissions do not count. */
+  readonly evicted: number;
+  /** Read the remaining inputs in arrival order, including ties. */
+  readonly rows: readonly (RecordedInput & {
+    /** This many milliseconds elapsed since the first connection attempt. */
+    readonly ms: number;
+  })[];
+}
+```
+
+Example:
+
+```ts
+import { type Recording } from "eventradio/testing";
+
+const empty: Recording = { version: 1, evicted: 0, rows: [] };
+```
+
+### `Fault`
+
+One fault identifies the affected input without retaining its key or contents.
+
+```ts
+interface Fault {
+  /** Count all inputs from one, even when a decision falls out of the history. */
+  readonly n: number;
+  /** This is the event name from the source. */
+  readonly event: string;
+  /** This is the fault selected for that input. */
+  readonly action: "drop" | "repeat" | "delay" | "reorder" | "corrupt" | "cut";
+}
+```
+
+Example:
+
+```ts
+import { type Fault } from "eventradio/testing";
+
+const first: Fault = { n: 1, event: "count", action: "drop" };
+```
+
+### `FaultPlan`
+
+Choose at most one fault per input. Probabilities add up to at most one. Unused probability passes the input unchanged. Omit all probabilities to try each fault with a chance of 5 percent.
+
+```ts
+interface FaultPlan {
+  /** Use the same unsigned 32-bit integer and input sequence to repeat a run. */
+  readonly seed: number;
+  /** Discard this input without announcing a loss. */
+  readonly drop?: number;
+  /** Deliver this input twice in succession. */
+  readonly repeat?: number;
+  /** Hold this input for delayMs milliseconds. */
+  readonly delay?: number;
+  /** Deliver the next input on this join first, or release this one after delayMs milliseconds. */
+  readonly reorder?: number;
+  /** Give the decoder null instead. A store without a raw input reports a decode failure. */
+  readonly corrupt?: number;
+  /** Break the connection or borrowed attachment and let the client retry. */
+  readonly cut?: number;
+  /** Wait this long in milliseconds for a delay or a swap. The default is 25. */
+  readonly delayMs?: number;
+  /** Keep the latest 512 fault decisions by default. */
+  readonly history?: number;
+}
+```
+
+Example:
+
+```ts
+import { type FaultPlan } from "eventradio/testing";
+
+const plan: FaultPlan = { seed: 42, repeat: 0.1, cut: 0.05 };
 ```
 
 ### `Peer`
@@ -2240,6 +2828,98 @@ const sendOne = async (fixture: Harness) => {
   await fixture.open();
   await fixture.send(1);
 };
+```
+
+## `eventradio/trace`
+
+### `createRecorder`
+
+Keep a bounded history of decisions, without payloads, keys or error messages. The recorder retains source and event names. Use public names for both.
+
+```ts
+declare function createRecorder(options?: {
+  /** Use the client's clock to follow simulated time. */
+  readonly clock?: Clock;
+  /** Keep up to 512 rows, 32768 bytes at 40 bytes per slot and 60000 milliseconds by default. */
+  readonly limits?: Partial<Limits>;
+}): Recorder;
+```
+
+Example:
+
+```ts
+import { createClient } from "eventradio";
+import { createRecorder } from "eventradio/trace";
+
+const recorder = createRecorder();
+const client = createClient({}, { trace: recorder.trace });
+client.end();
+const report = recorder.read();
+```
+
+### `Row`
+
+One decision with its place and time in the recording.
+
+```ts
+interface Row extends TraceEntry {
+  /** Decisions are numbered from one, even when older rows are gone. */
+  readonly n: number;
+  /** This is elapsed time in milliseconds since the recorder started. */
+  readonly ms: number;
+}
+```
+
+Example:
+
+```ts
+import { type Row } from "eventradio/trace";
+
+const time = (row: Row) => row.ms;
+```
+
+### `Report`
+
+A read returns an immutable copy of the history still available.
+
+```ts
+interface Report {
+  /** This identifies the report format. */
+  readonly version: 1;
+  /** This counts all rows removed by the size and age limits. */
+  readonly evicted: number;
+  /** The oldest retained decision comes first. */
+  readonly rows: readonly Row[];
+}
+```
+
+Example:
+
+```ts
+import { type Report } from "eventradio/trace";
+
+const retained = (report: Report) => report.rows.length;
+```
+
+### `Recorder`
+
+Keep one recorder per session. Reading it never subscribes to an event.
+
+```ts
+interface Recorder {
+  /** Pass this hook to the client when you create it. */
+  readonly trace: Trace;
+  /** Read the retained decisions without clearing them. */
+  readonly read: () => Report;
+}
+```
+
+Example:
+
+```ts
+import { createRecorder, type Recorder } from "eventradio/trace";
+
+const recorder: Recorder = createRecorder();
 ```
 
 ## `eventradio/websocket`

@@ -17,7 +17,7 @@ A channel can outlive several connections. An attempt to open a connection can e
 1. `channel.on` and `channel.value.subscribe` ask for data. The first such listener opens the source if needed. `channel.status.subscribe` and a source status watcher never ask for data.
 2. An [adapter](api.md#adapter) makes a link for this attempt. The source installs cleanup before calling `start`. For WebSocket, owned Socket.IO and server-sent events the endpoint function runs again on every attempt. Its signal belongs to that attempt.
 3. The adapter calls `attempt.ready(join)` when the connection can take subscriptions. The source increments `ready` and asks for the channels that still have listeners. Each request gets a new id and a [sink](api.md#sink), the callbacks for that join alone.
-4. `sink.joined()` makes the channel active. `sink.receive` passes input to the channel. A late callback for an old join cannot write through a new one. Keep the original sink in the callback.
+4. `sink.joined()` confirms that the subscription covers new changes. An ordinary channel becomes active. A dense or linked channel starts recovery. `sink.receive` passes input to the channel. A late callback for an old join cannot write through a new one. Keep the original sink in the callback.
 5. The last listener to leave stops delivery. On a connected source the subscription normally stays for `keepMs` (100 ms). A quick remount can take it back. A message skipped during the wait breaks coverage. After release the value is cleared. With no channels left the source can close.
 
 ## Who owns the connection
@@ -61,6 +61,18 @@ The channel publishes value and status before calling event handlers. Store subs
 
 `src/list.ts` walks registrations in place. Removing one takes effect immediately. A listener added during that walk waits for the next publication. A throw or a rejected promise goes to the listener's `onError`, the client's `onError` or the console. A failed call is never retried. The dispatcher does not wait for a listener's promise. If a handler sends another event on the same channel, the new input waits behind this delivery.
 
+## Ordered delivery
+
+An [ordered rule](ordered.md) belongs to one channel, not one listener. A position is a sequence number in an epoch. Increasing mode remembers the highest accepted position and drops repeats and older events. It gives no evidence that the value is complete.
+
+Dense and linked modes keep a position and state together. They also remember the highest position they know they must reach. If the next change follows the current pair, `apply` computes a new state. The channel commits the pair before calling `on`. If a change jumps ahead, the channel marks the value stale before notifying anyone. The connection can stay `open` while the channel is `recovering`.
+
+`src/recovery.ts` starts one request after the join is confirmed. With a usable pair and a history reader it can ask for a replay. Otherwise it asks for a snapshot. Live changes wait by position. Linked changes also point back to their predecessors. The channel can follow these links without visiting every number between two positions.
+
+`src/replay.ts` checks each page independently against the first page's head. A live change cannot hide a missing page item. Each complete page can commit changes in order and free space for the next one. A snapshot replaces the pair without sending a change. A snapshot behind a known change needs an unbroken chain of waiting changes to reach it.
+
+Replies and live changes use the same queue in `src/dispatch.ts`. The channel checks for more input after each delivery. Only after reaching every known position without another gap does it become `active` and `current`. A disconnect cancels the request. A late answer cannot replace a newer recovery. Release clears the pair but keeps the known positions until the session ends.
+
 ## Polling
 
 One [polling source](recipes.md#from-polling-to-server-sent-events) runs one request at a time. Each call has its own signal and `connectTimeoutMs`. Pause or timeout aborts the request. Even if it ignores the signal, the next call waits for it to settle. While it holds that slot, `retryAt` can be null. A late answer frees the slot but cannot publish a value.
@@ -69,9 +81,9 @@ The first successful answer opens the source, even on a 304. Later answers keep 
 
 One cursor covers the whole source. Changes go to subscribed channels in list order. The cursor can advance past an unsubscribed event without decoding it. Adding a listener later does not recover that event. Keep a listener for each event you need. A listener's promise is not an acknowledgement. If you need to record which operations finished, keep that position in your app.
 
-A decoder failure or a pause midway leaves the old cursor in place. Earlier items can arrive again. Accept valid repeats in the decoder. Throwing or returning `undefined` to skip a repeat can block the rest of the list. Check the operation id in the listener before applying a side effect. `equal` compares only with the last raw input delivered for that event in the same subscription.
+A decoder failure or a pause midway does not commit the answer's cursor. A stream keeps its old cursor. A conditional poll can lose the old ETag if a covered subscription is retired. Earlier items can arrive again. Accept valid repeats in the decoder. Throwing or returning `undefined` to skip a repeat can block the rest of the list. Check the operation id in the listener before applying a side effect. `equal` compares only with the last raw input delivered for that event in the same subscription.
 
-For snapshots, `conditional: true` drops an ETag when the subscription it covered is released. A 304 or an answer without `change` keeps the ETag, even with `cursor: null`. Neither a 304 nor an unchanged input proves a stale value current.
+For snapshots, `conditional: true` drops an ETag when the subscription it covered is released. A 304 or an answer without `change` keeps the ETag, even with `cursor: null`. A replacement ETag is retained only if the answer covers at least one subscribed value. Neither a 304 nor an unchanged input proves a stale value current.
 
 ## Borrowed stores
 
@@ -109,8 +121,9 @@ The default [policy](api.md#policy) allows 256 items, 262144 bytes and 5000 ms o
 - A polling answer can contain at most `limits.count` changes. Bound the response body in the request function before building that list. The push worker ignores payloads over 4096 bytes but still calls the notification policy.
 - The SSE parser limits each event from its first byte, including line endings. That ends the connection if it is exceeded. The decoded text then counts twice its length in the queue of its channel, so with the default limits a single event can hold up to 131072 characters. Exceeding that retries only the channel. `maxLineBytes` and `maxIdBytes` can tighten the bounds. The default id limit is the smaller of 1024 bytes and the event limit.
 - Ordinary channel delivery uses no queue. Nested input counts the item being processed too. A chain of sends has a work limit even if it leaves only one item waiting at a time. A long drain yields to the clock. With no size supplied, text costs three bytes per code unit, binary its byte length and other values 1024 bytes, with a minimum of one byte.
-- An overflow in delivery breaks coverage and retries the channel. Overflow before ready or while reading the stream discards the attempt. The client reports `overflow`. A new subscription cannot recover lost events on its own.
-- `maxKeys` defaults to 4096 per source and counts each pair of event name and key. A watched key takes a slot even if only its status is watched. Looking up a handle alone does not. Exceeding the limit reports `overflow` and throws `RangeError`. Stop unused watchers too.
+- Dense and linked channels share one budget between live input, pending changes and recovery replies. The request receives the remaining count and byte limits. A continuation token takes space too. The request can expire even when no changes are waiting. Set `limits` on the rule to override the channel budget.
+- An overflow in delivery breaks coverage and retries the channel. Dense and linked channels then need a fresh snapshot. Overflow before ready or while reading the stream discards the attempt. The client reports `overflow`. A new subscription alone cannot recover lost events.
+- `maxKeys` defaults to 4096 per source and counts each pair of event name and key. A watched key takes a slot even if only its status is watched. Looking up a handle alone does not. An ordered key with a remembered position keeps its slot after release. Exceeding the limit reports `overflow` and throws `RangeError`.
 
 ## Time
 
@@ -132,9 +145,19 @@ A sleeping computer can wake after a deadline but before the timer runs. The sou
 
 An app still owns the work it started. Pass `channel.scope.signal` to a request for this login and check it after an `await` before writing to your cache. Clear private UI and cached values yourself. Use a new client, local inputs and push audience for the next login. Give each login a private cache or use login-specific keys and cancel the old requests.
 
+## Observing delivery
+
+The optional [trace hook](debugging.md) gets decisions from the client, not input from an adapter. It adds no subscription. `src/list.ts` assigns a number to each channel when it first appears in the trace. Only the client keeps the mapping back to keys. A failed hook stops tracing without stopping delivery.
+
+`src/trace.ts` keeps the most recent decisions in a fixed number of slots. It checks age on writes and reads without a timer. The panel reads copies of the retained rows, not live status. The MCP server checks a fresh report for each question. Neither can publish into a channel.
+
+[Recording and fault injection](recipes.md#repeating-a-failure) work at a different point. They wrap a source for one test session. Recording keeps only the inputs returned by the redactor. A delayed input still belongs to the original join. On the fake clock, ordinary timers run before playback at the same time. Faults draw from their own seed, not from the retry clock.
+
 ## What the tests show
 
 The [model test](https://github.com/avhn/eventradio/blob/main/tests/model.test.ts) compares random sequences of listens, stops, sleeps, drops and late events with a smaller model. Other tests force a late join answer, a thrown listener, a user switch during a token request and an overflow during delivery. React tests cover server rendering, remounts and updates during a render. Loopback tests use real sockets and HTTP on the same machine.
+
+The [account tests](https://github.com/avhn/eventradio/blob/main/tests/acceptance/accounts.test.ts) drop the account connection while trades, notices, push hints and a borrowed store keep working. Two listeners see 42 then 43 even when 43 arrives first. Other runs switch logins during a snapshot or restore a saved balance after history expires. The tests compare the same runs with and without tracing.
 
 To exercise your own adapter, give [checkAdapter](api.md#checkadapter) a factory that returns a fresh [harness](api.md#harness) for each case. Use the supplied clock and limits, a numeric `sample` channel and a positive `keepMs`. A network adapter also needs a controllable peer. Count one credential read per owned attempt and none for a borrowed link. Even a public feed needs a test provider to pass the owned checks. Register each `name` and `run` with your runner. The cases check sharing, release, retries, late callbacks, refusal and overflow.
 

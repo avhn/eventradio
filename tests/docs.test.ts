@@ -202,3 +202,43 @@ test(
   },
   patience,
 );
+
+test("every API index link opens its export under the named entry point", () => {
+  const html = Bun.markdown.html(markdown, { headings: true });
+  const targets = new Map<string, { entry: string; name: string }>();
+  let entry = "";
+  for (const [, level, id, name] of html.matchAll(
+    /<h([23]) id="([^"]+)"><a href="#[^"]+"><code>([^<]+)<\/code>[^<]*<\/a><\/h[23]>/g,
+  )) {
+    if (level === "2") entry = name!;
+    else targets.set(id!, { entry, name: name! });
+  }
+  for (const [, path, links] of markdown.matchAll(/^- `([^`]+)`: (.+)$/gm)) {
+    for (const [, name, anchor] of links!.matchAll(/\[`([^`]+)`\]\(#([^)]+)\)/g)) {
+      expect(targets.get(anchor!), `${path}: ${name}`).toEqual({ entry: path!, name: name! });
+    }
+  }
+});
+
+test("the documented MCP request returns a summary from the in-memory recipe", async () => {
+  const guide = await read("docs/debugging.md");
+  const request = guide.match(/^ {4}(\{"jsonrpc":"2\.0".+\})$/m)?.[1];
+  expect(request).toBeDefined();
+  const result = Bun.spawnSync([process.execPath, "examples/recipes/mcp.ts"], {
+    cwd: root,
+    stdin: Buffer.from(`${request}\n`),
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toMatchObject({
+    id: 1,
+    result: { resultType: "complete", structuredContent: { retained: 7, evicted: 0 } },
+  });
+});
+
+test("the fault example delivers the delayed input and records its decision", () => {
+  const code = examples(markdown).find((example) => example.includes("const noisy = faults("));
+  if (!code) throw new Error("Include an example for faults.");
+  expect(run(["-e", `${code}\nconsole.log(JSON.stringify(log));`])).toBe(
+    '2\n[{"n":1,"event":"count","action":"delay"}]',
+  );
+});

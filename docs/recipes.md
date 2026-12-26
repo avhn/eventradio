@@ -5,15 +5,17 @@ Each block is a complete file from the repository. Replace the example addresses
 - Already connected? [Move one listener at a time](moving.md), or [borrow a store](#borrowing-a-store).
 - Match a server's messages with [WebSocket](#your-own-protocol) or [Socket.IO](#socketio-prices-in-rooms).
 - Start with [polling](#from-polling-to-server-sent-events) or [read an HTTP stream](#server-sent-events).
+- [Recover numbered trades](#numbered-trades) with a snapshot or pages of history.
 - [Resume after sleep](#returning-to-the-app), [handle push hints](#push-hints) or [refresh a query](#refreshing-a-tanstack-query-key).
 - [Share a client in React](#sharing-a-client-in-react) and [test it offline](#testing-a-component).
+- [Trace delivery](#tracing-delivery), [show the panel](#showing-the-panel), [serve a report](#serving-a-trace) or [repeat a failure](#repeating-a-failure).
 
 ## Your own protocol
 
 Start with `webSocket(url, events)` if your server sends JSON like `{"event":"quote","key":"NOVA","data":12}` without being asked. If you can change the server and want subscriptions, use [channels](api.md#channels). Otherwise describe its messages with a [protocol](api.md#protocol). Here is how to fit one to the prices server below.
 
 1. Write down one incoming frame. This server sends `{"NOVA":13,"LIME":8}`. Parse the text once in `read`. Return one packet per symbol, with `event: "quote"`, the symbol as `key` and the price as `data`. Return `undefined` for a frame you can ignore. Throw if the frame is invalid.
-2. Choose the rule for one payload. `price` checks a finite number. A quote replaces the previous price for that symbol, so use `keyed(latest(price))`. For a partial change, leave off `latest` and merge it in your app.
+2. Choose the rule for one payload. `price` checks a finite number. A quote replaces the previous price for that symbol, so use `keyed(latest(price))`. For partial changes, leave off `latest`. If the server numbers them, see [ordered events](ordered.md).
 3. Describe opening the connection. `hello` requests the whole list. `waitForReady` holds early events. Check the first list before returning the snapshot packet followed by `ready`. A broken list must never let the joins start.
 4. Make `join` return the room name. This server accepts a join without replying. If yours answers, set `confirms: true` and return `joined` or `denied` from `read` with the join id. Have the server send the answer before the data.
 5. Supply `leave` if the server can unsubscribe. If it cannot, leave it out. Releasing a joined room then plans a reconnect only for an owned connection. On a borrowed socket the owner must manage any remaining rooms. A server that sends everything needs neither `join` nor `leave`.
@@ -127,6 +129,128 @@ export function watchPrice(
     stopQuote();
     stopList();
   };
+}
+```
+
+## Numbered trades
+
+Use `createClient({ market: market(fetch) })`. Each symbol has its own sequence. Subscribe to `live.events.market.trade("NOVA")`. Its `on` handler sees individual trades. Read `value.getSnapshot()?.state` for total volume and check `status` before showing it as current.
+
+The server confirms the join id before the client requests `/snapshot?symbol=NOVA`. The snapshot gives the position and total, for example `{"seq":41,"volume":100}`. A live trade has the same fields but its volume is just the change.
+
+After a gap, `/range` returns trades after the last accepted position. A 410 means history expired, so the client requests a new snapshot. Here a 403 is a permanent refusal. See [what the server must send](ordered.md#subscribe-before-reading) and [how to page through history](ordered.md#fill-a-gap).
+
+[examples/recipes/ordered.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/ordered.ts)
+
+```ts
+import { keyed } from "eventradio";
+import { ordered, type Recovery, type Replay } from "eventradio/ordered";
+import { channels, webSocket, type SocketOptions } from "eventradio/websocket";
+
+type Load = (url: string, init: RequestInit) => Promise<Response>;
+
+function invalid(): never {
+  throw new Error("market.trade: Check the trade numbers and volume returned for this symbol.");
+}
+
+function read(raw: unknown) {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    !("seq" in raw) ||
+    typeof raw.seq !== "number" ||
+    !("volume" in raw) ||
+    typeof raw.volume !== "number" ||
+    !Number.isFinite(raw.volume)
+  )
+    invalid();
+  return { seq: raw.seq, volume: raw.volume };
+}
+
+async function body(response: Response, limit: number): Promise<unknown> {
+  if (!response.ok || !response.body) invalid();
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(limit);
+  let used = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) return JSON.parse(new TextDecoder().decode(bytes.subarray(0, used)));
+      if (used + part.value.length > limit) invalid();
+      bytes.set(part.value, used);
+      used += part.value.length;
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
+
+/** This market numbers trades separately for each symbol. It confirms a join by id
+ * before serving a snapshot or a range. A snapshot contains the total volume so far.
+ * @example
+ * import { createClient } from "eventradio";
+ * const live = createClient({ market: market(fetch) });
+ * const trades = live.events.market.trade("NOVA");
+ * trades.on(change => console.log(change.volume));
+ * trades.value.subscribe(() => console.log(trades.value.getSnapshot()?.state));
+ * window.addEventListener("pagehide", live.end, { once: true });
+ */
+export function market(load: Load, options: SocketOptions = {}) {
+  async function get(path: "snapshot" | "range", request: Recovery) {
+    const url = new URL(`https://market.example/${path}`);
+    url.searchParams.set("symbol", request.key!);
+    if (path === "range") {
+      if (typeof request.after !== "number") invalid();
+      url.searchParams.set("after", String(request.after));
+      url.searchParams.set("limit", String(Math.min(100, request.limits.count)));
+      if (request.next) url.searchParams.set("next", request.next);
+    }
+    const response = await load(url.href, { signal: request.signal, cache: "no-store" });
+    if (!response.ok || request.signal.aborted) void response.body?.cancel().catch(() => {});
+    if (request.signal.aborted) invalid();
+    return response;
+  }
+
+  const trade = ordered({
+    mode: "dense",
+    decode: read,
+    position: (change) => change.seq,
+    async snapshot(request) {
+      const response = await get("snapshot", request);
+      return response.status === 403 ? "refused" : body(response, request.limits.bytes);
+    },
+    readSnapshot(raw) {
+      const { seq, volume } = read(raw);
+      return { at: seq, state: volume };
+    },
+    apply: (total, trade) => total + trade.volume,
+    async replay(request): Promise<Replay> {
+      const response = await get("range", request);
+      if (response.status === 410) return "expired";
+      if (response.status === 403) return "refused";
+      const page = await body(response, request.limits.bytes);
+      if (
+        !page ||
+        typeof page !== "object" ||
+        !("head" in page) ||
+        typeof page.head !== "number" ||
+        !("end" in page) ||
+        typeof page.end !== "number" ||
+        !("items" in page) ||
+        !Array.isArray(page.items)
+      )
+        invalid();
+      const { head, end, items } = page;
+      if (!("next" in page)) return { head, end, items };
+      if (typeof page.next !== "string") invalid();
+      return { head, end, items, next: page.next };
+    },
+  });
+  return webSocket(
+    "wss://market.example/live",
+    { trade: keyed(trade) },
+    { ...options, protocol: channels },
+  );
 }
 ```
 
@@ -423,7 +547,7 @@ The app chooses `nextMs` after each answer. Here it waits five seconds after a c
 
 Use `conditional: true` for a snapshot. After release, a new subscription needs the full count, not a 304 for an old `ETag`. A 304 or a response without `change` cannot set or clear the ETag. Leave `conditional` off for a stream cursor that must survive release.
 
-One cursor covers the source. Return one change or a list in `change`. Keep a listener for each required event. The cursor can pass unsubscribed names and does not wait for listeners to finish. A decoder failure keeps the old cursor. Accept valid repeats on retry. [Check operation ids](architecture.md#polling) in the listener before applying side effects.
+One cursor covers the source. Return one change or a list in `change`. Keep a listener for each required event. The cursor can pass unsubscribed names and does not wait for listeners to finish. A decoder failure does not commit the answer's cursor. A stream keeps its old cursor, but retiring a covered subscription can clear its ETag. Accept valid repeats on retry. [Check operation ids](architecture.md#polling) in the listener before applying side effects.
 
 When the server starts sending `event: unread` with a count in `data:`, replace `pollInbox(fetch)` with `streamInbox(fetch)`. The decoder and every listener on `live.events.inbox.unread` stay the same.
 
@@ -884,3 +1008,135 @@ test("both badges hide the old count until a new one arrives", () => {
 ```
 
 The first random sample is zero, so the first retry takes 125 ms on the simulated clock. `advance` runs due tasks. To test a tab that slept through a deadline, move time with `jump` first and call `live.resume()` before running the timers.
+
+## Tracing delivery
+
+Call `recordPrices([21, 22])` to see the decisions behind two updates. The report contains the source and event names but neither price. Read the [debugging guide](debugging.md) to follow a channel through a reconnect.
+
+[examples/recipes/trace.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/trace.ts)
+
+```ts
+import { createClient, latest } from "eventradio";
+import { local } from "eventradio/local";
+import { createRecorder } from "eventradio/trace";
+
+/** Read the history of one subscription after closing the client.
+ * @example
+ * const history = recordPrices([21, 22]);
+ * const accepted = history.rows.filter(row => row.code === "accept");
+ */
+export function recordPrices(prices: readonly number[]) {
+  const recorder = createRecorder({ limits: { count: 100 } });
+  const market = local({ price: latest(Number) });
+  const client = createClient({ market: market.source }, { trace: recorder.trace });
+  const stop = client.events.market.price.on(() => {});
+  for (const price of prices) market.emit("price", price);
+  stop();
+  client.end();
+  return recorder.read();
+}
+```
+
+## Showing the panel
+
+Call `showCounter(document.body)` in a page. The listener prints the count. The panel shows the decisions that led to it. Call the returned function to remove the panel and end the session. Use **Save report** for the next example. For an existing TanStack Devtools host, see [how to register the core plugin](api.md#panelplugin).
+
+[examples/recipes/devtools.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/devtools.ts)
+
+```ts
+import { createClient, latest } from "eventradio";
+import { mountPanel } from "eventradio/devtools";
+import { local } from "eventradio/local";
+import { createRecorder } from "eventradio/trace";
+
+/** Show how a local counter reaches a listener without recording its value.
+ * @example
+ * const close = showCounter(document.body);
+ * window.addEventListener("pagehide", close, { once: true });
+ */
+export function showCounter(host: HTMLElement) {
+  const recorder = createRecorder();
+  const desk = local({ unread: latest(Number) });
+  const client = createClient({ desk: desk.source }, { trace: recorder.trace });
+  client.events.desk.unread.on(console.log);
+  desk.emit("unread", 3);
+  const close = mountPanel(host, recorder);
+  return () => {
+    close();
+    client.end();
+  };
+}
+```
+
+## Serving a trace
+
+To inspect a saved report, run `npx eventradio mcp eventradio.json`. See [the client configuration and the complete summary request](debugging.md#share-a-report-over-mcp). The same request works with this in-memory recipe. To serve a report from memory instead, start this file as the server. Only protocol replies go to standard output.
+
+[examples/recipes/mcp.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/mcp.ts)
+
+```ts
+import { createClient } from "eventradio";
+import { local } from "eventradio/local";
+import { serveTrace } from "eventradio/mcp";
+import { createRecorder } from "eventradio/trace";
+
+// Capture the decisions, not the payload, and end the session before serving the report.
+const recorder = createRecorder();
+const desk = local({ quote: Number });
+const client = createClient({ desk: desk.source }, { trace: recorder.trace });
+const stop = client.events.desk.quote.on(() => {});
+desk.emit("quote", 42);
+stop();
+client.end();
+
+const report = recorder.read();
+await serveTrace(() => report);
+```
+
+## Repeating a failure
+
+Use `record` for test inputs, not a trace of client decisions. The required `redact` function returns the event, optional key and data to keep as plain JSON. Use synthetic data. Return `undefined` to skip an input. The original listener still receives it. The recording keeps up to 512 inputs, 256 KiB and 60 seconds by default. The wrapper sees inputs routed to existing joins, including during `keepMs` after the last listener leaves. Subscribe to every channel you need. Zero evictions does not prove that every source event was captured.
+
+`repeatPrices(7)` records two prices ten milliseconds apart and replaces the key with `demo`. Playback starts when the source first opens. Time continues through pauses, and reattaching skips rows whose times have passed. `replay(recording, events)` routes the stored data through your decoders. Without the event map, subscribe to `input` for the whole row. Playback reproduces input times, not connection changes.
+
+Wrap the playback source with `faults`. Use the same [plan](api.md#faultplan), seed and inputs for each run. The log names the affected input and action. Here each price has a one in two chance of arriving twice. You can also drop, delay, reorder or corrupt an input, or cut the connection. Advance the client's fake clock to run the test.
+
+[examples/recipes/recording.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/recording.ts)
+
+```ts
+import { createClient, keyed } from "eventradio";
+import { fakeClock, faults, record, replay, testSource } from "eventradio/testing";
+
+/** Keep prices but replace the room name. Run the recording again with the same fault seed.
+ * @example
+ * const { seen, log } = repeatPrices(7);
+ */
+export function repeatPrices(seed: number) {
+  const events = { quote: keyed(Number) };
+  const wire = testSource(events);
+  const tape = record(wire.source, {
+    redact({ event, data }) {
+      if (typeof data === "number") return { event, key: "demo", data };
+    },
+  });
+  const clock = fakeClock();
+  const live = createClient({ prices: tape.source }, { clock });
+  live.events.prices.quote("NOVA").on(() => {});
+  wire.at(0).open();
+  wire.raw("quote", ["NOVA"], 23);
+  clock.advance(10);
+  wire.raw("quote", ["NOVA"], 24);
+  live.end();
+
+  const saved = JSON.stringify(tape.read());
+  const feed = replay(JSON.parse(saved), events);
+  const trial = faults(feed, { seed, repeat: 0.5 });
+  const time = fakeClock();
+  const next = createClient({ prices: trial.source }, { clock: time });
+  const seen: { ms: number; price: number }[] = [];
+  next.events.prices.quote("demo").on((price) => seen.push({ ms: time.now(), price }));
+  time.advance(10);
+  next.end();
+  return { seen, log: trial.read() };
+}
+```
