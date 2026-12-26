@@ -219,7 +219,7 @@ test("wrong MIME, read failure and fetch failure back off once and dispose each 
 });
 
 test("bad IDs cost a loss for every name and the next attempt starts without the cursor", async () => {
-  for (const id of [" abc", "abc ", "a\t", "\tab", "a\x01b", "ééé", "x".repeat(9000)]) {
+  for (const id of [" abc", "abc ", "a\t", "\tab", "a\x01b", "a\x7fb", "ééé", "x".repeat(9000)]) {
     const { first, retry, message, note, log, status, errors, end } = stream({ maxIdBytes: 4 });
     note.on(() => {});
     await first.reply();
@@ -232,6 +232,15 @@ test("bad IDs cost a loss for every name and the next attempt starts without the
     expect(retry().headers).not.toHaveProperty("Last-Event-ID");
     end();
   }
+});
+
+test("a resume header preserves an interior tab in an ASCII event ID", async () => {
+  const { first, retry, end } = stream({ asciiIds: true });
+  await first.reply();
+  await first.push("id: a\tb\n\n");
+  await first.eof();
+  expect(retry().headers["Last-Event-ID"]).toBe("a\tb");
+  end();
 });
 
 test("the ID limit counts UTF-8 bytes and only applies to the committed value", async () => {

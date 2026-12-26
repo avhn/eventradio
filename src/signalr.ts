@@ -1,3 +1,4 @@
+import { socketAddress } from "./address.js";
 import type { Host } from "./channel.js";
 import { noop } from "./list.js";
 import { protocol, type Packet } from "./protocol.js";
@@ -318,7 +319,7 @@ export function signalR<const E extends Events>(
   const { accessToken } = options;
   function connect(attempt: Attempt) {
     // An injected wire can supply its own base for a relative hub address.
-    const target = options.make ? url : new URL(url, globalThis.document?.baseURI).href;
+    const target = options.make ? url : (socketAddress(url) ?? url);
     const address = target.replace(/^http(?=s?:)/i, "ws");
     const endpoint = accessToken
       ? async (request: Pick<Attempt, "signal" | "refresh">) => {

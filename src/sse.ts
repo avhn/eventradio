@@ -1,3 +1,4 @@
+import { address } from "./address.js";
 import { noop } from "./list.js";
 import { parser } from "./parser.js";
 import { source, type InputRule } from "./rules.js";
@@ -53,7 +54,8 @@ export type StreamFetch = (
  * const plan: StreamPlan = { url: "https://example.org/news", credentials: "include" };
  */
 export interface StreamPlan {
-  /** Use an absolute HTTP or HTTPS address without a username or password. */
+  /** Give an HTTP or HTTPS address without a username or password. A relative one belongs to
+   * the page. */
   readonly url: string;
   /** Add request headers. The client sets Accept and Last-Event-ID itself. */
   readonly headers?: Readonly<Record<string, string>>;
@@ -103,27 +105,13 @@ function platformFetch(): StreamFetch | undefined {
     return fetch;
 }
 
-function address(input: string) {
-  try {
-    const url = new URL(input);
-    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password)
-      return url.href;
-  } catch {
-    // Never include an address that may contain credentials in a configuration error.
-  }
-}
-
 function header(id: string, cap: number, asciiOnly?: boolean) {
   // Fetch takes a byte string and trims edge whitespace. Do not send a different cursor.
   if (id.length > cap || /^[ \t]|[ \t]$/.test(id)) return;
-  let ascii = true;
-  for (let i = 0; i < id.length; i++) {
-    const code = id.charCodeAt(i);
-    if ((code < 32 && code !== 9) || code === 127) return;
-    if (code > 127) ascii = false;
-  }
-  if (ascii) return id;
-  if (asciiOnly) return;
+  // Printable ASCII and interior tabs need no encoding.
+  if (!/[^\t -~]/.test(id)) return id;
+  // oxlint-disable-next-line no-control-regex -- Match the forbidden ASCII controls explicitly.
+  if (asciiOnly || /[\x00-\x08\x0a-\x1f\x7f]/.test(id)) return;
   const bytes = new TextEncoder().encode(id);
   if (bytes.length > cap) return;
   let value = "";
@@ -172,7 +160,8 @@ function connect(
     if (!live()) return;
     if (plan === "refused") return fail("refused");
     const url = address(plan.url);
-    if (!url) return unsupported("Use an absolute HTTP or HTTPS address without credentials.");
+    if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password)
+      return unsupported("Use an absolute HTTP or HTTPS address without credentials.");
     const headers = { ...plan.headers };
     for (const name of Object.keys(headers))
       if (/^(accept|last-event-id)$/i.test(name)) delete headers[name];
@@ -182,7 +171,7 @@ function connect(
     if (!live()) return;
     let response;
     try {
-      response = await load(url, {
+      response = await load(url.href, {
         signal,
         headers,
         credentials: plan.credentials ?? "same-origin",
@@ -274,6 +263,7 @@ function connect(
 
 /** Share one server-sent event stream across names. Unnamed events go to `message`.
  * Decoders receive text, not parsed JSON. Return a new plan on each attempt to rotate a token.
+ * Relative addresses use the page base. Without a page base, use an absolute HTTP(S) address.
  * The client retries network failures, unexpected responses and end of stream unless refused.
  * It respects Retry-After and treats `retry:` as a minimum delay capped at five minutes.
  * A shared Last-Event-ID helps the server resume but does not prove that no events were missed.

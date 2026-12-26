@@ -1,9 +1,11 @@
 import type { Delivery } from "./channel.js";
+import { address, unresolved } from "./address.js";
 import { noop } from "./list.js";
 import { rooms } from "./rooms.js";
 import { source } from "./rules.js";
 import { object, socketLink } from "./socket-link.js";
 import { positive, size } from "./time.js";
+import { version } from "./version.js";
 import type { Attempt, Checked, Decision, Events, Online, Sink, Source, Stop } from "./types.js";
 import type { Frame, SocketOptions } from "./websocket.js";
 
@@ -455,11 +457,14 @@ export function pusher<const E extends Events>(
     {
       owner: "owned",
       create() {
-        const url = new URL(endpoint);
+        const registry = rooms(options.channel);
+        const url = address(endpoint);
+        if (!url)
+          return ({ fail }) => ({ start: () => fail("unsupported", unresolved), stop: noop });
+        url.protocol = url.protocol.replace("http", "ws");
         url.searchParams.set("protocol", "7");
         url.searchParams.set("client", "js-eventradio");
-        url.searchParams.set("version", "0.7.0");
-        const registry = rooms(options.channel);
+        url.searchParams.set("version", version);
         return (attempt) => session(attempt, options, url, registry);
       },
     },

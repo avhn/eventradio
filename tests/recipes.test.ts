@@ -103,6 +103,10 @@ test("a lost quote or a late room never falls back to the opening list", () => {
   expect(nova.status.getSnapshot()).toMatchObject({ freshness: "stale", losses: 1 });
   expect(snapshot.status.getSnapshot().freshness).toBe("current");
   expect(seen).toEqual([undefined, 12, 13, undefined]);
+  socket.message('{"NOVA":14}');
+  expect(seen.at(-1)).toBe(14);
+  expect(sockets).toHaveLength(1);
+  socket.drop();
   options.clock.advance(125);
   expect(seen.at(-1)).toBeUndefined();
   const next = sockets[1]!;

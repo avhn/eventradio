@@ -1,3 +1,4 @@
+import { socketAddress, unresolved } from "./address.js";
 import { buffer, size } from "./time.js";
 import type { Attempt, Link, Stop } from "./types.js";
 import type { Frame, SocketOptions, Wire, webSocket } from "./websocket.js";
@@ -56,7 +57,8 @@ export function socketLink(
   function close({ code }: { code?: number | undefined }) {
     if (!live()) return;
     try {
-      fail(code === undefined || code === 1006 ? "retry" : (options.close?.(code) ?? "retry"));
+      const decision = code === undefined || code === 1006 ? undefined : options.close?.(code);
+      fail(decision ?? "retry");
     } catch (cause) {
       fail("retry", cause);
     }
@@ -96,12 +98,13 @@ export function socketLink(
       const plan = result !== "refused" && "then" in result ? await result : result;
       if (!live()) return;
       if (plan === "refused") return fail("refused");
-      if (!options.make && typeof WebSocket === "undefined")
-        return fail("unsupported", "Set make.");
+      const { make } = options;
+      if (!make && typeof WebSocket === "undefined") return fail("unsupported", "Set make.");
+      // An injected socket may have its own way to read an address.
+      const url = make ? plan.url : socketAddress(plan.url);
+      if (!url) return fail("unsupported", unresolved);
       const protocols = plan.protocols && [...plan.protocols];
-      const socket: Wire = options.make
-        ? options.make(plan.url, protocols)
-        : new WebSocket(plan.url, protocols);
+      const socket: Wire = make ? make(url, protocols) : new WebSocket(url, protocols);
       if (!live()) return socket.close();
       wire = socket;
       login = plan.login;

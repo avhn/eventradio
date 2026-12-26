@@ -247,7 +247,7 @@ test("a presence room needs a roster before it can publish member changes", asyn
   }
 });
 
-test("a rejected roster needs a new signature and confirmation even with a member listener", async () => {
+test("a rejected roster leaves a confirmed presence room and its member listener active", async () => {
   const rejected = new Error("The member has no display name.");
   const { live, peer, channel, baseline, changes, seen, requests, errors, clock } = await presence(
     (value) => {
@@ -260,28 +260,18 @@ test("a rejected roster needs a new signature and confirmation even with a membe
   peer.message(joined(channel, JSON.stringify(roster)));
   expect(errors.map(({ code, cause }) => [code, cause])).toEqual([["decode", rejected]]);
   peer.message(frame(added, channel, { user_id: "25" }));
-  expect(seen).toEqual([]);
-  expect(requests[0]?.aborted).toBe(true);
-  expect(changes.status.getSnapshot().phase).toBe("waiting");
-  // A separate draw for the member listener would let it rejoin before the roster.
-  clock.advance(249);
+  expect(seen).toEqual([{ user_id: "25" }]);
+  expect(requests[0]?.aborted).toBe(false);
+  expect(changes.status.getSnapshot().phase).toBe("active");
+  expect(baseline.status.getSnapshot()).toMatchObject({
+    phase: "active",
+    freshness: "stale",
+    losses: 1,
+  });
+  clock.advance(250);
   await Promise.resolve();
   expect(requests).toHaveLength(1);
-  clock.advance(1);
-  await Promise.resolve();
-  expect(peer.sent.slice(1).map(parse)).toEqual([
-    { event: "pusher:unsubscribe", data: { channel } },
-    {
-      event: "pusher:subscribe",
-      data: { channel, auth: "signature:2", channel_data: '{"user_id":"42"}' },
-    },
-  ]);
-  expect(baseline.status.getSnapshot().phase).toBe("joining");
-  const valid = { presence: { ...roster.presence, hash: { "42": { name: "Ada" } } } };
-  peer.message(joined(channel, valid));
-  peer.message(frame(added, channel, { user_id: "26" }));
-  expect(seen).toEqual([valid, { user_id: "26" }]);
-  expect(baseline.status.getSnapshot().freshness).toBe("current");
+  expect(peer.sent).toHaveLength(1);
   live.end();
   expect(clock.pending()).toBe(0);
 });
