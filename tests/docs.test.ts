@@ -47,6 +47,17 @@ test(
   patience,
 );
 
+test("the adapter examples run every check and import only the helpers they use", () => {
+  const samples = examples(markdown);
+  const checks = samples.filter((code) => code.includes("checkAdapter("));
+  expect(checks).toHaveLength(2);
+  for (const code of checks) expect(run(["-e", code])).toBe("");
+  const orders = samples.find((code) => code.includes(": QueryKey ="));
+  expect(orders).toBeDefined();
+  expect(orders).not.toContain('from "eventradio/resume"');
+  expect(checks.find((code) => code.includes("local("))).not.toContain('from "eventradio"');
+});
+
 test("the local example delivers the event it sends", () => {
   const code = examples(markdown).find((example) => example.includes('from "eventradio/local"'));
   if (!code) throw new Error("Include an example for local.");

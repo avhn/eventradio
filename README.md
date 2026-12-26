@@ -1,30 +1,30 @@
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/avhn/eventradio/main/.github/assets/name-dark.svg"><img src="https://raw.githubusercontent.com/avhn/eventradio/main/.github/assets/name.svg" width="320" alt="eventradio"></picture></h1>
 
 <p align="center">
-  Typed live events from WebSockets, server-sent events and local code, for web and mobile apps.
+  Receive typed live events in web and mobile apps.
 </p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/eventradio"><img alt="npm" src="https://img.shields.io/npm/v/eventradio?color=0a7f7d"></a>
   <a href="https://github.com/avhn/eventradio/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/avhn/eventradio/ci.yml?branch=main&label=ci&color=0a7f7d"></a>
   <a href="https://github.com/avhn/eventradio/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/avhn/eventradio?color=0a7f7d"></a>
-  <a href="#size"><img alt="Core: 6.1 kB gzip" src="https://img.shields.io/badge/core-6.1%20kB%20gzip-0a7f7d"></a>
+  <a href="#size"><img alt="Core: 6.2 kB gzip" src="https://img.shields.io/badge/core-6.2%20kB%20gzip-0a7f7d"></a>
   <a href="#size"><img alt="Runtime dependencies: 0" src="https://img.shields.io/badge/dependencies-0-0a7f7d"></a>
 </p>
 
-The inbox opens a socket. The unread badge opens another one, and each reconnects in its own way. When the network comes back, the inbox shows new mail and the badge still says zero.
+**Share one subscription between the inbox and its unread badge.** Both can read the same count and see when it goes stale. If the mail socket drops, the other sources keep running.
 
-**eventradio shares one connection per source and tells you when a value may be out of date.** Give it your message format and a function that checks each value. It reconnects, asks for the channels again and keeps the other sources running. Use a listener in TypeScript or a hook in React.
+Use `live.events.mail.unread.on(showCount)` whether the count comes from a WebSocket, Socket.IO or polling. Change the source without changing the listener.
 
-[Try the demo](https://avhn.github.io/eventradio/) or go to the [recipes](docs/recipes.md) and the [API reference](docs/api.md).
+[Try the demo](https://avhn.github.io/eventradio/), [find your source](#size) or [start with a socket you already have](docs/moving.md).
 
 ## Install
 
-Run `npm install eventradio` or `bun add eventradio`. The package ships ES modules and TypeScript types. Only `eventradio/react` needs React, version 18 or newer.
+Run `npm install eventradio` or `bun add eventradio`. The package ships ES modules and TypeScript types with no runtime dependencies. Only `eventradio/react` needs React, version 18 or newer.
 
 ## Quick start
 
-Save this as `server.ts` and run `bun server.ts`. It sends the unread count once a second to every connected client.
+Save this as `server.ts` and run `bun server.ts`. Each new connection gets the full unread count.
 
 ```ts
 const server = Bun.serve({
@@ -35,13 +35,11 @@ const server = Bun.serve({
   },
   websocket: {
     open(socket) {
-      socket.subscribe("mail");
+      socket.send('{"event":"unread","data":3}');
     },
     message() {},
   },
 });
-let count = 0;
-setInterval(() => server.publish("mail", JSON.stringify({ event: "unread", data: ++count })), 1000);
 ```
 
 Save this as `live.ts` and run `bun live.ts` in another terminal. `mail` is the name you give the source. `unread` is the event name the server sends.
@@ -62,7 +60,7 @@ const unread = live.events.mail.unread;
 const stop = unread.on((n) => console.log(n, "unread"));
 ```
 
-Stop the server, then start it again. The client logs `mail has no connection. Retrying.` and the listener prints new counts without a second call to `on`. Call `stop()` to remove it.
+The client prints `3 unread`. Restart the server. The listener prints `3 unread` again without a second call to `on`. Call `stop()` to remove it.
 
 In a React app, keep the client outside the component. Leave off the last line and render `<Badge unread={unread} />`. The badge hides the old count when the client detects a break.
 
@@ -79,7 +77,7 @@ export function Badge({ unread }: { unread: Channel<number> }) {
 
 ## Value and status
 
-`unread.on(handle)` sees future events, including equal counts. `unread.value.getSnapshot()` gives you the last value or `undefined` before the first one. `unread.value.subscribe(notify)` calls `notify` when the value changes. Read the snapshot inside it.
+`unread.on(handle)` sees future events, including equal counts. `unread.value.getSnapshot()` gives you the last value or `undefined` before the first one. `unread.value.subscribe(notify)` calls `notify` when the value changes. Read the snapshot after subscribing and again inside `notify`. Starting a source can call `notify` before `subscribe` returns.
 
 There are two statuses. `live.status.mail` tells you about the connection. `unread.status` tells you about this channel, the part of the feed you asked for. Read either with `getSnapshot()` or watch it with `subscribe`. Neither opens a connection.
 
@@ -119,47 +117,31 @@ const stopAlert = warning("harbor").on(console.warn);
 
 With [`channels`](docs/api.md#channels), answer `{"join":"warning","key":"harbor","id":1}` with `{"type":"joined","id":1}` before sending data. Echo the actual request id. The default protocol sends nothing and accepts JSON like `{"event":"warning","key":"harbor","data":"Fog"}`.
 
-## WebSocket with your own message format
+For a different format, [write a protocol](docs/recipes.md#your-own-protocol). Its `read` function can return several packets or ignore a frame. WebSocket gives it text or binary data. Socket.IO gives it `[name, ...args]`.
 
-For a server that sends a line of text per message, map the frame to an event. The decoder checks its data. Throw on bad input. TypeScript alone cannot check what came over the wire.
+## Size
 
-```ts
-import { webSocket } from "eventradio/websocket";
+Choose the imports you need. Each row measures a separate minified browser bundle after gzip, without React. Shared code can appear in several rows. The last row measures two imports together.
 
-function line(raw: unknown) {
-  if (typeof raw !== "string") throw new Error("Expected a line of text.");
-  return raw;
-}
+| Import                        |       Size | Use it to                                                                                                             |
+| ----------------------------- | ---------: | --------------------------------------------------------------------------------------------------------------------- |
+| `eventradio`                  | 6246 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                  |
+| `eventradio/websocket`        | 2382 bytes | [Listen on a WebSocket](#quick-start) with `webSocket(url, events)`.                                                  |
+| `eventradio/socket-io`        | 2445 bytes | [Borrow a socket](docs/moving.md) with `socketIO(socket, events)` or pass a factory.                                  |
+| `eventradio/sse`              | 2850 bytes | [Read an HTTP stream](docs/recipes.md#server-sent-events) with `sse(url, events)`.                                    |
+| `eventradio/poll`             | 1694 bytes | [Choose the next delay](docs/recipes.md#from-polling-to-server-sent-events) with `poll(request, events)`.             |
+| `eventradio/local`            |  416 bytes | [Send local events](#local-events) with `local(events)`.                                                              |
+| `eventradio/store`            |  966 bytes | [Read a snapshot](docs/recipes.md#borrowing-a-store) with `fromStore(store)`.                                         |
+| `eventradio/react`            | 1235 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                   |
+| `eventradio/resume`           |  908 bytes | [Follow a page or app](docs/recipes.md#returning-to-the-app) with `page` or `native(AppState)`.                       |
+| `eventradio/push`             |  916 bytes | [Listen for hints](docs/recipes.md#push-hints) with `push(listen, { audience })`.                                     |
+| `eventradio/push/worker`      |  462 bytes | [Forward a hint](docs/recipes.md#in-the-service-worker) with `handlePush` and `forwardPush`.                          |
+| `eventradio/query`            | 2178 bytes | [Refresh TanStack Query 5 keys](docs/recipes.md#refreshing-a-tanstack-query-key) with `refetch(channel, cache, key)`. |
+| `eventradio/testing`          | 1001 bytes | [Test a reconnect](#testing-without-a-network) with `testSource` and `fakeClock`.                                     |
+| `eventradio/testing/contract` | 7866 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                              |
+| `createClient` + `webSocket`  | 7642 bytes | Run the [quick start](#quick-start).                                                                                  |
 
-const chat = webSocket(
-  "wss://chat.example/lines",
-  { line },
-  { protocol: { read: (frame) => ({ event: "line", data: frame }) } },
-);
-```
-
-`read` can return several packets or `undefined` to ignore a message. See [your own protocol](docs/recipes.md#your-own-protocol) for login, a first snapshot, rooms and heartbeats.
-
-## Server-sent events with a token
-
-Use `sse` for an HTTP response with `Content-Type: text/event-stream`. Each decoder gets text. An event without a name goes to `message`. Pass an endpoint function to read the token on every attempt.
-
-```ts
-import { sse } from "eventradio/sse";
-
-function notices(token: (signal: AbortSignal, refresh: boolean) => Promise<string>) {
-  return sse(
-    async ({ signal, refresh }) => ({
-      url: "https://inbox.example/events",
-      headers: { Authorization: `Bearer ${await token(signal, refresh)}` },
-    }),
-    { message: String, alert: String },
-    { classify: (status) => (status === 401 ? "refresh" : status === 403 ? "refused" : "retry") },
-  );
-}
-```
-
-Here a 401 asks for a fresh token. A 403 ends retries. Choose the meanings your server uses. The stream shares one `Last-Event-ID` across names. Your server decides what to send after it.
+CI checks these sizes and that unused imports add nothing to the core. See the [API reference](docs/api.md) for all options and the [recipes](docs/recipes.md) for complete files.
 
 ## Local events
 
@@ -184,20 +166,18 @@ live.end();
 
 ## Sessions
 
-- **Log out:** call `live.end()`. It stops the connections, removes listeners, clears values and aborts `live.signal`. Remove the old screen and clear any copies you kept.
-- **Switch user:** end the previous client first. Make a new client and new [local inputs](docs/api.md#local) for the next login. See [switching users](docs/recipes.md#switching-users).
-- **Pause:** call `live.pause()` to disconnect and keep the listeners. Call `live.resume()` to check deadlines and reconnect where needed. An ended client cannot resume.
+Create one client per login. `live.pause()` keeps listeners but closes owned connections and detaches from borrowed ones. `live.resume()` checks deadlines and reconnects where needed.
+
+Pass `{ lifecycle: page }` to `createClient` to check connections on return. Use `page({ pauseAfterMs: 0 })` to pause as soon as a tab is hidden. Both come from `eventradio/resume`.
+
+On logout, call `live.end()`. It clears values and aborts `live.signal`. Remove the old screen and private cache entries yourself. [Start a new client](docs/recipes.md#switching-users) for the next login.
 
 ## When something goes wrong
 
-| What happened                         | What eventradio does                                                         | What you can do                                                         |
-| ------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| A socket closes or a stream breaks    | Retries that source with a growing, randomized delay.                        | Watch `phase` and `retryAt`. Check the endpoint.                        |
-| The server goes quiet                 | Keeps the connection open by default.                                        | Set `silenceMs` only if you expect regular traffic, or use a heartbeat. |
-| A login or join is refused            | Stops trying the refused source or channel.                                  | Check permissions. Classify a permanent refusal as `refused`.           |
-| A decoder throws                      | Reports `decode`, marks the channel stale and tries to join again.           | Check the payload. A bad frame in `read` affects the whole socket.      |
-| A queue fills or input waits too long | Reports `overflow` and starts the affected subscription or connection again. | Check [the limits](docs/architecture.md#limits) and fetch fresh state.  |
-| A listener throws                     | Reports `listener` and continues with the others.                            | Fix the listener. The failed call is never repeated.                    |
+- If an owned connection breaks, that source retries. Check `phase` and `retryAt`. A permanent refusal stops retries. A borrowed socket keeps its owner's retry policy.
+- A quiet connection stays open by default. Set `silenceMs` only if you expect regular traffic, or use a heartbeat.
+- A break in coverage means a channel may have missed an update. Even on an open connection, a bad payload counts as a break for its channel. A bad frame in `read` affects the whole source. After [an overflow](docs/architecture.md#limits), fetch fresh state.
+- A handler that throws does not stop the other listeners. The failed call is never repeated.
 
 Pass `onError` as an option to `createClient` to handle [problems](docs/api.md#problem). Without it the message and original cause go to `console.error`. The cause can contain private data.
 
@@ -209,7 +189,7 @@ To slow down a busy display, use `useValue(channel, n => n, { everyMs: 200 })`. 
 
 ## React Native
 
-Use the same hooks. For server-sent events, pass a streaming `fetch` explicitly. The [Expo recipe](docs/recipes.md#react-native) uses `expo/fetch`. Connect pause and resume to your app's own background and foreground events.
+Use the same hooks. Pass `{ lifecycle: native(AppState) }` to follow the app into the background. For server-sent events, supply a streaming `fetch` as in the [Expo recipe](docs/recipes.md#react-native). We have not tested on a physical phone.
 
 ## Testing without a network
 
@@ -234,36 +214,15 @@ mail.emit("unread", 0);
 live.end();
 ```
 
-See [testing a component](docs/recipes.md#testing-a-component) for the screen during that break.
+See [testing a component](docs/recipes.md#testing-a-component) for the screen during that break. To check a custom adapter, register each `{ name, run }` from `checkAdapter(make)` with your test runner.
 
 ## Speed
 
-On an Apple M4 Pro with Bun 1.5.0, a small JSON WebSocket message took 241.3 nanoseconds to parse and deliver to one listener. A plain `Map` of `Set`s with JSON parsing took 51.1 nanoseconds. Neither includes the network or rendering. [Measurements and code](docs/benchmarks.md).
-
-## Size
-
-Each row is a separate browser bundle, minified and gzipped, without React. Shared code can appear in several rows. The last row measures the two imports together.
-
-| Import                       |       Size |
-| ---------------------------- | ---------: |
-| `eventradio`                 | 6051 bytes |
-| `eventradio/local`           |  416 bytes |
-| `eventradio/websocket`       | 2388 bytes |
-| `eventradio/sse`             | 2852 bytes |
-| `eventradio/react`           | 1335 bytes |
-| `eventradio/testing`         | 1003 bytes |
-| `createClient` + `webSocket` | 7488 bytes |
-
-There are no runtime dependencies. CI checks the table, the size budgets and that unused entry points add nothing to the core.
-
-## What it does not do yet
-
-Version 0.1.0 has no Socket.IO, push or polling source. It does not check sequence numbers, put events back in order, remove duplicates or replay a gap. It receives events. Keep sending commands and merging partial changes in your app.
+See [measurements and code](docs/benchmarks.md) for the cost of parsing, checking and delivering a message to one or more listeners.
 
 ## Next
 
-- Socket.IO, push, polling, automatic resume and query refreshes.
-- Ordering, gap detection, replay and tools to inspect delivery.
+We plan to add sequence checks, gap detection, replay and tools to inspect delivery. For now, fetch a fresh copy after a break. Send commands and merge partial changes in your app.
 
 ## Contributing
 

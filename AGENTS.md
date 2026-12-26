@@ -9,9 +9,15 @@ This guide is for changing the repository. For using the package in an app, star
 | `src/index.ts`, `src/types.ts`, `src/rules.ts`        | Core exports, public contracts, event rules and type inference           |
 | `src/client.ts`, `src/source.ts`, `src/time.ts`       | Login lifetime, independent sources, deadlines and retries               |
 | `src/channel.ts`, `src/dispatch.ts`, `src/list.ts`    | Acquiring and releasing channels, decoding, snapshots and listener calls |
-| `src/websocket.ts`, `src/protocol.ts`                 | Socket lifetime, frames, readiness, routes, join answers and heartbeats  |
-| `src/sse.ts`, `src/parser.ts`                         | Streaming HTTP, resume ids, retry hints and the event parser             |
-| `src/input.ts`, `src/local.ts`, `src/testing.ts`      | Local producers, the controllable source and the simulated clock         |
+| `src/websocket.ts`, `src/socket-io.ts`                | Owned WebSockets and owned or borrowed Socket.IO namespaces              |
+| `src/protocol.ts`                                     | Frames, readiness, routes, join answers and heartbeats for both sockets  |
+| `src/sse.ts`, `src/parser.ts`                         | Streaming HTTP, resume ids and the event parser                          |
+| `src/poll.ts`, `src/retry-after.ts`                   | Polling, cursors and the minimum wait shared with HTTP streams           |
+| `src/resume.ts`, `src/client.ts`                      | Page and native lifecycles, manual pauses and network returns            |
+| `src/push.ts`, `src/hint.ts`, `src/push-worker.ts`    | Login hints, duplicate checks and forwarding from the service worker     |
+| `src/store.ts`, `src/query.ts`                        | Borrowed snapshots and batched query refreshes                           |
+| `src/input.ts`, `src/local.ts`, `src/testing.ts`      | Local producers and the controllable test source                         |
+| `src/fake-clock.ts`, `src/contract.ts`                | The simulated clock and adapter checks                                   |
 | `src/react.ts`, `src/sampled.ts`                      | Hooks and slower readers of the same value                               |
 | `tests/helper.ts`, `tests/wire.ts`, `tests/stream.ts` | Test sessions, sockets and streaming responses                           |
 | `tests/types.ts`, `scripts/consumer.ts`               | Inference, rejected uses and checks against the packed package           |

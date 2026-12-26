@@ -67,17 +67,32 @@ export function prices(options: SocketOptions = {}) {
   );
 }
 
-/** Prefer a change from this connection, then its first list. Return undefined while neither is current.
+/** Show each opening price and the changes that follow it. Hide the price after a loss.
  * @example
  * const { quote, snapshot } = createClient({ prices: prices() }).events.prices;
- * const show = () => console.log(priceOf("NOVA", quote("NOVA"), snapshot));
+ * const stop = watchPrice("NOVA", quote("NOVA"), snapshot, console.log);
  */
-export function priceOf(
+export function watchPrice(
   symbol: string,
   quote: Channel<number>,
   snapshot: Channel<Record<string, number>>,
+  show: (value: number | undefined) => void,
 ) {
-  if (quote.status.getSnapshot().freshness === "current") return quote.value.getSnapshot();
-  if (snapshot.status.getSnapshot().freshness === "current")
-    return snapshot.value.getSnapshot()?.[symbol];
+  const status = quote.status.getSnapshot();
+  let losses = status.losses;
+  show(status.freshness === "current" ? quote.value.getSnapshot() : undefined);
+  const stopStatus = quote.status.subscribe(() => {
+    const next = quote.status.getSnapshot().losses;
+    if (next === losses) return;
+    losses = next;
+    show(undefined);
+  });
+  // Only a new list can supply a baseline. A late subscriber waits for the next quote.
+  const stopList = snapshot.on((row) => show(Object.hasOwn(row, symbol) ? row[symbol] : undefined));
+  const stopQuote = quote.on(show);
+  return () => {
+    stopStatus();
+    stopQuote();
+    stopList();
+  };
 }

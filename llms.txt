@@ -1,17 +1,25 @@
 # eventradio
 
-Receive typed live events in a TypeScript app. Share a client for one login. Each source has its own connection. The package ships ES modules and types, with no runtime dependencies. React 18 or newer is an optional peer.
+Receive typed live events in a TypeScript app. Share a client for one login. Each source has its own status and retry policy. The package ships ES modules and types, with no runtime dependencies. React 18 or newer is an optional peer.
 
 ## Imports
 
 | From | Use |
 | --- | --- |
-| `eventradio` | `createClient`, `keyed`, `latest`, `sampled`, `source` and the core types |
+| `eventradio` | `createClient`, `keyed`, `latest`, `sampled`, `source`, `Lifecycle` and the other core types |
 | `eventradio/websocket` | `webSocket`, `channels`, `Protocol`, `Packet` |
+| `eventradio/socket-io` | `socketIO`, `SocketProtocol`, `SocketFrame` |
 | `eventradio/sse` | `sse`, `StreamFetch` |
+| `eventradio/poll` | `poll`, `PollRequest`, `Answer` |
+| `eventradio/resume` | `page`, `native` |
+| `eventradio/push` | `push`, `serviceWorker`, `Hint` |
+| `eventradio/push/worker` | `handlePush`, `forwardPush` |
+| `eventradio/query` | `refetch`, `QueryKey` |
+| `eventradio/store` | `fromStore` |
 | `eventradio/local` | `local` |
 | `eventradio/react` | `useEvent`, `useValue`, `useStatus` |
 | `eventradio/testing` | `fakeClock`, `testSource` |
+| `eventradio/testing/contract` | `checkAdapter`, `Harness` |
 
 Install with `npm install eventradio` or `bun add eventradio`. Import from these entry points. The [API reference](docs/api.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
 
@@ -39,9 +47,16 @@ export function follow(url: string, show: (n: number) => void) {
 ```
 
 - A decoder takes `unknown`, checks it synchronously and returns a value. Throw on failure. Never return `undefined` or a promise. `JSON.parse` alone does not check a payload.
-- The default socket reads JSON text with `event`, optional `key` and `data`. It sends nothing. Use `{ protocol: channels }` only for a server that accepts join and leave messages and echoes the join id in `joined` or `denied`. For another format, supply [your own protocol](docs/recipes.md#your-own-protocol).
-- A keyed event takes a string unless you supply a key function. Listeners with the same event name and key share one subscription on a source. `on` sees future events. Read `channel.value.getSnapshot()` for the last one. A store's `subscribe` has no initial notification. Read snapshots again when notified.
+- The default WebSocket protocol reads JSON text with `event`, optional `key` and `data`. It sends nothing. Use `{ protocol: channels }` only for a server that accepts join and leave messages and echoes the join id in `joined` or `denied`. For another format, supply [your own protocol](docs/recipes.md#your-own-protocol).
+- A keyed event takes a string unless you supply a key function. Listeners with the same event name and key share one subscription on a source. `on` sees future events. Read `channel.value.getSnapshot()` for the last one. `subscribe` does not replay an existing snapshot. Starting a source can publish a new one before `subscribe` returns. Read after subscribing and again when notified. Do not use the returned stop function inside that first call.
 - A listener that throws does not stop the next one. Set `onError` on the client or on one `on` call. Without a handler, the message and cause go to the console. A cause can contain private data.
+
+## Use an existing socket or store
+
+- [Move one listener at a time](docs/moving.md). `socketIO(socket, events)` borrows a Socket.IO 4 namespace socket. Your app can still send commands with acknowledgements. eventradio never answers an acknowledgement that the server asks for. Keep your own listener for that. `needsOwner` can report an inactive socket. Use a separate socket for each login.
+- `socketIO(factory, events)` owns the connection. Return a fresh socket with `forceNew: true` and `autoConnect: false` on each attempt. The adapter disables Manager reconnection. Use `classify` for disconnects and login errors. The default decoder input is the first argument. A custom `protocol.read` gets `[name, ...args]`.
+- `webSocket(url, events)` always owns its socket. Do not return an existing one from `make`. To [keep an old WebSocket client](docs/moving.md#keep-a-websocket-client), pass its payloads to `input.raw` on a local input.
+- `fromStore(store)` borrows `getSnapshot` and `subscribe`. Read `live.events.device.update` for a source named `device`. For `on` instead of `subscribe`, pass `events` with all value and health signals. Supply `current` for evidence of freshness. Put inline `decode` before `current`. If `current` comes first, type the input of `decode` or pass a separately typed decoder.
 
 ## Show the value and its status
 
@@ -60,7 +75,7 @@ export function Reading({ temperature }: { temperature: Channel<number> }) {
 - `live.status.weather` describes a connection. `pier.status` describes the subscription and the value. Watching status never acquires a channel. `open` and `active` do not prove that a value is current.
 - Use `latest` only for a complete replacement. A plain decoder gives `unknown` freshness on delivery. A break can leave an old value marked `stale`. For partial changes, fetch a fresh copy after a break. Watch the channel's `ready` and `losses` counters.
 - Keep a shared client outside render. Keep private clients separate across server requests. On the server and first render during hydration, values start undefined and statuses idle.
-- For fewer display updates use `useValue(channel, n => n, { everyMs: 200 })` or `sampled(channel, 200)` outside React. The first change shows at once. A sampled value can be older than the newest one, so do not label it `current`. Use `on` or `useEvent` for every event.
+- For fewer display updates use `useValue(channel, n => n, { everyMs: 200 })` or `sampled(channel, 200)` outside React. The first change shows at once. Resuming can show a pending change immediately. A sampled value can be older than the newest one, so do not label it `current`. Use `on` or `useEvent` for every event.
 
 ## Use a token on an HTTP stream
 
@@ -91,6 +106,20 @@ export function listen(
 Use an absolute HTTP or HTTPS URL. SSE decoders get text. The server above sends `event: notice`. Unnamed events go to `message`. Use a streaming `fetch`. On React Native supply it explicitly, for example the named `fetch` from `expo/fetch`. See [React Native](docs/recipes.md#react-native).
 
 Read credentials in the endpoint function, which runs once per attempt. Use `refresh` for a renewable failure and `refused` only for a permanent refusal. Match the codes to your server. `Last-Event-ID` is shared by the whole stream. It cannot prove that every event arrived.
+
+## Poll until the server can stream
+
+Use `poll(request, events, options)` for [one request at a time](docs/recipes.md#from-polling-to-server-sent-events). Read a bounded response with the supplied `signal`. Return a positive `nextMs` and pass the `Retry-After` header as `retryAfter`. Return `status: 304` for no change. A `change` is `{ event, raw }` or a list in delivery order. One cursor covers the source. It can advance past unsubscribed events without decoding them. It does not wait for listeners to finish. Keep a listener for every required event. A decoder failure leaves the old cursor. Accept valid repeats and [check operation ids](docs/architecture.md#polling) before applying side effects. With `conditional: true`, only a successful answer with `change` can set or clear the snapshot ETag. A 304 keeps it.
+
+## Refresh a query
+
+Pass your TanStack Query 5 client to `refetch(channel, cache, key, options)`. This subscribes to the channel and returns a stop function. The key matches by prefix, including nested plain objects. Omit unused properties. The helper drops `undefined` object properties before matching. It invalidates matches and asks Query to refetch eligible active queries. Pass `exact: true` to match one key. Use `batchMs` and `spreadMs` to group changes and spread requests. `when` filters changes, not a loss or a new `ready` number. See [the query recipe](docs/recipes.md#refreshing-a-tanstack-query-key).
+
+## Receive a push hint
+
+Use `push(serviceWorker, { audience })` in a page or pass your own listener instead of `serviceWorker`. Listen to `hint`. Only `audience` and `id` get through. Change the opaque audience on every login. Check for updates even without a push. A hint is not proof of freshness or delivery.
+
+In [your service worker](docs/recipes.md#in-the-service-worker), call `handlePush(event, publish)` synchronously. Show a visible notification if requested, even without a valid hint. `forwardPush(clients, hint)` sends the two identifiers to every window on this origin. Use no private data. Each page filters for its login.
 
 ## Send local events
 
@@ -138,8 +167,11 @@ live.end();
 if (seen.join() !== "5,6" || errors.join() !== "transport") throw new Error("Check delivery.");
 ```
 
+For your own adapter, register each `{ name, run }` from [checkAdapter(make)](docs/api.md#checkadapter) with your runner. Return a fresh harness for each case. Count one credential read per owned attempt and none for a borrowed link. Await `run()`.
+
 ## Session rules and common mistakes
 
-- `pause()` keeps listeners. `resume()` checks deadlines and reconnects where needed. Silence is allowed by default. Configure a timeout or heartbeat only if your server should answer.
-- `end()` is final. End the previous client before switching users. Pass `live.signal` to app requests and check it after each await. Unmount the old UI and remove private cache entries yourself.
-- Keep partial updates, outgoing commands and query cache writes in your app. Version 0.1.0 has no Socket.IO, push, polling, ordering, duplicate removal or replay. See [updating a query cache](docs/recipes.md#updating-a-query-cache).
+- Pass `{ lifecycle: page }` to `createClient` to check connections on return. Hidden tabs stay connected by default. Use `page({ pauseAfterMs: 0 })` for an immediate pause. `native(AppState)` waits for `active` and pauses in the background by default. These helpers come from `eventradio/resume`. Test on your devices. We have not tested on a physical phone.
+- A lifecycle return cannot undo a manual pause or shorten a server's minimum wait. `pause()` keeps listeners. `resume()` checks deadlines and reconnects where needed. Silence is allowed by default. Configure a timeout or heartbeat only if your server should answer.
+- `end()` is final. End the previous client before switching users. It does not close borrowed sockets or cancel requests inside Query. Pass `live.signal` to app requests and check it after each await. Unmount the old UI and remove private cache entries yourself.
+- Send commands and merge partial updates in your app. There is no sequence checking, reordering or replay. For complete replacements, see [updating a query cache](docs/recipes.md#updating-a-query-cache).

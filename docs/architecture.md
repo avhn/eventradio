@@ -15,12 +15,18 @@ A channel can outlive several connections. An attempt to open a connection can e
 `createClient` binds each source name to separate state in `src/source.ts`. Two sources can use the same URL and still have separate connections, retry times and failures. Creating a client, looking up a keyed channel and reading a snapshot do no network work.
 
 1. `channel.on` and `channel.value.subscribe` ask for data. The first such listener opens the source if needed. `channel.status.subscribe` and a source status watcher never ask for data.
-2. An [adapter](api.md#adapter) makes a link for this attempt. The source installs cleanup before calling `start`. For WebSocket and server-sent events the endpoint function runs again on every attempt. Its signal belongs to that attempt.
+2. An [adapter](api.md#adapter) makes a link for this attempt. The source installs cleanup before calling `start`. For WebSocket, owned Socket.IO and server-sent events the endpoint function runs again on every attempt. Its signal belongs to that attempt.
 3. The adapter calls `attempt.ready(join)` when the connection can take subscriptions. The source increments `ready` and asks for the channels that still have listeners. Each request gets a new id and a [sink](api.md#sink), the callbacks for that join alone.
 4. `sink.joined()` makes the channel active. `sink.receive` passes input to the channel. A late callback for an old join cannot write through a new one. Keep the original sink in the callback.
 5. The last listener to leave stops delivery. On a connected source the subscription normally stays for `keepMs` (100 ms). A quick remount can take it back. A message skipped during the wait breaks coverage. After release the value is cleared. With no channels left the source can close.
 
+## Who owns the connection
+
 An owned link lets eventradio reconnect and check its health. A borrowed link attaches to a client the app controls. On `down()` the source can wait in `offline` for that client to come back. Its adapter must detach its callbacks without closing the borrowed client. Do not put a second retry loop around an owned source.
+
+`webSocket` always owns its socket. [Socket.IO](recipes.md#socketio-prices-in-rooms) uses the first argument to choose the owner. A namespace socket belongs to the app. A factory must return a fresh socket with its own Manager. The adapter turns off that Manager's reconnection and the source retries, even after `io server disconnect`.
+
+A borrowed Socket.IO socket keeps its settings. While it is active the adapter waits for the Manager. If it is inactive, `needsOwner` can tell the app to act. Only a successful connection resets this notice. The adapter can retry attaching its listeners, but never starts or closes the borrowed connection. See [moving an existing app](moving.md).
 
 ## Phase and freshness
 
@@ -43,19 +49,47 @@ A channel's `ready` records the connection number of its last successful join. A
 
 ## Delivery
 
-`src/protocol.ts` reads a socket frame once and routes packets by event and key. A protocol can ask for a first snapshot with `hello` and hold packets until `ready`. A login frame goes first and makes waiting for ready the default. Early input belongs only to that attempt. It drains in order before pending join writes. With confirmations enabled, data for an unconfirmed join is a loss. Answer by id when an old and a new request can have the same name.
+`src/protocol.ts` reads a socket frame once and routes packets by event and key. A protocol can ask for a first snapshot with `hello` and hold packets until `ready`. A WebSocket login frame goes first and makes waiting for ready the default. Early input belongs only to that attempt. It drains in order before pending join writes. With confirmations enabled, data for an unconfirmed join is a loss. Answer by id when an old and a new request can have the same name.
+
+Socket.IO can deliver buffered events before `connect`. The adapter installs a listener before connecting and holds early input until the namespace and protocol are ready. After a disconnect it replaces that listener. A late call to the old one cannot deliver into the new connection. Use a separate socket per login. The adapter cannot tell which user a message in the socket's own buffer belongs to.
 
 `src/parser.ts` reads one HTTP response as bytes. It keeps partial lines across chunks, joins `data` lines with a newline and dispatches at a blank line. A block without a name uses `message`. The resume id belongs to the whole stream, even when nobody wants the event that set it. A new login starts without the old id.
 
 `src/dispatch.ts` checks the input once per delivery, before calling listeners. The decoder must finish synchronously. Undefined is reserved for an empty value. A thrown error, an undefined result or a promise breaks coverage. The channel reports `decode` and retries the subscription. If the frame itself cannot be read, the source retries the connection instead.
 
-The channel publishes value and status before calling event handlers. Store subscribers then read the latest snapshot. Equal values by `Object.is` need no value notification. Event handlers still get equal events. `getSnapshot()` returns the same object until a change and never checks a clock. Treat snapshots and events as immutable.
+The channel publishes value and status before calling event handlers. Store subscribers then read the latest snapshot. Equal values by `Object.is` need no value notification. For ordinary event rules, handlers still get equal events. `getSnapshot()` returns the same object until a change and never checks a clock. Treat snapshots and events as immutable.
 
 `src/list.ts` walks registrations in place. Removing one takes effect immediately. A listener added during that walk waits for the next publication. A throw or a rejected promise goes to the listener's `onError`, the client's `onError` or the console. A failed call is never retried. The dispatcher does not wait for a listener's promise. If a handler sends another event on the same channel, the new input waits behind this delivery.
 
+## Polling
+
+One [polling source](recipes.md#from-polling-to-server-sent-events) runs one request at a time. Each call has its own signal and `connectTimeoutMs`. Pause or timeout aborts the request. Even if it ignores the signal, the next call waits for it to settle. While it holds that slot, `retryAt` can be null. A late answer frees the slot but cannot publish a value.
+
+The first successful answer opens the source, even on a 304. Later answers keep the same `ready` number. `nextMs` counts from the answer, not the start of the request. A longer `Retry-After` wins. Returning from sleep cannot shorten this wait or cause a burst of missed polls.
+
+One cursor covers the whole source. Changes go to subscribed channels in list order. The cursor can advance past an unsubscribed event without decoding it. Adding a listener later does not recover that event. Keep a listener for each event you need. A listener's promise is not an acknowledgement. If you need to record which operations finished, keep that position in your app.
+
+A decoder failure or a pause midway leaves the old cursor in place. Earlier items can arrive again. Accept valid repeats in the decoder. Throwing or returning `undefined` to skip a repeat can block the rest of the list. Check the operation id in the listener before applying a side effect. `equal` compares only with the last raw input delivered for that event in the same subscription.
+
+For snapshots, `conditional: true` drops an ETag when the subscription it covered is released. A 304 or an answer without `change` keeps the ETag, even with `cursor: null`. Neither a 304 nor an unchanged input proves a stale value current.
+
+## Borrowed stores
+
+[fromStore](api.md#fromstore) subscribes before reading a snapshot. That read can publish a value before the first subscription returns. A later listener gets no replay. If another notification arrives during a read, it discards that result and reads again. During `keepMs` without listeners it remembers a change without reading. A returning listener gets the new snapshot, not a queue of intermediate values.
+
+The `update` channel compares decoded values with `Object.is`. An equal value can still change freshness. Only a positive `current` check proves the value current. A negative check means `stale` and no check means `unknown`. Detaching never stops the store.
+
+## Push and query refreshes
+
+A [push hint](recipes.md#push-hints) names a login and an operation. The worker forwards only these two identifiers to all same-origin windows. The page checks the sender and origin. The source ignores a different audience before checking for repeats. The default window remembers up to 256 hints and 65536 bytes for ten minutes in one session. A full window reports `overflow` and a loss. It cannot prevent a second alert on another device or after a restart.
+
+[refetch](api.md#refetch) subscribes to the channel and watches its status. An event, a loss or a new `ready` number can request a refresh. So can a return from sleep. `when` filters events only. The first request sets a deadline. More events do not push it back. The same session, Query client and key share a batch. A prefix in that batch also covers exact requests for that key.
+
+At most four invalidation calls run per Query client, one per key. One call can refresh several active queries. A change during a call can request one more batch. A refresh that joins a first fetch with no data can also need a follow-up, since that fetch may have started before the change. A call that times out after thirty seconds still holds its slot until it settles. Stopping the subscription cannot cancel work inside Query.
+
 ## Planned reconnects
 
-Some servers accept a join and have no leave message. Once the hold after the last listener expires, the protocol asks to replace that connection. `rebuilding` marks the planned change. New joins wait and more releases can share the replacement during another `keepMs` window. The source opens again only if somebody still wants data. Planning the replacement adds no failure. A real failure while reconnecting still counts.
+Some servers accept a join and have no leave message. Use an owned connection for these rooms. A borrowed link ignores `rebuild()` and `expect()`. Supply `leave` or have the owner manage the remaining rooms. Once the hold after the last listener expires, the protocol asks to replace that connection. `rebuilding` marks the planned change. New joins wait and more releases can share the replacement during another `keepMs` window. The source opens again only if somebody still wants data. Planning the replacement adds no failure. A real failure while reconnecting still counts.
 
 A planned break can miss data too. A retained channel still needs a fresh value. The [prices recipe](recipes.md#prices-in-rooms) shows the snapshot, the join order and what happens when the user switches rooms quickly.
 
@@ -71,7 +105,8 @@ A planned break can miss data too. A retained channel still needs a fresh value.
 
 The default [policy](api.md#policy) allows 256 items, 262144 bytes and 5000 ms of age per queue. These are separate limits. One large input can fail on its own. They do not bound total memory in the app, the network stack or code you supply.
 
-- Early WebSocket events count once per packet and charge the frame size once. A protocol must also limit the work it does when expanding one frame. Outgoing writes include bytes already queued when the socket reports them.
+- Early socket events count once per packet and charge the frame size once. A protocol must also limit the work it does when expanding one frame. WebSocket writes include bytes already queued when the socket reports them. Socket.IO adds the estimated sizes of the name and each argument unless you supply `bytes` for incoming frames.
+- A polling answer can contain at most `limits.count` changes. Bound the response body in the request function before building that list. The push worker ignores payloads over 4096 bytes but still calls the notification policy.
 - The SSE parser limits each event from its first byte, including line endings. That ends the connection if it is exceeded. The decoded text then counts twice its length in the queue of its channel, so with the default limits a single event can hold up to 131072 characters. Exceeding that retries only the channel. `maxLineBytes` and `maxIdBytes` can tighten the bounds. The default id limit is the smaller of 1024 bytes and the event limit.
 - Ordinary channel delivery uses no queue. Nested input counts the item being processed too. A chain of sends has a work limit even if it leaves only one item waiting at a time. A long drain yields to the clock. With no size supplied, text costs three bytes per code unit, binary its byte length and other values 1024 bytes, with a minimum of one byte.
 - An overflow in delivery breaks coverage and retries the channel. Overflow before ready or while reading the stream discards the attempt. The client reports `overflow`. A new subscription cannot recover lost events on its own.
@@ -85,14 +120,22 @@ Credentials, connection and readiness share `connectTimeoutMs`. A join answer ha
 
 A sleeping computer can wake after a deadline but before the timer runs. The source checks the clock again before delivery and on `resume()`. A backward jump of more than 1000 ms makes elapsed time uncertain. The source moves retry deadlines with the clock and fails an existing attempt rather than trusting it.
 
+## Returning to the app
+
+`createClient` attaches the optional [lifecycle](api.md#lifecycle) before returning the client. The lifecycle and the app can each pause it. Both must lift their pause before a source can start. A network return can shorten the current local retry delay, never a server deadline or a refusal.
+
+[page](api.md#page) keeps hidden tabs connected by default. A freeze or `pagehide` pauses the session immediately. [native](api.md#native) waits for the first active state and pauses in the background by default. Both can delay a background pause with `pauseAfterMs`. The client checks that deadline before accepting late input, even if the timer never ran. A discarded page needs a new session.
+
 ## Ending a session
 
-`pause()` disconnects while keeping listeners. `resume()` checks the deadlines and demand again. `end()` marks the session dead before aborting its signal, clearing work and detaching the links. Even a listener that ends the session in the middle of delivery stops the remaining calls. An ended client cannot start again.
+`pause()` closes owned connections and detaches from borrowed ones while keeping listeners. `resume()` checks the deadlines and demand again. `end()` marks the session dead before aborting its signal, clearing work, detaching the links and removing lifecycle listeners. Even a listener that ends the session in the middle of delivery stops the remaining calls. An ended client cannot start again.
 
-An app still owns the work it started. Pass `channel.scope.signal` to a request for this login and check it after an `await` before writing to your cache. Clear private UI and cached values yourself. Create a new client and new local producers for the next login.
+An app still owns the work it started. Pass `channel.scope.signal` to a request for this login and check it after an `await` before writing to your cache. Clear private UI and cached values yourself. Use a new client, local inputs and push audience for the next login. Give each login a private cache or use login-specific keys and cancel the old requests.
 
 ## What the tests show
 
 The [model test](https://github.com/avhn/eventradio/blob/main/tests/model.test.ts) compares random sequences of listens, stops, sleeps, drops and late events with a smaller model. Other tests force a late join answer, a thrown listener, a user switch during a token request and an overflow during delivery. React tests cover server rendering, remounts and updates during a render. Loopback tests use real sockets and HTTP on the same machine.
+
+To exercise your own adapter, give [checkAdapter](api.md#checkadapter) a factory that returns a fresh [harness](api.md#harness) for each case. Use the supplied clock and limits, a numeric `sample` channel and a positive `keepMs`. A network adapter also needs a controllable peer. Count one credential read per owned attempt and none for a borrowed link. Even a public feed needs a test provider to pass the owned checks. Register each `name` and `run` with your runner. The cases check sharing, release, retries, late callbacks, refusal and overflow.
 
 Those tests cannot prove that a server sends a complete snapshot, honors an id, never skips a change or closes a dead connection. They do not exercise a carrier network or a phone put to sleep by its operating system. Test your protocol's refusal codes, timeouts and recovery on the devices you support.

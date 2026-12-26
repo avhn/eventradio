@@ -22,6 +22,8 @@ Use [Bun](https://bun.com/) 1.5.0, Node.js 22 or newer and Google Chrome. Run `b
 - Show the behavior with a test that fails without the change. Use the clock and transports in `tests` to control time, input and failures. Keep network tests on this machine.
 - For a public type, check both what an app can write and what the compiler must refuse. Keep runtime dependencies at zero. Explain why a new development dependency is needed.
 - For a public export, add a doc comment and a complete `@example`. Edit the source instead of [the generated reference](docs/api.md). Change the [recipes](docs/recipes.md) and their source files together.
+- For a new entry point, add its export to `package.json`, a budget to `scripts/size.ts` and a row to the [size table](README.md#size). Check the packed import in `scripts/consumer.ts`.
+- For a new adapter, run [the contract checks](docs/api.md#checkadapter) against a controllable peer. See [the fixtures](tests/contract.test.ts) for owned and borrowed connections.
 - Read [the repository rules](AGENTS.md) and [the architecture](docs/architecture.md) before changing subscriptions, retry rules or delivery. Report security issues [privately](SECURITY.md).
 
 Use `type(scope): lowercase summary` for commits. In a pull request, describe what a developer could observe before and after the change and how you checked it.

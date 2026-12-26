@@ -1,6 +1,12 @@
 # Recipes
 
-Each block is a complete file from the repository. The tests use the same files with a simulated server or clock. Replace the example addresses and the meaning of each server reply with your own. The [API reference](api.md) lists the options.
+Each block is a complete file from the repository. Replace the example addresses and the meaning of each server reply with your own. The [API reference](api.md) lists the options.
+
+- Already connected? [Move one listener at a time](moving.md), or [borrow a store](#borrowing-a-store).
+- Match a server's messages with [WebSocket](#your-own-protocol) or [Socket.IO](#socketio-prices-in-rooms).
+- Start with [polling](#from-polling-to-server-sent-events) or [read an HTTP stream](#server-sent-events).
+- [Resume after sleep](#returning-to-the-app), [handle push hints](#push-hints) or [refresh a query](#refreshing-a-tanstack-query-key).
+- [Share a client in React](#sharing-a-client-in-react) and [test it offline](#testing-a-component).
 
 ## Your own protocol
 
@@ -10,14 +16,14 @@ Start with `webSocket(url, events)` if your server sends JSON like `{"event":"qu
 2. Choose the rule for one payload. `price` checks a finite number. A quote replaces the previous price for that symbol, so use `keyed(latest(price))`. For a partial change, leave off `latest` and merge it in your app.
 3. Describe opening the connection. `hello` requests the whole list. `waitForReady` holds early events. Check the first list before returning the snapshot packet followed by `ready`. A broken list must never let the joins start.
 4. Make `join` return the room name. This server accepts a join without replying. If yours answers, set `confirms: true` and return `joined` or `denied` from `read` with the join id. Have the server send the answer before the data.
-5. Supply `leave` if the server can unsubscribe. If it cannot, leave it out. Releasing a joined room then plans a reconnect for this source. A server that sends everything needs neither `join` nor `leave`.
+5. Supply `leave` if the server can unsubscribe. If it cannot, leave it out. Releasing a joined room then plans a reconnect only for an owned connection. On a borrowed socket the owner must manage any remaining rooms. A server that sends everything needs neither `join` nor `leave`.
 6. Add a heartbeat only if the server expects one. Here any incoming message answers `ping`. For a server that requires a specific reply, set `heartbeat.confirms` and return a `pong` packet for that reply.
 
 ## Prices in rooms
 
 This server sends a snapshot before it accepts room names. Later frames may change several symbols at once. The list is `live.events.prices.snapshot` and the changes to one price are `live.events.prices.quote("NOVA")`. They are separate channels, and changes are never written into the list.
 
-Listen to `snapshot` before the first room, because the server sends the list only once per connection. Then `priceOf` picks what to show. Do not write `quote ?? snapshot[symbol]`: after a reconnect the last quote is older than the new list.
+Call `watchPrice` before the opening list arrives. It shows the opening price, then each new quote. After a loss it hides the price until a new list or quote arrives. Never fall back to the old list. A room added later has to wait for a quote if it has no current price.
 
 A fast switch from room A to B to C can share one [planned reconnect](architecture.md#planned-reconnects).
 
@@ -93,19 +99,34 @@ export function prices(options: SocketOptions = {}) {
   );
 }
 
-/** Prefer a change from this connection, then its first list. Return undefined while neither is current.
+/** Show each opening price and the changes that follow it. Hide the price after a loss.
  * @example
  * const { quote, snapshot } = createClient({ prices: prices() }).events.prices;
- * const show = () => console.log(priceOf("NOVA", quote("NOVA"), snapshot));
+ * const stop = watchPrice("NOVA", quote("NOVA"), snapshot, console.log);
  */
-export function priceOf(
+export function watchPrice(
   symbol: string,
   quote: Channel<number>,
   snapshot: Channel<Record<string, number>>,
+  show: (value: number | undefined) => void,
 ) {
-  if (quote.status.getSnapshot().freshness === "current") return quote.value.getSnapshot();
-  if (snapshot.status.getSnapshot().freshness === "current")
-    return snapshot.value.getSnapshot()?.[symbol];
+  const status = quote.status.getSnapshot();
+  let losses = status.losses;
+  show(status.freshness === "current" ? quote.value.getSnapshot() : undefined);
+  const stopStatus = quote.status.subscribe(() => {
+    const next = quote.status.getSnapshot().losses;
+    if (next === losses) return;
+    losses = next;
+    show(undefined);
+  });
+  // Only a new list can supply a baseline. A late subscriber waits for the next quote.
+  const stopList = snapshot.on((row) => show(Object.hasOwn(row, symbol) ? row[symbol] : undefined));
+  const stopQuote = quote.on(show);
+  return () => {
+    stopStatus();
+    stopQuote();
+    stopList();
+  };
 }
 ```
 
@@ -229,6 +250,246 @@ export function counters(
 }
 ```
 
+## Socket.IO prices in rooms
+
+Pass a Socket.IO 4 namespace socket to [socketIO](api.md#socketio). The app keeps control of the connection and can still send messages with acknowledgements. `needsOwner` tells you once when the socket is inactive. A successful connection resets that notice. Even if Socket.IO reports `recovered`, a new connection alone cannot make a channel current.
+
+By default the event name selects the decoder and its first argument is the data. A custom `protocol` sees `[name, ...args]`. Use `bytes` to measure a frame if the [default estimate](architecture.md#limits) does not fit your data. If the server asks for an acknowledgement, eventradio drops the callback before `read` and never answers. Answer with your own listener on the socket.
+
+On a shared socket, leave Socket.IO packet `retries` off unless the server acknowledges every queued control frame, including joins, leaves and heartbeats. An unanswered join can block an app message behind it. This option is separate from Manager reconnection. The adapter does not change either setting on a borrowed socket.
+
+For an owned connection, pass a factory instead. Use `forceNew: true` (or `multiplex: false`) for a dedicated Manager, and `autoConnect: false` to attach before login. The adapter turns off Manager reconnection. Only eventradio schedules retries.
+
+The server sends `snapshot` with one object, for example `socket.emit("snapshot", { NOVA: 12, LIME: 8 })`. An array is invalid. The client joins a room by emitting its symbol. The server can then send `socket.emit("NOVA", { NOVA: 13 })`. Subscribe before the snapshot to receive the opening price. For later joins, have the server send a current price on entry.
+
+There is no leave message, so use an owned connection. The client sends `ping` every ten seconds. The server must answer the callback, for example with `socket.on("ping", ack => ack())`. A price change does not answer it.
+
+[examples/recipes/socket-prices.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/socket-prices.ts)
+
+```ts
+import { keyed, latest } from "eventradio";
+import { socketIO, type SocketProtocol } from "eventradio/socket-io";
+import { io } from "socket.io-client";
+
+function price(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isFinite(raw))
+    throw new Error("prices.quote: Send a finite price.");
+  return raw;
+}
+
+function quotes(raw: unknown, initial: boolean) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new Error("prices.quote: Send prices by symbol.");
+  return Object.entries(raw).map(([key, data]: [string, unknown]) => {
+    if (initial) price(data); // Check the whole list before any room can join.
+    return { event: "quote", key, data };
+  });
+}
+
+const rooms: SocketProtocol = {
+  hello: () => [["snapshot"]],
+  waitForReady: true,
+  join: ({ key }) => (key === undefined ? undefined : [key]),
+  heartbeat: { everyMs: 10000, frame: () => ["ping"], confirms: true },
+  read([name, data]) {
+    const initial = name === "snapshot";
+    const changes = quotes(data, initial);
+    return initial ? [...changes, { type: "ready" }] : changes;
+  },
+};
+
+/** Ask for the full price list before joining rooms. This server has no leave message.
+ * @example
+ * const live = createClient({ prices: prices() });
+ * live.events.prices.quote("NOVA").on(console.log);
+ */
+export function prices(make = io) {
+  return socketIO(
+    () => make("https://market.example/prices", { forceNew: true, autoConnect: false }),
+    { quote: keyed(latest(price)) },
+    { protocol: rooms },
+  );
+}
+```
+
+## A Socket.IO session
+
+The chat server reports the same codes in `connect_error.data` during login and in a `session.error` event before closing. Read a token on each attempt. Only `session.ready` releases the lines that arrived early. A server disconnect without an error code leads to an ordinary retry.
+
+[examples/recipes/socket-chat.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/socket-chat.ts)
+
+```ts
+import type { Decision } from "eventradio";
+import { socketIO, type SocketProtocol } from "eventradio/socket-io";
+import { io } from "socket.io-client";
+
+function message(raw: unknown) {
+  if (typeof raw !== "string") throw new Error("chat.message: Send a line of text.");
+  return raw;
+}
+
+function decision(data: unknown): Decision {
+  if (data && typeof data === "object" && "code" in data) {
+    if (data.code === "TOKEN_EXPIRED") return "refresh";
+    if (data.code === "SESSION_REVOKED") return "refused";
+  }
+  return "retry";
+}
+
+const session: SocketProtocol = {
+  waitForReady: true,
+  read([event, data]) {
+    if (event === "session.ready") return { type: "ready" };
+    if (event === "session.error") return { type: "fail", how: decision(data) };
+    if (event === "message") return { event, data };
+  },
+};
+
+/** Read a token for each attempt. The server can reject it during login or just before closing.
+ * @example
+ * const live = createClient({ chat: chat(() => Promise.resolve("example")) });
+ * live.events.chat.message.on(console.log);
+ */
+export function chat(
+  token: (signal: AbortSignal, refresh: boolean) => Promise<string | null>,
+  make = io,
+) {
+  return socketIO(
+    async ({ signal, refresh }) => {
+      const value = await token(signal, refresh);
+      if (signal.aborted || value === null) return "refused";
+      return make("https://town.example/chat", {
+        forceNew: true,
+        autoConnect: false,
+        auth: { token: value },
+      });
+    },
+    { message },
+    {
+      protocol: session,
+      classify: (reason) => (typeof reason === "string" ? "retry" : decision(reason.data)),
+    },
+  );
+}
+```
+
+## A second Socket.IO namespace
+
+The counters server uses the same host as chat. Give each namespace its own source and Manager so that a chat refusal cannot stop the counters. The first `changed` event lists every key. Later events name only the counters to refetch.
+
+[examples/recipes/socket-counters.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/socket-counters.ts)
+
+```ts
+import { createClient, type Options } from "eventradio";
+import { socketIO, type SocketProtocol } from "eventradio/socket-io";
+import { io } from "socket.io-client";
+
+function name(raw: unknown) {
+  if (typeof raw !== "string" || !raw) throw new Error("counters.changed: Send a counter name.");
+  return raw;
+}
+
+const updates: SocketProtocol = {
+  hello: () => [["snapshot"]],
+  read([event, keys]) {
+    if (event !== "changed") return;
+    if (!Array.isArray(keys)) throw new Error("counters.changed: Send a list of names.");
+    return keys.map((data: unknown) => ({ event, data }));
+  },
+};
+
+/** Ask for all counter names once per connection and refetch each changed key.
+ * @example
+ * const live = counters(key => console.log("Refresh", key));
+ * live.end();
+ */
+export function counters(refetch: (key: string) => void, options: Options = {}, make = io) {
+  const counters = socketIO(
+    () => make("https://town.example/counters", { forceNew: true, autoConnect: false }),
+    { changed: name },
+    { protocol: updates },
+  );
+  const live = createClient({ counters }, options);
+  live.events.counters.changed.on(refetch);
+  return live;
+}
+```
+
+## From polling to server-sent events
+
+Start with `createClient({ inbox: pollInbox(fetch) })`. This inbox sends one or more full counts in a header, for example `X-Unread: 3, 4, 0`. The listener sees them in order. `equal: Object.is` skips consecutive equal inputs. A `HEAD` request needs no response body.
+
+The app chooses `nextMs` after each answer. Here it waits five seconds after a change and thirty after a 304. Pass through `Retry-After` on success or failure so the server can ask for a longer wait. To stop polling while hidden, pass `{ lifecycle: page({ pauseAfterMs: 0 }) }` to `createClient`. The next request waits for the aborted one to settle.
+
+Use `conditional: true` for a snapshot. After release, a new subscription needs the full count, not a 304 for an old `ETag`. A 304 or a response without `change` cannot set or clear the ETag. Leave `conditional` off for a stream cursor that must survive release.
+
+One cursor covers the source. Return one change or a list in `change`. Keep a listener for each required event. The cursor can pass unsubscribed names and does not wait for listeners to finish. A decoder failure keeps the old cursor. Accept valid repeats on retry. [Check operation ids](architecture.md#polling) in the listener before applying side effects.
+
+When the server starts sending `event: unread` with a count in `data:`, replace `pollInbox(fetch)` with `streamInbox(fetch)`. The decoder and every listener on `live.events.inbox.unread` stay the same.
+
+[examples/recipes/poll.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/poll.ts)
+
+```ts
+import { latest } from "eventradio";
+import { poll } from "eventradio/poll";
+import { sse, type StreamFetch } from "eventradio/sse";
+
+const events = {
+  unread: latest((raw) => {
+    if (typeof raw !== "string" || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)))
+      throw new Error("inbox.unread: Send a nonnegative integer as text.");
+    return Number(raw);
+  }),
+};
+
+/** Read the counts in order from the comma-separated X-Unread header.
+ * This endpoint denies access permanently with a 403.
+ * @example
+ * import { createClient } from "eventradio";
+ * const live = createClient({ inbox: pollInbox(fetch) });
+ * live.events.inbox.unread.on(console.log);
+ * live.end();
+ */
+export function pollInbox(load: (url: string, init: RequestInit) => Promise<Response>) {
+  return poll(
+    async ({ signal, cursor }) => {
+      const { status, headers } = await load("https://inbox.example/count", {
+        method: "HEAD",
+        cache: "no-store",
+        signal,
+        headers: cursor ? { "If-None-Match": cursor } : {},
+      });
+      const retryAfter = headers.get("Retry-After");
+      if (status === 403) return { failure: "refused" };
+      if (status === 304) return { status, nextMs: 30000, retryAfter };
+      if (status !== 200) return { failure: "retry", retryAfter };
+      return {
+        nextMs: 5000,
+        retryAfter,
+        cursor: headers.get("ETag"),
+        change: (headers.get("X-Unread") ?? "").split(",").map((count) => ({
+          event: "unread" as const,
+          raw: count.trim(),
+        })),
+      };
+    },
+    events,
+    { conditional: true, equal: Object.is },
+  );
+}
+
+/** Use this source instead when the server can send an unread event for each change.
+ * @example
+ * import { createClient } from "eventradio";
+ * const live = createClient({ inbox: streamInbox(fetch) });
+ * live.events.inbox.unread.on(console.log);
+ * live.end();
+ */
+export function streamInbox(fetch: StreamFetch) {
+  return sse("https://inbox.example/events", events, { fetch });
+}
+```
+
 ## Server-sent events
 
 Use this when a server accepts a bearer token on a GET and responds with `Content-Type: text/event-stream`. Pass `fetch` and your token reader to `alerts`. An `event: alert` line followed by `data: Rain` and a blank line delivers `"Rain"` to `alert`. Leave off `event:` to deliver to `message`. Both share the request. This server uses short ASCII ids, a renewable 401 and a permanent 403.
@@ -267,7 +528,118 @@ The client sets `Accept` and `Last-Event-ID` itself. An empty id clears the prev
 
 For an Expo app, use `import { fetch } from "expo/fetch"` in the app and pass that function as the first argument of `alerts(fetch, token)` above. [Expo's streaming example](https://docs.expo.dev/versions/latest/sdk/expo/) shows how it reads bytes before the response ends. eventradio uses the same reader. It requires an explicit [streaming fetch](api.md#streamfetch) on React Native. The recipe sets `asciiIds: true` so a non-ASCII id is reported and cleared before the next request.
 
-Use `live.pause()` when the app should disconnect in the background and `live.resume()` on return. Do not use `end()` for a temporary pause. The tests pass a stream in place of the mobile network. Check that your device receives the first event while the server keeps the response open.
+The tests use a stream in place of the mobile network. We have not tested on a physical phone. Check that your device receives the first event while the server keeps the response open.
+
+## Returning to the app
+
+Pass the lifecycle when you create the client, before any screen can subscribe. In a browser, import `page` from `eventradio/resume` and use `createClient(sources, { lifecycle: page })`. Hiding the tab keeps connections open. A freeze or `pagehide` pauses them. Use `page({ pauseAfterMs: 30000 })` for a thirty second grace period in a hidden tab, or zero to pause immediately.
+
+On React Native, `native(AppState)` waits for the first `active` state. A brief `inactive` state does not disconnect the app. Entering the background pauses it by default. To wait fifteen seconds instead and listen for the network to return, use `createClient(sources, { lifecycle: phone(AppState, NetInfo) })`.
+
+[examples/recipes/resume.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/resume.ts)
+
+```ts
+import type { Stop } from "eventradio";
+import { native, type NativeState } from "eventradio/resume";
+
+type Network = {
+  /** Listen for the current connection and later changes. */
+  readonly addEventListener: (
+    read: (state: {
+      /** A missing reading is not a network return. */
+      readonly isConnected: boolean | null;
+    }) => void,
+  ) => Stop;
+};
+
+/** Pass AppState and the default export of @react-native-community/netinfo.
+ * @example
+ * import { createClient } from "eventradio";
+ * declare const AppState: NativeState;
+ * declare const NetInfo: Network;
+ * const live = createClient({}, { lifecycle: phone(AppState, NetInfo) });
+ * live.end();
+ */
+export function phone(AppState: NativeState, NetInfo: Network) {
+  return native(AppState, {
+    pauseAfterMs: 15000,
+    onOnline(wake) {
+      let offline = false;
+      return NetInfo.addEventListener(({ isConnected }) => {
+        if (isConnected === null) return;
+        if (offline && isConnected) wake();
+        offline = !isConnected;
+      });
+    },
+  });
+}
+```
+
+A return checks deadlines and can shorten a local retry delay. It cannot undo `live.pause()` or a server's minimum wait. Use `live.resume()` to lift a manual pause. Set `silenceMs` or a heartbeat if a quiet connection after sleep could mean the server is gone.
+
+## Push hints
+
+Let a push ask for a refresh. It can arrive late, twice or not at all. Give the server a new opaque `audience` on each login and use one stable `id` per operation. For example, send `{"audience":"login_7","id":"D7"}`. Each identifier takes 1 to 128 ASCII letters, digits, underscores or hyphens. Keep both safe to share with every window on this origin. Do not send private data.
+
+Call `watchActivity` in the page. Only this login's hints get through. Other fields are ignored. Use `check(id, signal)` to look up the operation. Pass the signal to the request and check `signal.aborted` after awaiting it, before updating the screen. Stop before changing accounts. This blocks new hints and aborts the signal, but a lookup already in progress can still finish. For another push provider, replace `serviceWorker` with a function that subscribes, passes the notification data to `receive` and returns its cleanup.
+
+[examples/recipes/push.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/push.ts)
+
+```ts
+import { createClient } from "eventradio";
+import { push, serviceWorker } from "eventradio/push";
+import { page } from "eventradio/resume";
+
+/** Listen for this login in a page. Stop before switching accounts.
+ * @example
+ * declare function lookup(id: string, signal: AbortSignal): Promise<string>;
+ * const stop = watchActivity("login_7", async (id, signal) => {
+ *   const activity = await lookup(id, signal);
+ *   if (!signal.aborted) console.log(activity);
+ * });
+ * stop();
+ */
+export function watchActivity(
+  audience: string,
+  check: (id: string, signal: AbortSignal) => unknown,
+) {
+  const alerts = push(serviceWorker, { audience });
+  const live = createClient({ alerts }, { lifecycle: page });
+  live.events.alerts.hint.on(({ id }) => check(id, live.signal));
+  return live.end;
+}
+```
+
+The `hint` channel ignores recent repeats in this session. It never makes data current or moves a cursor. Fetch fresh state on return even if no push arrives. To show an alert only once across tabs or restarts, claim the operation in shared storage first.
+
+## In the service worker
+
+Your app handles permission, worker registration and push subscriptions. Call `notify(event, clients, registration)` synchronously in your worker's `push` listener. `handlePush` calls `event.waitUntil` for the whole task. Show a visible notification when `needsNotification` is true, even with an open page. Missing, malformed or oversized data gives the callback `undefined` instead of a hint.
+
+[examples/recipes/push-worker.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/push-worker.ts)
+
+```ts
+import { forwardPush, handlePush, type PushClients, type PushInput } from "eventradio/push/worker";
+
+/** Call this in the push listener of the app's service worker.
+ * @example
+ * declare const clients: PushClients;
+ * declare const registration: ServiceWorkerRegistration;
+ * const onPush = (event: PushInput) => notify(event, clients, registration);
+ */
+export function notify(
+  event: PushInput,
+  clients: PushClients,
+  registration: ServiceWorkerRegistration,
+) {
+  handlePush(event, async (hint, needsNotification) => {
+    if (needsNotification) await registration.showNotification("New activity");
+    if (hint) await forwardPush(clients, hint);
+  });
+}
+```
+
+`forwardPush` sends only the two identifiers to every window on this origin, including pages the worker does not yet control. The worker needs no list of logins. The page checks the sender and origin. On a first visit without a controller, it checks the active worker registered for that page.
 
 ## Sharing a client in React
 
@@ -326,11 +698,11 @@ export function Inbox({ live }: { live: ReturnType<typeof createInbox> }) {
 }
 ```
 
-For a busy stream, [this component](https://github.com/avhn/eventradio/blob/main/examples/react.tsx) records each reading with `useEvent` while `useValue` updates the displayed temperature at most once per interval. A slowed value can be older than the newest one, so the component calls it the last reading and shows the state of the feed separately.
+For a busy stream, [this component](https://github.com/avhn/eventradio/blob/main/examples/react.tsx) records each reading with `useEvent` while `useValue` updates the displayed temperature at most once per interval during uninterrupted sampling. Resuming can show a pending value immediately. A slowed value can be older than the newest one, so the component calls it the last reading and shows the state of the feed separately.
 
 ## Updating a query cache
 
-Use this for a feed that sends complete values, like the count above. Pass your cache, the account name and `live.events.mail.unread` to `saveUnread`. Any object with the method shown here fits. The function returns a stop function. The cache only receives new events, so keep your initial query. If the server sends only a hint, [refetch the key](#refetch-after-a-change) instead.
+Use this for a feed that sends complete values, like the count above. Pass your cache, the account name and `live.events.mail.unread` to `saveUnread`. Any object with the method shown here fits. The function returns a stop function. The cache only receives new events, so keep your initial query. If the server sends only a hint, [refetch the key](#refreshing-a-tanstack-query-key) instead.
 
 [examples/recipes/cache.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/cache.ts)
 
@@ -354,6 +726,117 @@ export function saveUnread(cache: Cache, account: string, unread: Channel<number
 ```
 
 Keep the account in the key. Remove private entries on logout. If a request is already in flight, prevent its older result from replacing a newer event. Ending the client cannot clear a separate cache.
+
+## Refreshing a TanStack Query key
+
+Pass a channel, your TanStack Query 5 client and a key to `refetch`. Keys match by prefix. In `watchOpenOrders`, `["orders", { status: "open" }]` matches every page of open orders, including `["orders", { status: "open", page: 2 }]`. Use plain JSON values, including nested objects, with Query's default hash.
+
+Omit unused properties. Before matching a prefix, eventradio drops properties whose value is `undefined`. This can match more keys than a direct call to `invalidateQueries`. If TypeScript rejects an interface as a filter, use a fresh object: `["orders", { ...filter }]`.
+
+`watchInbox` uses `exact: true` for just one key. Its `when` ignores revision 12 if the cache already holds 12 or higher. This filter applies only to events. A new `ready` number still asks for a refresh, even on the first quiet connection. So does a break in coverage.
+
+The helper invalidates matches and asks Query to refetch eligible active queries. Static and disabled queries do not fetch on invalidation. A paused request may wait. An observer can still report `isStale: false`.
+
+The first change starts a 25 ms batch. A random delay below 250 ms spreads requests from different clients. Set `batchMs` and `spreadMs` to change those delays. Use the same settings for every channel that refreshes the same key. While a refresh runs, further changes ask for only one more refresh.
+
+If an event supplies the actual data, write it with `channel.on` instead. Here the app owns the list of recent messages. No request can overwrite that list with an older response.
+
+[examples/recipes/query.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/query.ts)
+
+```ts
+import type { QueryClient } from "@tanstack/query-core";
+import type { Channel } from "eventradio";
+import { refetch } from "eventradio/query";
+
+/** Invalidate every page keyed by ["orders", { status: "open", page }].
+ * @example
+ * const listen = (cache: QueryClient, change: Channel<number>) => watchOpenOrders(cache, change);
+ */
+export function watchOpenOrders(cache: QueryClient, change: Channel<number>) {
+  return refetch(change, cache, ["orders", { status: "open" }]);
+}
+
+/** A revision is only a hint. Check the actual cached revision each time.
+ * @example
+ * const listen = (cache: QueryClient, notice: Channel<number>) => watchInbox(cache, "lee", notice);
+ */
+export function watchInbox(cache: QueryClient, account: string, notice: Channel<number>) {
+  const key = ["inbox", account];
+  return refetch(notice, cache, key, {
+    exact: true,
+    when: (revision) => revision > (cache.getQueryData<{ revision: number }>(key)?.revision ?? -1),
+  });
+}
+
+/** Keep a separate, event-only key for the latest few messages. No request writes this key.
+ * @example
+ * const listen = (cache: QueryClient, line: Channel<string>) => recentMessages(cache, "lee", line);
+ */
+export function recentMessages(cache: QueryClient, account: string, line: Channel<string>) {
+  return line.on((message) => {
+    cache.setQueryData<string[]>(["recent", account], (old = []) => [message, ...old.slice(0, 4)]);
+  });
+}
+```
+
+Each function returns a stop function. Ending the session also stops them. Neither action can undo a fetch already running inside the cache. Give each login a private cache, or keep keys unique to the login and cancel the old requests when switching users.
+
+## Borrowing a store
+
+Use `createClient({ sensor: sensor(device) })` with a store that has `getSnapshot` and `subscribe`. Listen to `live.events.sensor.update`. The source subscribes before it reads the first snapshot. It checks health again on notification, even if the value stays the same. Omit `current` if the device gives no evidence of freshness.
+
+The first `update.value.subscribe(show)` can call `show` before it returns. Do not use the returned stop function in that first call. A later `update.on` listener gets no replay. [Subscribe, then read](api.md#store) `update.value.getSnapshot()` and read again on each notification.
+
+To check or transform a snapshot, supply `decode`. The `current` function receives the decoded value. Put an inline `decode` before `current` for type inference. If `current` comes first, pass a separately typed decoder or annotate its input, for example `decode: (s: Reading) => s.level.toFixed()`. Typing only the parameter of `current` may not work.
+
+[examples/recipes/store.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/store.ts)
+
+```ts
+import type { Store } from "eventradio";
+import { fromStore } from "eventradio/store";
+
+type Reading = {
+  /** This is the last value reported by the device. */
+  readonly level: number;
+  /** The device clears this flag when it loses contact with the sensor. */
+  readonly connected: boolean;
+};
+
+/** Keep the last level visible but stale while the sensor is offline.
+ * @example
+ * const borrow = (device: Store<Reading>) => sensor(device);
+ */
+export function sensor(device: Store<Reading>) {
+  return fromStore(device, { current: (reading) => reading.connected });
+}
+```
+
+Some stores have named events instead. This open order book reports health on `status` and data on `update`. Listen for both so that a connection failure makes the channel stale even when prices stand still. The owner keeps the book open after the session ends.
+
+[examples/recipes/book.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/book.ts)
+
+```ts
+import type { Stop } from "eventradio";
+import { fromStore } from "eventradio/store";
+
+interface Book {
+  /** Read the latest health and update count together. */
+  getSnapshot(): { readonly status: { readonly state: string }; readonly updates: number };
+  /** Listen for status even if no price has changed. */
+  on(name: "update" | "status", notify: Stop): Stop;
+}
+
+/** Borrow an open order book. Its owner still starts, recovers and closes it.
+ * @example
+ * const watch = (book: Book) => bookFeed(book);
+ */
+export function bookFeed(book: Book) {
+  return fromStore(book, {
+    events: ["update", "status"],
+    current: (snapshot) => snapshot.status.state === "live",
+  });
+}
+```
 
 ## Testing a component
 

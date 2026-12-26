@@ -6,7 +6,7 @@ import { saveUnread } from "../examples/recipes/cache.js";
 import { switchUser } from "../examples/recipes/session.js";
 import { chat } from "../examples/recipes/chat.js";
 import { counters } from "../examples/recipes/counters.js";
-import { priceOf, prices } from "../examples/recipes/prices.js";
+import { prices, watchPrice } from "../examples/recipes/prices.js";
 import { setup } from "./helper.js";
 import { network } from "./wire.js";
 
@@ -59,9 +59,9 @@ test("the shown price never comes from an earlier connection, even when that one
   const live = createClient({ prices: prices({ make }) }, options);
   const { quote, snapshot } = live.events.prices;
   const nova = quote("NOVA");
-  const shown = () => priceOf("NOVA", nova, snapshot);
-  snapshot.on(() => {});
-  nova.on(() => {});
+  const displayed: (number | undefined)[] = [];
+  const stop = watchPrice("NOVA", nova, snapshot, (n) => displayed.push(n));
+  const shown = () => displayed.at(-1);
   const one = sockets[0]!;
   one.open();
   expect(shown()).toBeUndefined();
@@ -79,6 +79,39 @@ test("the shown price never comes from an earlier connection, even when that one
   expect(shown()).toBe(20);
   two.message('{"NOVA":21}');
   expect(shown()).toBe(21);
+  stop();
+  live.end();
+});
+
+test("a lost quote or a late room never falls back to the opening list", () => {
+  const options = setup();
+  const { make, sockets } = network();
+  const live = createClient({ prices: prices({ make }) }, options);
+  const { quote, snapshot } = live.events.prices;
+  const nova = quote("NOVA");
+  const seen: (number | undefined)[] = [];
+  const stop = watchPrice("NOVA", nova, snapshot, (n) => seen.push(n));
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message('{"snapshot":{"NOVA":12,"LIME":8}}');
+  const late: (number | undefined)[] = [];
+  watchPrice("LIME", quote("LIME"), snapshot, (n) => late.push(n));
+  expect(late).toEqual([undefined]);
+  socket.message('{"NOVA":13,"LIME":9}');
+  expect(late).toEqual([undefined, 9]);
+  socket.message('{"NOVA":"bad"}');
+  expect(nova.status.getSnapshot()).toMatchObject({ freshness: "stale", losses: 1 });
+  expect(snapshot.status.getSnapshot().freshness).toBe("current");
+  expect(seen).toEqual([undefined, 12, 13, undefined]);
+  options.clock.advance(125);
+  expect(seen.at(-1)).toBeUndefined();
+  const next = sockets[1]!;
+  next.open();
+  next.message('{"snapshot":{"NOVA":14,"LIME":10}}');
+  expect(late.at(-1)).toBe(10);
+  stop();
+  next.message('{"NOVA":15}');
+  expect(seen.at(-1)).toBe(14);
   live.end();
 });
 

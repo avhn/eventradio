@@ -4,7 +4,7 @@ One small WebSocket message took 241.3 nanoseconds to parse and deliver to one l
 
 ## How to repeat it
 
-Run `bun install --frozen-lockfile` in the checkout. On an otherwise quiet machine run `bun run bench` three times, one run at a time. The [benchmark](https://github.com/avhn/eventradio/blob/main/scripts/bench.ts) uses local data and opens no sockets.
+To repeat the measurements below, start with a checkout of revision `1a0a986`. Run `bun install --frozen-lockfile` there. On an otherwise quiet machine run `bun run bench` three times, one run at a time. The [benchmark](https://github.com/avhn/eventradio/blob/1a0a986/scripts/bench.ts) uses local data and opens no sockets.
 
 These results are from revision `1a0a986`, an Apple M4 Pro, arm64, macOS 27.3.1 (Darwin 27.3.0), Bun 1.5.0. I used the run in the middle for WebSocket JSON with one listener: 238.5, **241.3**, 241.5 ns. All the rows below come from that same run.
 
