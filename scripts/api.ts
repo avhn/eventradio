@@ -144,9 +144,12 @@ async function load() {
       symbols: symbols.map((symbol) => {
         const name = symbol.name.toLowerCase();
         const kind = symbol.type && values.has(name) ? " type" : "";
-        const slug = (suffix: string) => name + suffix.replaceAll(" ", "-");
+        const slug = (suffix: string) => (name + suffix).replace(/[()/]/g, "").replaceAll(" ", "-");
         let suffix = kind;
-        for (let n = 2; used.has(slug(suffix)); n++) suffix = `${kind} ${n}`;
+        // Bindings share names. Say which entry point a repeated name belongs to.
+        if (used.has(slug(suffix))) suffix += ` (${path.slice(manifest.name.length + 1)})`;
+        const base = suffix;
+        for (let n = 2; used.has(slug(suffix)); n++) suffix = `${base} ${n}`;
         const anchor = slug(suffix);
         used.add(anchor);
         return { ...symbol, suffix, anchor };
@@ -165,10 +168,14 @@ const fence = (code: string) => `\`\`\`${/\/>|<\//.test(code) ? "tsx" : "ts"}\n$
  */
 export async function reference() {
   const sections = await load();
-  function example(code: string) {
+  function example(code: string, owner: (typeof sections)[number]) {
     const imports: string[] = [];
     for (const { path, symbols } of sections) {
       const names = symbols
+        .filter(
+          ({ name }) =>
+            path === owner.path || !owner.symbols.some((symbol) => symbol.name === name),
+        )
         .filter(({ name }) => new RegExp(`(?<![.\\w])${name}\\b(?!\\s*:)`).test(code))
         .map(({ type, name }) => (type ? `type ${name}` : name));
       if (names.length) imports.push(`import { ${names.join(", ")} } from "${path}";`);
@@ -179,14 +186,14 @@ export async function reference() {
     const links = symbols.map(({ name, anchor }) => `[\`${name}\`](#${anchor})`);
     return `- \`${path}\`: ${links.join(", ")}`;
   });
-  const body = sections.flatMap(({ path, symbols }) => [
-    `## \`${path}\``,
-    ...symbols.flatMap(({ name, suffix, overloads }) => [
+  const body = sections.flatMap((section) => [
+    `## \`${section.path}\``,
+    ...section.symbols.flatMap(({ name, suffix, overloads }) => [
       `### \`${name}\`${suffix}`,
       ...overloads.flatMap(({ text, code, examples }) => [
         text,
         fence(code),
-        ...examples.flatMap((snippet) => ["Example:", example(snippet)]),
+        ...examples.flatMap((snippet) => ["Example:", example(snippet, section)]),
       ]),
     ]),
   ]);

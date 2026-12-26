@@ -10,6 +10,21 @@ import { sse } from "eventradio/sse";
 import { fakeClock } from "eventradio/testing";
 import { webSocket } from "eventradio/websocket";
 
+test("each binding loads with its own peer in a server process", async () => {
+  for (const [entry, prefix] of Object.entries({
+    angular: "inject",
+    react: "use",
+    solid: "create",
+    svelte: "use",
+    vue: "use",
+  })) {
+    const binding = await import(`eventradio/${entry}`);
+    for (const name of ["Event", "Status", "Value"]) {
+      assert.equal(typeof binding[prefix + name], "function", `${entry}: ${prefix}${name}`);
+    }
+  }
+});
+
 async function listen(t, server) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

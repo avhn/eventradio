@@ -2,7 +2,15 @@ import { expect, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
 import manifest from "../package.json";
 
-test("installing the package brings no dependencies and React is an optional peer", () => {
+const peers = new Map([
+  ["angular.ts", "@angular/core"],
+  ["react.ts", "react"],
+  ["solid.ts", "solid-js"],
+  ["svelte.ts", "svelte"],
+  ["vue.ts", "vue"],
+]);
+
+test("installing the package brings no dependencies and all frameworks are optional", () => {
   for (const field of [
     "dependencies",
     "optionalDependencies",
@@ -11,8 +19,10 @@ test("installing the package brings no dependencies and React is an optional pee
   ]) {
     expect(manifest).not.toHaveProperty(field);
   }
-  expect(manifest.peerDependencies).toEqual({ react: ">=18" });
-  expect(manifest.peerDependenciesMeta).toEqual({ react: { optional: true } });
+  expect(Object.keys(manifest.peerDependencies).sort()).toEqual([...peers.values()].sort());
+  expect(Object.fromEntries([...peers.values()].map((name) => [name, { optional: true }]))).toEqual(
+    manifest.peerDependenciesMeta,
+  );
 });
 
 const root = resolve(import.meta.dir, "../src");
@@ -20,7 +30,7 @@ const files = [...new Bun.Glob("**/*.{ts,tsx,js,jsx,mts,mjs,cts,cjs}").scanSync(
 const own = new Set(files.map((file) => join(root, file.replace(/\.tsx?$/, ".js"))));
 const scanner = new Bun.Transpiler({ loader: "ts" });
 
-test("only the React entry imports a peer and only the command reads files", async () => {
+test("only bindings import their own optional peer and only the command reads files", async () => {
   expect(files).toContain("index.ts");
   for (const file of files) {
     const path = join(root, file);
@@ -34,7 +44,7 @@ test("only the React entry imports a peer and only the command reads files", asy
     }
     expect(code, file).not.toMatch(/\b(?:require|import)\s*\((?!\s*["'])/);
     for (const name of imports) {
-      if (file === "react.ts" && name === "react") continue;
+      if (peers.get(file) === name || (file === "svelte.ts" && name === "svelte/store")) continue;
       if (file === "cli.ts" && name === "node:fs/promises") continue;
       const local = /^\.\.?\//.test(name) && own.has(resolve(dirname(path), name));
       expect(local, `${file} imports ${name}`).toBe(true);

@@ -1,9 +1,9 @@
 // Use only the tarball, not the checkout's path aliases. Run `bun run consumer` after a build.
 import { $ } from "bun";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { devDependencies } from "../package.json";
+import { dirname, join } from "node:path";
+import { devDependencies, peerDependencies } from "../package.json";
 import { examples } from "./api.js";
 
 const root = join(import.meta.dir, "..");
@@ -14,9 +14,16 @@ const tools = [
   "@testing-library/dom",
   "@testing-library/react",
   "happy-dom",
-  "@tanstack/query-core",
   "socket.io-client",
   "zod",
+] as const;
+const integrations = [
+  "@angular/core",
+  "@solidjs/web",
+  "rxjs",
+  "solid-js",
+  "svelte",
+  "vue",
 ] as const;
 
 // Bun checks the same project first. This second pass asks the oldest supported reader to
@@ -25,6 +32,11 @@ const compatibility = `
 import ts from "typescript";
 import { version } from "react";
 import config from "./tsconfig.json";
+// Keep the React 18 compatibility check independent of newer framework declarations.
+config.exclude = [
+  "examples/bindings", "examples/recipes/angular*.ts", "examples/recipes/solid-inbox.tsx",
+  ...["angular", "solid", "svelte", "vue"].map(peer => "tests/" + peer + ".types.ts"),
+];
 if (ts.version !== "5.4.5" || version !== "18.3.1") throw new Error("Check the installed versions.");
 const project = ts.parseJsonConfigFileContent(config, ts.sys, process.cwd());
 const program = ts.createProgram(project.fileNames, project.options);
@@ -41,12 +53,28 @@ console.log("React", version, "and TypeScript", ts.version, "checked", project.f
 
 try {
   await $`bun pm pack --ignore-scripts --filename ${app}/eventradio.tgz`.cwd(root).quiet();
+  const offline = process.env.BUN_CONFIG_OFFLINE ? ["--offline"] : [];
+  const dependencies = { eventradio: "file:eventradio.tgz" };
+  await Bun.write(
+    `${app}/package.json`,
+    JSON.stringify({ private: true, type: "module", dependencies }),
+  );
+  await $`bun install --ignore-scripts ${offline}`.cwd(app);
+  for (const peer of Object.keys(peerDependencies)) {
+    if (await Bun.file(`${app}/node_modules/${peer}/package.json`).exists())
+      throw new Error(
+        `Installing eventradio alone also installed ${peer}. Check the optional peers.`,
+      );
+  }
+  await $`node --input-type=module -e 'import { createClient } from "eventradio"; createClient({}).end();'`.cwd(
+    app,
+  );
   await Bun.write(
     `${app}/package.json`,
     JSON.stringify({
       private: true,
       type: "module",
-      dependencies: { eventradio: "file:eventradio.tgz", react: "18.3.1", "react-dom": "18.3.1" },
+      dependencies: { ...dependencies, react: "18.3.1", "react-dom": "18.3.1" },
       devDependencies: {
         ...Object.fromEntries(tools.map((name) => [name, devDependencies[name]])),
         "@types/react": "18.3.18",
@@ -71,12 +99,14 @@ try {
         noEmit: true,
         types: [],
       },
-      include: ["examples", "tests/types.ts"],
+      include: ["examples", "tests/types.ts", "tests/*.types.ts"],
     }),
   );
   for (const file of [
     "bunfig.toml",
     "tests/types.ts",
+    "tests/react.types.ts",
+    ...new Bun.Glob("tests/{angular,solid,svelte,vue}.types.ts").scanSync(root),
     "tests/setup.ts",
     "tests/helper.ts",
     ...new Bun.Glob("tests/*.test.tsx").scanSync(root),
@@ -84,7 +114,13 @@ try {
     await cp(join(root, file), join(app, file));
   }
   await cp(join(root, "examples"), join(app, "examples"), { recursive: true });
-  await $`bun install --ignore-scripts --prefer-offline`.cwd(app);
+  await $`bun install --ignore-scripts --prefer-offline ${offline}`.cwd(app);
+  // Use the exact installed peers without letting the consumer resolve eventradio from src.
+  for (const name of integrations) {
+    const path = join(app, "node_modules", name);
+    await mkdir(dirname(path), { recursive: true });
+    await symlink(join(root, "node_modules", name), path, "junction");
+  }
   // Keep the original projection witness in an independent declaration package. A
   // distinct package id prevents the checker from unifying the two private symbols.
   const legacy = `${app}/node_modules/legacy-feed`;
@@ -143,7 +179,12 @@ try {
   );
   const reference = await Bun.file(`${app}/node_modules/eventradio/docs/api.md`).text();
   await Promise.all(
-    examples(reference).map((code, i) => Bun.write(`${app}/examples/api/${i}.tsx`, code)),
+    examples(reference).map((code, i) => {
+      const folder = /from "eventradio\/(angular|solid|svelte|vue)"/.test(code)
+        ? "bindings"
+        : "api";
+      return Bun.write(`${app}/examples/${folder}/${i}.tsx`, code);
+    }),
   );
   await $`bun check`.cwd(app);
   await $`bun -e ${compatibility}`.cwd(app);

@@ -1,9 +1,10 @@
-// Measure the built ESM as an app would, after tree shaking, without the React peer.
+// Measure the built ESM as an app would, after tree shaking, without framework peers.
 import { resolve } from "node:path";
-import { bin, exports } from "../package.json";
+import { bin, exports, peerDependencies } from "../package.json";
 
 const budgets = [
   ["eventradio", exports["."], 7050],
+  ["eventradio/angular", exports["./angular"], 1750],
   ["eventradio/trace", exports["./trace"], 1200],
   ["eventradio/devtools", exports["./devtools"], 5300],
   ["eventradio/mcp", exports["./mcp"], 4800],
@@ -18,6 +19,9 @@ const budgets = [
   ["eventradio/store", exports["./store"], 1050],
   ["eventradio/tabs", exports["./tabs"], 13000],
   ["eventradio/react", exports["./react"], 1400],
+  ["eventradio/solid", exports["./solid"], 1730],
+  ["eventradio/svelte", exports["./svelte"], 2720],
+  ["eventradio/vue", exports["./vue"], 1760],
   ["eventradio/resume", exports["./resume"], 950],
   ["eventradio/schema", exports["./schema"], 750],
   ["eventradio/push", exports["./push"], 950],
@@ -35,7 +39,7 @@ async function measure(code: string, cli = false) {
     target: cli ? "node" : "browser",
     format: "esm",
     minify: true,
-    external: ["react"],
+    external: Object.keys(peerDependencies),
   });
   if (!build.success || !build.outputs.length) throw new AggregateError(build.logs, code);
   let minified = 0,
