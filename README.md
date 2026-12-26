@@ -88,7 +88,7 @@ Choose the imports you need. Sizes are minified and gzipped with framework peers
 | `eventradio/poll`             |  1764 bytes | [Choose the next delay](docs/recipes.md#from-polling-to-server-sent-events) with `poll(request, events)`.                                    |
 | `eventradio/graphql`          |  3757 bytes | [Listen to GraphQL subscriptions](docs/protocols.md#graphql-subscriptions) with `graphql(url, subscriptions)`.                               |
 | `eventradio/phoenix`          |  4307 bytes | [Join Phoenix or Supabase channels](docs/protocols.md#phoenix-channels-and-supabase-realtime) with `phoenix(url, events)`.                   |
-| `eventradio/pusher`           |  3784 bytes | [Listen over Pusher protocol 7](docs/protocols.md#pusher-laravel-reverb-and-soketi) with `pusher(url, events)`.                              |
+| `eventradio/pusher`           |  3785 bytes | [Listen over Pusher protocol 7](docs/protocols.md#pusher-laravel-reverb-and-soketi) with `pusher(url, events)`.                              |
 | `eventradio/signalr`          |  4030 bytes | [Listen to a SignalR hub](docs/protocols.md#aspnet-core-signalr) with `signalR(url, events)`.                                                |
 | `eventradio/local`            |   429 bytes | [Send local events](#local-events) with `local(events)`.                                                                                     |
 | `eventradio/store`            |  1045 bytes | [Read a snapshot](docs/recipes.md#borrowing-a-store) with `fromStore(store)`.                                                                |
@@ -112,7 +112,7 @@ Choose the imports you need. Sizes are minified and gzipped with framework peers
 | `eventradio/mcp`              |  4691 bytes | [Serve a report](docs/debugging.md#share-a-report-over-mcp) with `serveTrace(read)`.                                                         |
 | `eventradio/testing`          |  3988 bytes | [Test a reconnect](#testing-without-a-network) or [repeat a failure](docs/recipes.md#repeating-a-failure).                                   |
 | `eventradio/testing/contract` |  9429 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                                                     |
-| CLI                           | 18707 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                                                 |
+| CLI                           | 18709 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                                                 |
 | `createClient` + `webSocket`  |  9616 bytes | Build a basic WebSocket client.                                                                                                              |
 
 CI checks these sizes and that unused imports add nothing to the core. See the [API reference](docs/api.md), [protocols](docs/protocols.md), [recipes](docs/recipes.md) and [delivery benchmarks](docs/benchmarks.md).

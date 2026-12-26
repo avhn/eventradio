@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0
+
+- Changed: a message that your decoder rejects no longer makes its channel leave and join again. Before, everything that arrived in the next 125 to 250 ms was missed. Now the client reports `decode`, counts one loss, marks a kept value `stale` and takes the next message. An `ordered` channel still [starts again](docs/architecture.md#rejected-messages). When you poll, the cursor advances past the rejected message, so one bad entry no longer blocks the list. A rejected snapshot does not keep its ETag, so the next request asks for all of it again.
+- Delivery is faster, because each value reads the clock less often. On an Apple M4 Pro with Bun 1.5.0, a WebSocket message for one listener takes about 225 ns in place of 288 ns, and a local event about 94 ns in place of 170 ns. See [what delivery costs](docs/benchmarks.md).
+- A keyed lookup such as `quote("NOVA")` returns the same channel object while the channel is in use. You can use it as a dependency of a React effect.
+- `webSocket`, `sse`, `graphql`, `phoenix` and `pusher` accept an address such as `/live` in a page, as `signalR` already did.
+- A default WebSocket frame with `data` can name its event in `type` in place of `event`.
+- `phoenix` accepts `heartbeatIntervalMs`.
+- Fixed: Vite 8 no longer prints a warning about `useInstanceInfo` when an app imports `eventradio/vue`.
+- Fixed: the MCP server for saved traces gave the version number of an older release.
+- Existing code needs no change. There are no new runtime dependencies.
+
 ## 0.7.0
 
 - Listen to a server you already run. `eventradio/graphql` follows GraphQL subscriptions over `graphql-transport-ws`. `eventradio/phoenix` joins Phoenix channels and Supabase Realtime. `eventradio/pusher` speaks Pusher protocol 7, the protocol that Laravel Reverb and Soketi serve. `eventradio/signalr` connects to ASP.NET Core SignalR hubs with JSON. See [Protocols](docs/protocols.md) for logins and limits.
