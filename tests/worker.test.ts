@@ -476,3 +476,69 @@ test("a malformed terminal reply cannot turn a lost connection into a permanent 
   }
   expect(clock.pending()).toBe(0);
 });
+
+for (const action of ["stop", "remount", "throw", "logout"] as const) {
+  test(`a reentrant stream refusal stays behind its input during ${action}`, async () => {
+    const options = setup();
+    const worker = new WorkerPeer();
+    const feed = fromWorker(worker.open, { count: Number, other: Number });
+    const live = createClient({ feed }, options);
+    const { count, other } = live.events.feed;
+    const seen: number[] = [];
+    try {
+      const stop = count.on((n) => {
+        seen.push(n);
+        if (n !== 1) return;
+        worker.reply([
+          "batch",
+          [
+            [1, 2, 1, 5000, false],
+            ["finish", 1, "Denied."],
+          ],
+        ]);
+        if (action === "throw") throw new Error("A handler failed.");
+        if (action === "logout") return live.end();
+        stop();
+        if (action === "remount") count.on((next) => seen.push(next));
+      });
+      other.on(() => {});
+      await Promise.resolve();
+      worker.reply(["ready", false]);
+      worker.reply(["joined", 1]);
+      worker.reply(["joined", 2]);
+      worker.reply(["batch", [[1, 1, 1, 5000, false]]]);
+      options.clock.advance(0);
+      expect(seen).toEqual(action === "throw" ? [1, 2] : [1]);
+      expect(count.status.getSnapshot().phase).toBe(action === "logout" ? "ended" : "refused");
+      expect(options.errors.filter((e) => e.code === "refused").map((e) => e.cause)).toEqual(
+        action === "logout" ? [] : ["Denied."],
+      );
+    } finally {
+      live.end();
+    }
+    expect(options.clock.pending()).toBe(0);
+  });
+}
+
+test("a real worker preserves server errors before decoded partial values and decoder failures", async () => {
+  const done = Promise.withResolvers<void>();
+  const sequence: unknown[] = [];
+  const checks = fromWorker(open, { partial: Number, ok: Number }, { decode: "worker" });
+  const live = createClient(
+    { checks },
+    {
+      onError({ code, cause }) {
+        if (code !== "decode") done.reject(cause);
+        else sequence.push(cause instanceof Error ? cause.message : cause);
+      },
+    },
+  );
+  try {
+    live.events.checks.partial.on((value) => sequence.push(value));
+    live.events.checks.ok.on(() => done.resolve());
+    await done.promise;
+    expect(sequence).toEqual(["Empty.", "Incomplete.", 4, "Invalid.", "Invalid result."]);
+  } finally {
+    live.end();
+  }
+});

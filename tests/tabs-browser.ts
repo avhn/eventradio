@@ -37,7 +37,7 @@ const build = await Bun.build({
         now: () => 0,
         after(ms, fn) { const task = setTimeout(fn, ms); return () => clearTimeout(task); }
       };
-      const channel = new BroadcastChannel("eventradio:tabs:1:delayed:account-42");
+      const channel = new BroadcastChannel("eventradio:tabs:2:delayed:account-42");
       channel.onmessage = ({ data }) => {
         if (data.kind === "leader") document.body.dataset.ready = "yes";
         if (data.body?.[0] === "start") document.body.dataset.requests = (document.body.dataset.requests || "") + data.body[3][0].key;
@@ -129,7 +129,7 @@ for (const engine of [chromium, firefox, webkit]) {
         () =>
           new Promise<void>((resolve, reject) => {
             void navigator.locks
-              .request("eventradio:tabs:1:prices:account-42", () => {
+              .request("eventradio:tabs:2:prices:account-42", () => {
                 resolve();
                 return new Promise<void>(() => {});
               })

@@ -1,13 +1,15 @@
 import type { Delivery } from "./channel.js";
 import { createClient } from "./client.js";
 import { noop } from "./list.js";
+import type { Shared } from "./remote.js";
+import { mirror, type RoomGate, settle } from "./rooms.js";
 import { keyed, source, type Definition } from "./rules.js";
-import { entries, type gateOf } from "./source.js";
+import { entries, gateOf, type Gate } from "./source.js";
 import { size } from "./time.js";
-import type { Attempt, Channel, Link, Online, Route, Scope, Sink, Stop } from "./types.js";
+import type { Attempt, Channel, Link, Online, Scope, Stop } from "./types.js";
 
-type Input = Parameters<Delivery["deliver"]>;
-type Notice = "wait" | "problem" | "end" | "deny";
+type Input = Parameters<Delivery["deliver"]> | { problem: Parameters<Delivery["problem"]> };
+type Notice = "wait" | "problem" | "end";
 type Publish = (kind: Notice, body: unknown) => void;
 
 // Mirror the catalog without running the application rules. Only a receiving
@@ -31,13 +33,29 @@ function catalog(spec: Definition) {
  */
 export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof gateOf>) {
   const { name, report } = gate;
-  const shared = { gate, peers: new Set<ReadonlyMap<number, Route>>() };
+  const shared: Shared = { gate, peers: new Map() };
   const { clock } = scope;
   const { control, events } = catalog(spec);
   const adapter = spec["eventradio.v1.adapter"];
   const waiting = new Set<Stop>();
   let owner: Attempt["live"] | undefined,
     publish: Publish = noop;
+  let slots: typeof gate.slots;
+  let groups: ReturnType<typeof mirror> | undefined;
+  let register: ((attempt: Attempt, local: boolean) => void) | undefined;
+  // Resolve a terminal answer against the leases that were present at receipt.
+  const destinations = new Map<
+    Delivery,
+    {
+      local: boolean;
+      failed?: boolean;
+      cause?: unknown;
+      commit: (pending: Stop[], at?: number) => void;
+    }
+  >();
+  function flush() {
+    for (const relay of shared.peers.values()) relay.drain();
+  }
   let until = -Infinity;
   let terminal: { reason: "complete" | "refused" | "unsupported"; cause: unknown } | undefined;
 
@@ -76,6 +94,7 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
               if (reason === "refused" || reason === "complete" || reason === "unsupported") {
                 terminal = { reason, cause };
                 // The owner's last listener may leave synchronously during fail.
+                flush();
                 publish("end", reason);
               }
               attempt.fail(reason, cause);
@@ -83,6 +102,7 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
             ready(join) {
               // Register every waiting destination before the first upstream join
               // can synchronously supply its snapshot. Later subscribers get no replay.
+              slots = gateOf(attempt).slots;
               if (live()) for (const open of waiting) open();
               return attempt.ready((sink) => {
                 if (sink.event === control) {
@@ -90,23 +110,58 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
                   return noop;
                 }
                 const input = sink as Delivery;
+                const original = { ...input };
                 const deliver: Delivery["deliver"] = (...args) => {
                   if (live())
-                    input.deliver(args, args[1] ?? size(args[0]), false, args[3], args[4]);
+                    original.deliver(args, args[1] ?? size(args[0]), false, args[3], args[4]);
                 };
-                const route: Delivery = {
-                  ...input,
+                // Every tab gets the same cause, and the same order of last value and answer.
+                function answered(cause: unknown, failed = false) {
+                  if (!live() || sink.signal.aborted) return false;
+                  for (const [target, state] of destinations)
+                    if (target.event === input.event && target.key === input.key)
+                      Object.assign(state, { cause, failed });
+                  return true;
+                }
+                // Keep the lease itself: the adapter also writes timeout and recovery hooks.
+                Object.assign(input, {
                   deliver,
                   receive: (raw, bytes) => deliver(raw, bytes),
-                  refuse() {
-                    if (!live() || sink.signal.aborted) return;
-                    publish("deny", [sink.event, sink.key]);
-                    sink.refuse();
+                  problem(...problem) {
+                    if (live()) original.deliver({ problem }, problem[2] ?? 1);
                   },
-                };
-                return live() ? join(route) : noop;
+                  finish(error) {
+                    if (answered(error, error !== undefined)) original.finish(error);
+                  },
+                  refuse(error) {
+                    if (answered(error)) original.refuse(error);
+                  },
+                } satisfies Partial<Delivery>);
+                return live() ? join(input) : noop;
               });
             },
+          };
+          const inner = gateOf(attempt) as Gate & RoomGate & { announce?: Stop };
+          inner.announce = () => {
+            gate.closing = inner.closing!;
+            for (const relay of shared.peers.values()) relay.announce(gate.closing[0], undefined);
+          };
+          inner.rooms = (fallback) => {
+            register = (attempt, local) => {
+              if (local) groups = mirror(attempt, fallback);
+              else (gateOf(attempt) as RoomGate).rooms?.(fallback, false);
+            };
+            // The synthetic connection subscription must not join the default room.
+            const track = inner.track!;
+            inner.track = (slot, host) => (slot.event === control ? noop : track(slot, host));
+          };
+          inner.endRoom = (events, answer, cause, notice) => {
+            if (answer !== "ended" && answer !== "refused") return;
+            for (const relay of shared.peers.values())
+              relay.endRoom?.(events, answer, cause, notice);
+            flush();
+            const group = groups?.get(groups.name(events.values().next().value!));
+            if (group) settle(group, answer, cause, notice);
           };
           const link = make(request);
           return {
@@ -147,7 +202,7 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
   const channels = client.events[name]!;
   const connection = channels[control] as Channel<Input>;
 
-  function join(sink: Sink, live: Attempt["live"]) {
+  function join(sink: Delivery, live: Attempt["live"], local: boolean) {
     const { event, key } = sink;
     const entry = channels[event];
     if (
@@ -160,29 +215,83 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
     }
     const channel = typeof entry === "function" ? entry(key!) : entry;
     const losses = channel.status.getSnapshot().losses;
-    let answer: "active" | "refused" | undefined;
-    function check() {
-      if (!live()) return;
+    let answer: "active" | "retry" | "refused" | "ended" | undefined;
+    function commit(pending: Stop[], at?: number) {
       const health = channel.status.getSnapshot();
-      if (health.phase === "active" || health.phase === "refused") {
-        if (answer === health.phase) return;
-        answer = health.phase;
-        if (health.phase === "active") sink.joined();
-        else sink.refuse();
-      } else if (health.losses !== losses && connection.status.getSnapshot().phase === "active")
-        sink.lost();
+      if (at === undefined) {
+        if (answer || health.phase !== "active") return;
+        answer = "active";
+      } else {
+        if (answer === "retry" || health.losses === losses || health.phase !== "waiting") return;
+        answer = "retry";
+      }
+      sink.commit(pending, answer, undefined, at);
     }
+    function check() {
+      if (!live() || sink.signal.aborted) return;
+      const health = channel.status.getSnapshot();
+      if (answer === health.phase || answer === "retry") return;
+      if (health.phase === "refused" || health.phase === "ended") {
+        answer = health.phase;
+        function finish(target: Delivery, state = destinations.get(target)) {
+          if (answer === "ended" || state?.failed) target.finish(state?.cause);
+          else target.refuse(state?.cause);
+        }
+        // The owner's callback may immediately give the lock back.
+        for (const [peer, state] of destinations) {
+          if (!state.local && peer.event === event && peer.key === key) {
+            destinations.delete(peer);
+            finish(peer, state);
+          }
+        }
+        if (local) {
+          flush();
+          finish(sink);
+        }
+      } else {
+        let at: number | undefined;
+        if (health.phase !== "active") {
+          if (health.losses === losses || connection.status.getSnapshot().phase !== "active")
+            return;
+          for (const slot of slots)
+            if (slot.event === event && slot.key === key && Number.isFinite(slot.retry)) {
+              at = slot.retry;
+              break;
+            }
+          if (at === undefined) return sink.lost();
+        } else if (!groups) {
+          answer = "active";
+          return sink.joined();
+        }
+        // Upstream commits the room before the first observer runs. Mirror that barrier
+        // in every tab, including the owner, before releasing any notifications.
+        const pending: Stop[] = [];
+        if (groups) {
+          const room = groups.name(sink);
+          for (const [target, state] of destinations)
+            if (groups.name(target) === room) state.commit(pending, at);
+        } else commit(pending, at);
+        for (const finish of pending) finish();
+      }
+    }
+    destinations.set(sink, { local, commit });
     const unwatch = channel.status.subscribe(check);
     try {
       const leave = channel.on((value) => {
-        if (live()) (sink as Delivery).deliver(...value);
+        // A presence roster can publish before the corresponding status notification.
+        if (!answer) check();
+        if (!live() || sink.signal.aborted) return;
+        if (Array.isArray(value)) sink.deliver(...value);
+        else sink.problem(...value.problem);
       });
       check();
       return () => {
+        destinations.delete(sink);
         unwatch();
         leave();
       };
     } catch (error) {
+      destinations.delete(sink);
       unwatch();
       throw error;
     }
@@ -193,7 +302,8 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
       stop = noop;
     function open() {
       if (!attempt.live() || online) return;
-      online = attempt.ready((sink) => join(sink, attempt.live));
+      register?.(attempt, !!send);
+      online = attempt.ready((sink) => join(sink as Delivery, attempt.live, !!send));
       if (!attempt.live()) online.down();
     }
     function change() {

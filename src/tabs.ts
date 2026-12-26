@@ -11,7 +11,6 @@ import type {
   Online,
   Problem,
   Scope,
-  Sink,
   Source,
   Stop,
 } from "./types.js";
@@ -77,7 +76,7 @@ export function tabs<E extends Events>(
           "eventradio.v1.adapter": { owner: "borrowed", create: () => hub!.attach },
         };
         return participate(
-          `eventradio:tabs:1:${name}`,
+          `eventradio:tabs:2:${name}`,
           locks,
           shared,
           hub,
@@ -124,8 +123,7 @@ const problems: readonly Problem["code"][] = [
 const period = 1500;
 const lease = 4 * period;
 let serial = 0;
-type Kind =
-  "hello" | "leader" | "present" | "bye" | "reset" | "data" | "wait" | "end" | "deny" | "problem";
+type Kind = "hello" | "leader" | "present" | "bye" | "reset" | "data" | "wait" | "end" | "problem";
 interface Packet {
   v: number;
   from: string;
@@ -230,7 +228,6 @@ function participate(
     const peers = new Map<string, ReturnType<typeof endpoint>>();
     let leader = "",
       closed = false;
-    const routes = new Set<Sink>();
     let link: Link | undefined,
       online: Online | undefined,
       incoming: ReturnType<typeof endpoint> | undefined;
@@ -247,7 +244,7 @@ function participate(
       const at = clock.now();
       if (closed) return;
       channel.postMessage({
-        v: 1,
+        v: 2,
         from: id,
         to,
         at,
@@ -295,14 +292,7 @@ function participate(
         ...attempt,
         live: current,
         ready(join) {
-          online = attempt.ready((sink) => {
-            routes.add(sink);
-            const stop = join(sink);
-            return () => {
-              routes.delete(sink);
-              stop();
-            };
-          });
+          online = attempt.ready(join);
           if (!current()) online.down();
           return online;
         },
@@ -345,7 +335,7 @@ function participate(
     channel.onmessage = ({ data: packet }: MessageEvent<Packet>) => {
       if (
         !packet ||
-        packet.v !== 1 ||
+        packet.v !== 2 ||
         typeof packet.from !== "string" ||
         !packet.from ||
         !Number.isFinite(packet.at) ||
@@ -382,14 +372,12 @@ function participate(
           (body === "refused" || body === "complete" || body === "unsupported")
         )
           attempt.fail(body);
-        else if (kind === "deny" && Array.isArray(body)) {
-          for (const sink of routes)
-            if (sink.event === body[0] && sink.key === body[1]) sink.refuse();
-        } else if (kind === "problem" && Array.isArray(body)) {
+        else if (kind === "problem" && Array.isArray(body)) {
           const [code, event] = body as [Problem["code"], string | undefined];
           if (!problems.includes(code)) return;
           if (event === undefined) return report(code);
-          for (const sink of routes) if (sink.event === event) return report(code, event);
+          for (const slot of gateOf(attempt).slots)
+            if (slot.event === event && slot.wants(true)) return report(code, event);
         }
       }
     };

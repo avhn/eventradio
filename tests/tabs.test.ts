@@ -7,6 +7,8 @@ import {
   source,
   type Attempt,
   type Clock,
+  type Events,
+  type Source,
   type Problem,
   type Route,
   type Sink,
@@ -18,6 +20,12 @@ import { schema } from "eventradio/schema";
 import { tabs } from "eventradio/tabs";
 import { fakeClock } from "eventradio/testing";
 import { fromWorker } from "eventradio/worker";
+import { graphql, subscription } from "eventradio/graphql";
+import { phoenix } from "eventradio/phoenix";
+import { pusher } from "eventradio/pusher";
+import { signalR } from "eventradio/signalr";
+import { host } from "../src/remote.js";
+import { network } from "./wire.js";
 import { WorkerPeer } from "./worker-peer.js";
 
 const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
@@ -376,7 +384,7 @@ test("an unresponsive lock holder cannot block a takeover or publish after wakin
   const previous = [...old.joins][0]!;
   first.tab.frozen = true;
   await b.tick(8000);
-  expect(b.steals).toEqual(["eventradio:tabs:1:room:A"]);
+  expect(b.steals).toEqual(["eventradio:tabs:2:room:A"]);
   expect(b.starts).toHaveLength(2);
   expect([...b.servers].filter((s) => !s.page.frozen)).toHaveLength(1);
   for (const follower of [second, third]) {
@@ -542,12 +550,12 @@ test("old deployments, repeated packets and the previous login cannot deliver in
   await b.tick();
   expect(c.seen).toEqual([9]);
   expect(b.packets.length).toBeGreaterThan(0);
-  for (const packet of b.packets) expect(packet).toMatchObject({ v: 1 });
+  for (const packet of b.packets) expect(packet).toMatchObject({ v: 2 });
   const prior = [...b.servers][0]!;
   const stale = [...prior.joins][0]!;
   const other = new BroadcastChannel([...b.channels][0]!.name);
   const leader = b.packets.find((packet) => (packet as { kind: string }).kind === "leader");
-  other.postMessage({ ...(leader as object), v: 2, kind: "bye" });
+  other.postMessage({ ...(leader as object), v: 1, kind: "bye" });
   await b.tick();
   other.close();
   expect(c.quote.status.getSnapshot().losses).toBe(0);
@@ -1052,3 +1060,828 @@ test("up to six tabs converge to one owner and deliver each new event once per a
     { seed: 9604, numRuns: 80 },
   );
 });
+
+function workerPort(
+  feed: Source<Events>,
+  clock: Clock,
+  decode?: (event: string, raw: unknown) => unknown,
+) {
+  const peer = new WorkerPeer();
+  const controller = new AbortController();
+  host(
+    feed,
+    {
+      send(message) {
+        const copy = structuredClone(message);
+        queueMicrotask(() => peer.reply(copy));
+      },
+      close: () => controller.abort(),
+      listen(handle) {
+        peer.postMessage = (message) => {
+          if (Array.isArray(message) && message[0] !== "use") queueMicrotask(() => handle(message));
+        };
+        return () => controller.abort();
+      },
+    },
+    { clock, signal: controller.signal },
+    decode,
+  );
+  peer.terminate = () => controller.abort();
+  return peer.open();
+}
+
+const protocols = ["GraphQL", "SignalR", "Phoenix", "Pusher"] as const;
+function relay(protocol: (typeof protocols)[number], sharing: boolean, params = () => ({})) {
+  const b = browser();
+  const { make, sockets } = network();
+  const options = { make, keepMs: 0, joinTimeoutMs: 500, retryMinMs: 100 };
+  const read = (value: unknown) => {
+    if (value === "bad") throw new TypeError("Expected a count.");
+    return Number(typeof value === "object" && value && "n" in value ? value.n : value);
+  };
+  const events = { count: read, total: read };
+  const url = "wss://example.org/app/key";
+  const operation = subscription("subscription { n }", { decode: read });
+  const feed =
+    protocol === "GraphQL"
+      ? graphql(url, { count: operation, total: operation }, options)
+      : protocol === "Phoenix"
+        ? phoenix(url, events, { ...options, topic: "news", params })
+        : protocol === "Pusher"
+          ? pusher(url, events, { ...options, channel: "news" })
+          : signalR(url, events, {
+              ...options,
+              join: ({ event }) => ({ target: event, stream: true }),
+            });
+  function page(name: string, both = true) {
+    b.page();
+    const errors: Problem[] = [];
+    const seen: number[] = [];
+    const source = sharing
+      ? tabs(feed, { name })
+      : fromWorker(() => workerPort(feed, b.time), events, {
+          keepMs: 0,
+          joinTimeoutMs: 500,
+          retryMinMs: 100,
+        });
+    const client = createClient(
+      { feed: source },
+      { clock: b.time, onError: (error) => errors.push(error) },
+    );
+    const { count, total } = client.events.feed;
+    count.on((n) => seen.push(n));
+    if (both) total.on((n) => seen.push(n));
+    return { client, count, total, errors, seen };
+  }
+  async function login(name = "first") {
+    const pages = [page(name)];
+    await b.tick();
+    if (sharing) pages.push(page(name));
+    await b.tick();
+    return pages;
+  }
+  function open() {
+    const socket = sockets.at(-1)!;
+    socket.open();
+    function send(body: unknown) {
+      socket.message(JSON.stringify(body) + (protocol === "SignalR" ? "\x1e" : ""));
+    }
+    if (protocol === "GraphQL") send({ type: "connection_ack" });
+    if (protocol === "SignalR") send({});
+    if (protocol === "Pusher")
+      send({
+        event: "pusher:connection_established",
+        data: JSON.stringify({ socket_id: "1.2", activity_timeout: 30 }),
+      });
+    function id() {
+      const text = socket.sent.at(-1);
+      if (typeof text !== "string") throw new Error("Expected a text join.");
+      return String((JSON.parse(text) as string[])[0]);
+    }
+    function ticket(index: number) {
+      const text = socket.sent[index + 1];
+      if (typeof text !== "string") throw new Error("Expected a stream request.");
+      const message = JSON.parse(text.replace("\x1e", "")) as { id: string; invocationId: string };
+      return message.id ?? message.invocationId;
+    }
+    function join() {
+      if (protocol === "Phoenix")
+        send([id(), id(), "news", "phx_reply", { status: "ok", response: {} }]);
+      if (protocol === "Pusher")
+        send({ event: "pusher_internal:subscription_succeeded", channel: "news", data: {} });
+    }
+    function sample(n: number) {
+      if (protocol === "GraphQL") send({ type: "next", id: ticket(0), payload: { data: { n } } });
+      if (protocol === "SignalR") send({ type: 2, invocationId: ticket(0), item: n });
+      if (protocol === "Phoenix") send([null, null, "news", "count", n]);
+      if (protocol === "Pusher") send({ event: "count", channel: "news", data: n });
+    }
+    return { socket, send, id, join, sample, ticket };
+  }
+  return { ...b, login, open, sockets, page };
+}
+
+test("only tabs listening to a refused operation see the server error", async () => {
+  const b = relay("GraphQL", true);
+  const pages = await b.login();
+  const other = b.page("first", false);
+  try {
+    await b.tick();
+    const { send, ticket, sample } = b.open();
+    await b.tick();
+    const errors = [{ message: "Denied." }];
+    send({ type: "error", id: ticket(1), payload: errors });
+    sample(4);
+    await b.tick();
+    for (const p of pages) expect(p.errors.map((e) => e.cause)).toEqual([errors]);
+    expect(other.errors).toEqual([]);
+    expect(other.seen).toEqual([4]);
+    expect(other.total.status.getSnapshot().phase).toBe("idle");
+  } finally {
+    for (const p of [...pages, other]) p.client.end();
+  }
+  await b.clean();
+});
+
+const packed = (messages: unknown[]) =>
+  messages.map((message) => JSON.stringify(message) + "\x1e").join("");
+async function group(sharing: boolean, keepMs?: number) {
+  const b = browser();
+  const { make, sockets } = network();
+  const events = { Quote: keyed(latest(Number)) };
+  const policy = keepMs === undefined ? {} : { keepMs };
+  const feed = signalR("wss://example.org/hub", events, {
+    ...policy,
+    make,
+    join: ({ key }) => ({ target: "Join", arguments: [key] }),
+    leave: ({ key }) => ({ target: "Leave", arguments: [key] }),
+  });
+  function page() {
+    b.page();
+    const errors: Problem[] = [];
+    const seen: number[] = [];
+    const client = createClient(
+      {
+        feed: sharing
+          ? tabs(feed, { name: "group" })
+          : fromWorker(() => workerPort(feed, b.time), events, policy),
+      },
+      { clock: b.time, onError: (error) => errors.push(error) },
+    );
+    const red = client.events.feed.Quote("red");
+    const listen = () => red.on((price) => seen.push(price));
+    return { client, red, errors, seen, listen, stop: listen() };
+  }
+  const pages = [page()];
+  await b.tick();
+  if (sharing) pages.push(page());
+  await b.tick();
+  const socket = sockets[0]!;
+  async function send(...messages: unknown[]) {
+    socket.message(packed(messages));
+    for (let i = 0; i < 4; i++) await b.tick();
+  }
+  socket.open();
+  await send({});
+  return {
+    ...b,
+    pages,
+    sockets,
+    send,
+    calls: () =>
+      socket.sent.slice(1).map((text) => {
+        const {
+          target,
+          invocationId,
+          arguments: args,
+        } = JSON.parse((text as string).slice(0, -1)) as {
+          target: string;
+          invocationId: string;
+          arguments: string[];
+        };
+        return { target, invocationId, key: args[0] };
+      }),
+    end: async () => {
+      for (const { client } of pages) client.end();
+      await b.clean();
+    },
+  };
+}
+const price = (value: number) => ({ type: 1, target: "Quote", arguments: ["red", value] });
+
+for (const sharing of [false, true]) {
+  const place = sharing ? "two tabs" : "a worker";
+  test(`a packed burst for a group reaches every listener through ${place}`, async () => {
+    const { pages, send, calls, sockets, end } = await group(sharing);
+    const burst = Array.from({ length: 1500 }, (_, i) => price(i));
+    await send(...burst, { type: 3, invocationId: calls()[0]!.invocationId });
+    await send(...burst);
+    for (const { seen, errors, red } of pages) {
+      expect(seen).toHaveLength(3000);
+      expect(errors).toEqual([]);
+      expect(red.status.getSnapshot()).toMatchObject({ phase: "active", freshness: "current" });
+    }
+    expect(sockets).toHaveLength(1);
+    await end();
+  });
+
+  test(`a refused group drops its early values and names the cause through ${place}`, async () => {
+    const { pages, send, calls, sockets, end } = await group(sharing);
+    const { invocationId } = calls()[0]!;
+    await send(price(1), { type: 3, invocationId, error: "Not a member." });
+    for (const { seen, errors, red } of pages) {
+      expect(seen).toEqual([]);
+      expect(errors).toMatchObject([{ code: "refused", cause: "Not a member." }]);
+      expect(red.status.getSnapshot().phase).toBe("refused");
+    }
+    expect(sockets).toHaveLength(1);
+    await end();
+  });
+
+  test(`a quick return during a group join loses nothing through ${place}`, async () => {
+    const { pages, send, calls, tick, end } = await group(sharing, 5000);
+    for (const page of pages) page.stop();
+    await tick();
+    for (const page of pages) page.listen();
+    await tick();
+    const { invocationId } = calls().at(-1)!;
+    await send(price(1), { type: 3, invocationId });
+    expect(calls()).toHaveLength(1);
+    for (const { seen, errors, red } of pages) {
+      expect(seen).toEqual([1]);
+      expect(errors).toEqual([]);
+      expect(red.status.getSnapshot()).toMatchObject({ phase: "active", losses: 0 });
+    }
+    await end();
+  });
+}
+
+test("a join behind a leave is sent while the page only keeps its place", async () => {
+  const { pages, send, calls, tick, end } = await group(false, 5000);
+  const { client, red, seen, stop, listen } = pages[0]!;
+  // Another listener keeps the connection open.
+  client.events.feed.Quote("blue").on(() => {});
+  const asked = () => calls().filter(({ key }) => key === "red");
+  const answer = (index: number) => ({ type: 3, invocationId: asked()[index]!.invocationId });
+  await send(answer(0));
+  stop();
+  await tick(5000);
+  const again = listen();
+  await tick();
+  again();
+  await tick();
+  expect(asked().map(({ target }) => target)).toEqual(["Join", "Leave"]);
+  await send(answer(1));
+  expect(asked().map(({ target }) => target)).toEqual(["Join", "Leave", "Join"]);
+  listen();
+  await tick();
+  await send(price(9), answer(2));
+  expect(seen).toEqual([9]);
+  expect(red.status.getSnapshot()).toMatchObject({ phase: "active", freshness: "current" });
+  await end();
+});
+
+test("a worker replaces an uncloneable join failure without losing the other member", async () => {
+  const b = relay("Phoenix", false, () => {
+    throw new Proxy(new Error("Private detail."), {});
+  });
+  const [p] = await b.login();
+  try {
+    b.open();
+    await b.tick();
+    expect(p!.errors.map((e) => e.code)).toEqual(["loss", "loss"]);
+    for (const e of p!.errors) expect(String(e.cause)).toBe("TypeError: Check the input.");
+    await b.tick(50);
+    expect(p!.errors.map((e) => e.event)).toEqual(["count", "total", "count", "total"]);
+    expect(b.time.draws()).toBe(2);
+  } finally {
+    p!.client.end();
+  }
+  await b.clean();
+});
+
+for (const sharing of [false, true])
+  for (const protocol of protocols) {
+    const label = `${protocol} through ${sharing ? "two tabs" : "a worker"}`;
+    test(`${label} fences a reconnect and the next login`, async () => {
+      const b = relay(protocol, sharing);
+      let pages = await b.login();
+      try {
+        const first = b.open();
+        first.join();
+        await b.tick();
+        first.sample(1);
+        await b.tick();
+        first.socket.drop();
+        await b.tick();
+        await b.tick(50);
+        expect(b.sockets).toHaveLength(2);
+        const second = b.open();
+        second.join();
+        await b.tick();
+        first.sample(9);
+        second.sample(2);
+        await b.tick();
+        for (const p of pages) {
+          expect(p.seen).toEqual([1, 2]);
+          expect(p.count.status.getSnapshot().losses).toBe(1);
+          p.client.end();
+        }
+        pages = await b.login("second");
+        const fresh = b.open();
+        fresh.join();
+        await b.tick();
+        second.sample(8);
+        fresh.sample(3);
+        await b.tick();
+        for (const p of pages) expect(p.seen).toEqual([3]);
+      } finally {
+        for (const p of pages) p.client.end();
+      }
+      await b.clean();
+    });
+    if (protocol === "SignalR")
+      test(`${label} preserves a hub denial behind the last stream completion`, async () => {
+        const b = relay(protocol, sharing);
+        const pages = await b.login();
+        try {
+          const { socket, ticket } = b.open();
+          await b.tick();
+          socket.message(
+            [
+              { type: 2, invocationId: ticket(0), item: 11 },
+              { type: 3, invocationId: ticket(0) },
+              { type: 3, invocationId: ticket(1) },
+              { type: 7, error: "Denied." },
+            ]
+              .map((value) => JSON.stringify(value) + "\x1e")
+              .join(""),
+          );
+          await b.tick();
+          for (const p of pages) {
+            expect(p.seen).toEqual([11]);
+            expect(p.client.status.feed.getSnapshot().phase).toBe("refused");
+          }
+        } finally {
+          for (const p of pages) p.client.end();
+        }
+        await b.clean();
+      });
+    if (protocol === "GraphQL" || protocol === "SignalR") {
+      for (const fail of [false, true])
+        test(`${label} holds a synchronous result until its write ${fail ? "fails" : "succeeds"}`, async () => {
+          const b = relay(protocol, sharing);
+          const pages = await b.login();
+          try {
+            const socket = b.sockets[0]!;
+            const write = socket.send.bind(socket);
+            socket.send = (frame) => {
+              write(frame);
+              if (socket.sent.length !== 2 || typeof frame !== "string") return;
+              const request = JSON.parse(frame.replace("\x1e", "")) as {
+                id: string;
+                invocationId: string;
+              };
+              if (protocol === "GraphQL") {
+                socket.message(
+                  JSON.stringify({ type: "next", id: request.id, payload: { data: { n: 9 } } }),
+                );
+                socket.message(JSON.stringify({ type: "complete", id: request.id }));
+              } else {
+                socket.message(
+                  JSON.stringify({ type: 2, invocationId: request.invocationId, item: 9 }) +
+                    "\x1e" +
+                    JSON.stringify({ type: 3, invocationId: request.invocationId }) +
+                    "\x1e",
+                );
+              }
+              if (fail) throw new Error("Write failed.");
+            };
+            b.open();
+            await b.tick();
+            for (const p of pages) {
+              expect(p.seen).toEqual(fail ? [] : [9]);
+              expect(p.count.status.getSnapshot().phase).toBe(fail ? "waiting" : "ended");
+            }
+          } finally {
+            for (const p of pages) p.client.end();
+          }
+          await b.clean();
+        });
+    }
+    if (protocol === "Phoenix")
+      test(`${label} times out a whole join without replacing the connection`, async () => {
+        const b = relay(protocol, sharing);
+        const pages = await b.login();
+        try {
+          const { socket, join } = b.open();
+          await b.tick();
+          await b.tick(500);
+          for (const p of pages)
+            for (const channel of [p.count, p.total])
+              expect(channel.status.getSnapshot().phase).toBe("waiting");
+          await b.tick(50);
+          expect(b.sockets).toHaveLength(1);
+          expect(socket.sent).toHaveLength(3);
+          join();
+          await b.tick();
+          for (const p of pages)
+            for (const channel of [p.count, p.total])
+              expect(channel.status.getSnapshot().phase).toBe("active");
+        } finally {
+          for (const p of pages) p.client.end();
+        }
+        await b.clean();
+      });
+    test(`${label} keeps the last input ahead of the answer`, async () => {
+      const b = relay(protocol, sharing);
+      const pages = await b.login();
+      try {
+        const { join, sample, send, id, ticket } = b.open();
+        join();
+        await b.tick();
+        sample(1);
+        const errors = [{ message: "Not available." }];
+        if (protocol === "GraphQL") {
+          send({ type: "next", id: ticket(0), payload: { errors, data: { n: 2 } } });
+          send({ type: "next", id: ticket(0), payload: { errors } });
+          send({ type: "complete", id: ticket(0) });
+          send({ type: "error", id: ticket(1), payload: errors });
+        } else if (protocol === "SignalR") {
+          send({ type: 3, invocationId: ticket(0) });
+          send({ type: 3, invocationId: ticket(1), error: "Denied." });
+        } else if (protocol === "Phoenix") send([id(), null, "news", "phx_close", {}]);
+        await b.tick();
+        for (const p of pages) {
+          expect(p.seen).toEqual(protocol === "GraphQL" ? [1, 2] : [1]);
+          if (protocol !== "Pusher") expect(p.count.status.getSnapshot().phase).toBe("ended");
+          if (protocol === "GraphQL" || protocol === "SignalR") {
+            expect(p.total.status.getSnapshot().phase).toBe("refused");
+            expect(p.errors.map((e) => e.code)).toEqual(
+              protocol === "GraphQL" ? ["decode", "decode", "refused"] : ["refused"],
+            );
+            expect(p.errors.at(-1)?.cause).toEqual(protocol === "GraphQL" ? errors : "Denied.");
+          }
+        }
+      } finally {
+        for (const p of pages) p.client.end();
+      }
+      await b.clean();
+    });
+    if (protocol === "Phoenix" || protocol === "Pusher")
+      test(`${label} retries and refuses both room members`, async () => {
+        const b = relay(protocol, sharing);
+        const pages = await b.login();
+        try {
+          const { send, id, socket } = b.open();
+          await b.tick();
+          function deny(permanent: boolean) {
+            if (protocol === "Phoenix")
+              send([
+                id(),
+                id(),
+                "news",
+                "phx_reply",
+                { status: "error", response: { reason: permanent ? "forbidden" : "busy" } },
+              ]);
+            else
+              send({
+                event: "pusher:subscription_error",
+                channel: "news",
+                data: { status: permanent ? 403 : 500 },
+              });
+          }
+          deny(false);
+          await b.tick();
+          for (const p of pages)
+            for (const channel of [p.count, p.total])
+              expect(channel.status.getSnapshot().phase).toBe("waiting");
+          await b.tick(49);
+          expect(socket.sent).toHaveLength(1);
+          await b.tick(1);
+          expect(socket.sent).toHaveLength(2);
+          const observed: string[] = [];
+          for (const { count, total } of pages)
+            count.status.subscribe(() => {
+              if (count.status.getSnapshot().phase === "refused")
+                observed.push(total.status.getSnapshot().phase);
+            });
+          deny(true);
+          await b.tick();
+          expect(observed).toEqual(pages.map(() => "refused"));
+          for (const p of pages) {
+            for (const channel of [p.count, p.total])
+              expect(channel.status.getSnapshot().phase).toBe("refused");
+            if (protocol === "Phoenix")
+              expect(p.errors.at(-1)?.cause).toEqual({ reason: "forbidden" });
+          }
+        } finally {
+          for (const p of pages) p.client.end();
+        }
+        await b.clean();
+      });
+  }
+
+test("shared Pusher activates before delivering a presence roster", async () => {
+  const b = browser();
+  const { make, sockets } = network();
+  const event = "pusher_internal:subscription_succeeded";
+  const channel = "presence-room";
+  const roster = { presence: { count: 1, ids: ["42"], hash: { "42": {} } } };
+  const feed = pusher(
+    "wss://example.org/app/key",
+    { [event]: latest(Object) },
+    {
+      make,
+      channel,
+      keepMs: 0,
+      authorize: () => ({ auth: "signed", channel_data: JSON.stringify({ user_id: "42" }) }),
+    },
+  );
+  function page() {
+    b.page();
+    const errors: Problem[] = [];
+    const client = createClient(
+      { feed: tabs(feed, { name: "room" }) },
+      { clock: b.time, onError: (e) => errors.push(e) },
+    );
+    const members = client.events.feed[event];
+    const seen: unknown[] = [];
+    members.on((value) => seen.push([members.status.getSnapshot().phase, value]));
+    return { client, seen, errors };
+  }
+  const owner = page();
+  await b.tick();
+  const peer = page();
+  try {
+    await b.tick();
+    const socket = sockets[0]!;
+    socket.open();
+    socket.message(
+      JSON.stringify({
+        event: "pusher:connection_established",
+        data: { socket_id: "7.21", activity_timeout: 30 },
+      }),
+    );
+    await b.tick();
+    socket.message(JSON.stringify({ event, channel, data: roster }));
+    await b.tick(300);
+    for (const p of [owner, peer]) {
+      expect(p.seen).toEqual([["active", roster]]);
+      expect(p.errors).toEqual([]);
+    }
+    expect(socket.sent).toHaveLength(1);
+  } finally {
+    owner.client.end();
+    peer.client.end();
+  }
+  await b.clean();
+});
+
+for (const kind of ["worker", "checked worker", "tabs"] as const)
+  for (const alone of [false, true]) {
+    test(`Realtime denial through ${kind} retires ${alone ? "the last system lease" : "all siblings"} before the diagnostic`, async () => {
+      const b = browser();
+      const { make, sockets } = network();
+      const topic = "realtime:notes";
+      const denied = {
+        extension: "system",
+        status: "error",
+        message: "You no longer have permission to read from this Channel topic: notes",
+      };
+      const events = {
+        system: latest((raw: unknown) => (raw as typeof denied).message),
+        presence_state: latest(Number),
+      };
+      const feed = phoenix("wss://example.org/socket", events, { make, topic, keepMs: 0 });
+      const checked = kind === "checked worker";
+      const decoded: string[] = [];
+      function decode(event: string, raw: unknown) {
+        decoded.push(event);
+        return event === "system" ? `worker:${(raw as typeof denied).message}` : Number(raw);
+      }
+      function page() {
+        b.page();
+        const errors: Problem[] = [];
+        const source =
+          kind === "tabs"
+            ? tabs(feed, { name: "notes" })
+            : fromWorker(() => workerPort(feed, b.time, checked ? decode : undefined), events, {
+                keepMs: 0,
+                decode: checked ? "worker" : "page",
+              });
+        const client = createClient(
+          { feed: source },
+          { clock: b.time, onError: (e) => errors.push(e) },
+        );
+        const { system, presence_state: sibling } = client.events.feed;
+        const seen: unknown[] = [];
+        const stop = system.on((value) => {
+          seen.push([
+            value,
+            system.status.getSnapshot().phase,
+            system.value.getSnapshot(),
+            sibling.status.getSnapshot().phase,
+            sibling.value.getSnapshot(),
+          ]);
+          stop();
+        });
+        if (!alone) sibling.on(() => {});
+        return { client, seen, errors, system };
+      }
+      const pages = [page()];
+      await b.tick();
+      if (kind === "tabs") pages.push(page());
+      try {
+        await b.tick();
+        const socket = sockets[0]!;
+        socket.open();
+        const ref = kind === "tabs" ? "2" : "1";
+        socket.message(
+          JSON.stringify([ref, ref, topic, "phx_reply", { status: "ok", response: {} }]),
+        );
+        await b.tick();
+        if (!alone) socket.message(JSON.stringify([ref, null, topic, "presence_state", 7]));
+        socket.message(JSON.stringify([ref, null, topic, "system", denied]));
+        await b.tick();
+        for (const p of pages) {
+          expect(p.seen).toEqual([
+            [
+              checked ? `worker:${denied.message}` : denied.message,
+              "refused",
+              undefined,
+              alone ? "idle" : "refused",
+              undefined,
+            ],
+          ]);
+          expect(p.system.status.getSnapshot().phase).toBe("refused");
+          expect(p.errors.filter((e) => e.event === "system").map((e) => e.cause)).toEqual([
+            denied.message,
+          ]);
+        }
+        if (checked) expect(decoded).toEqual(alone ? ["system"] : ["presence_state", "system"]);
+      } finally {
+        for (const p of pages) p.client.end();
+      }
+      await b.clean();
+    });
+  }
+
+for (const phase of ["active", "waiting"] as const)
+  test(`shared Phoenix commits both members before announcing ${phase}`, async () => {
+    const b = relay("Phoenix", true);
+    const pages = await b.login();
+    const snapshots = pages.map(({ count, total }) => {
+      const observed: string[] = [];
+      count.status.subscribe(() => {
+        if (count.status.getSnapshot().phase === phase)
+          observed.push(total.status.getSnapshot().phase);
+      });
+      return observed;
+    });
+    try {
+      const { join, send, id, socket } = b.open();
+      join();
+      await b.tick();
+      if (phase === "waiting") {
+        const draws = b.time.draws();
+        send([id(), null, "news", "phx_error", {}]);
+        await b.tick();
+        expect(b.time.draws() - draws).toBe(1);
+        await b.tick(49);
+        expect(socket.sent).toHaveLength(1);
+        await b.tick(1);
+        expect(socket.sent).toHaveLength(2);
+      }
+      expect(snapshots).toEqual([[phase], [phase]]);
+    } finally {
+      for (const p of pages) p.client.end();
+    }
+    await b.clean();
+  });
+
+for (const expire of [false, true])
+  test(`partial GraphQL keeps the worker ${expire ? "deadline after onError" : "decoder and error order"}`, async () => {
+    const b = browser();
+    const { make, sockets } = network();
+    const decoded: unknown[] = [];
+    const sequence: unknown[] = [];
+    const events = { count: (raw: unknown) => `page:${String((raw as { n: number }).n)}` };
+    const source = graphql(
+      "wss://example.org/graphql",
+      { count: subscription("subscription { n }", { decode: events.count }) },
+      { make },
+    );
+    const feed = fromWorker(
+      () =>
+        workerPort(source, b.time, (_, raw) => {
+          decoded.push(raw);
+          return `worker:${String((raw as { n: number }).n)}`;
+        }),
+      events,
+      { decode: "worker", limits: { count: 10, bytes: 10000, ageMs: 100 } },
+    );
+    const client = createClient(
+      { feed },
+      {
+        clock: b.time,
+        onError(e) {
+          sequence.push(e.code);
+          if (expire && e.code === "decode") b.time.jump(20);
+        },
+      },
+    );
+    client.events.feed.count.on((value) => sequence.push(value));
+    try {
+      await b.tick();
+      const socket = sockets[0]!;
+      socket.open();
+      socket.message('{"type":"connection_ack"}');
+      await b.tick();
+      const errors = [{ message: "Partial." }];
+      for (const data of expire ? [{ n: 3 }] : [null, { n: 3 }])
+        socket.message(JSON.stringify({ type: "next", id: "1", payload: { data, errors } }));
+      b.time.jump(90);
+      await b.tick();
+      expect(sequence).toEqual(expire ? ["decode", "overflow"] : ["decode", "decode", "worker:3"]);
+      expect(decoded).toEqual([{ n: 3 }]);
+    } finally {
+      client.end();
+    }
+    await b.clean();
+  });
+
+test("a shared Phoenix decoder failure does not retire its sibling", async () => {
+  const b = relay("Phoenix", true);
+  const pages = await b.login();
+  try {
+    const { join, send, socket } = b.open();
+    join();
+    await b.tick();
+    send([null, null, "news", "count", "bad"]);
+    send([null, null, "news", "total", 7]);
+    await b.tick();
+    for (const p of pages) {
+      expect(p.count.status.getSnapshot().phase).toBe("waiting");
+      expect(p.total.status.getSnapshot()).toMatchObject({ phase: "active", losses: 0 });
+      expect(p.seen).toEqual([7]);
+    }
+    await b.tick(50);
+    expect(socket.sent).toHaveLength(1);
+    for (const p of pages) expect(p.count.status.getSnapshot().phase).toBe("active");
+  } finally {
+    for (const p of pages) p.client.end();
+  }
+  await b.clean();
+});
+
+for (const limit of ["count", "bytes"] as const)
+  test(`a worker charges a final Realtime notice against ${limit} without losing the denial`, async () => {
+    const b = browser();
+    const { make, sockets } = network();
+    const topic = "realtime:notes";
+    const source = phoenix("wss://example.org/socket", { system: String }, { make, topic });
+    const feed = fromWorker(
+      () => workerPort(source, b.time, () => (limit === "bytes" ? "x".repeat(1024) : "value")),
+      { system: String },
+      { decode: "worker", keepMs: 0, limits: { count: 1, bytes: 1024, ageMs: 500 } },
+    );
+    const errors: Problem[] = [];
+    const client = createClient(
+      { feed },
+      { clock: b.time, onError: (error) => errors.push(error) },
+    );
+    const system = client.events.feed.system;
+    const seen: string[] = [];
+    system.on((value) => seen.push(value));
+    try {
+      await b.tick();
+      const socket = sockets[0]!;
+      socket.open();
+      socket.message(
+        JSON.stringify(["1", "1", topic, "phx_reply", { status: "ok", response: {} }]),
+      );
+      await b.tick();
+      if (limit === "count") socket.message(JSON.stringify(["1", null, topic, "system", {}]));
+      socket.message(
+        JSON.stringify([
+          "1",
+          null,
+          topic,
+          "system",
+          {
+            extension: "system",
+            status: "error",
+            message: "You no longer have permission to read from this Channel topic: notes",
+          },
+        ]),
+      );
+      await b.tick();
+      expect(seen).toEqual([]);
+      expect(system.status.getSnapshot().phase).toBe("refused");
+      expect(errors.map((e) => e.code)).toEqual(["refused"]);
+    } finally {
+      client.end();
+    }
+    await b.clean();
+  });

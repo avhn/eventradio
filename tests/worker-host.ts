@@ -1,5 +1,6 @@
 import { keyed, latest, source, type Sink } from "eventradio";
 import { serveWorker } from "eventradio/worker";
+import type { Delivery } from "../src/channel.js";
 
 const prices = {
   quote: keyed(
@@ -43,7 +44,12 @@ serveWorker({
           const online = attempt.ready((sink) => {
             sink.joined();
             if (sink.event === "frame") frame = sink;
-            else {
+            else if (sink.event === "partial") {
+              const input = sink as Delivery;
+              input.problem("Empty.", null);
+              input.problem("Incomplete.", 3);
+              input.problem("Invalid.", "bad");
+            } else {
               if (sink.event === "nested") nested = sink;
               sink.receive(1, 1);
             }
@@ -65,6 +71,10 @@ serveWorker({
       nested: (raw: unknown) => {
         if (raw === 1) nested?.receive(2, 1);
         return Number(raw);
+      },
+      partial: (raw: unknown) => {
+        if (typeof raw !== "number") throw new TypeError("Invalid result.");
+        return raw + 1;
       },
       promise: () => Promise.resolve(1) as unknown as number,
       invalid: (): number => {

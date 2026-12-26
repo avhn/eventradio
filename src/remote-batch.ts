@@ -1,14 +1,33 @@
 import { buffer, positive, size } from "./time.js";
 import type { Failure, Limits, Route, Scope, Stop } from "./types.js";
 
-type Sample = [id: number, raw: unknown, bytes: number, deadline: number, decoded: boolean];
+type Sample = [
+  id: number,
+  raw: unknown,
+  bytes: number,
+  deadline: number,
+  // Null means there was no data to decode, not a decoder rejection.
+  decoded: boolean | null,
+  problem?: unknown,
+  terminal?: Extract<Control, ["commit", ...unknown[]]>,
+];
 /** A control takes effect at its position among the samples in a task.
  * @example
  * const activity: Control = ["beat"];
  */
 export type Control =
   | ["ready", boolean, number?]
-  | ["joined" | "lost" | "refuse" | "skipped" | "resumed", number]
+  | ["joined" | "lost" | "skipped" | "resumed" | "prepare", number]
+  | ["closing", "refused" | "complete" | "retry", unknown]
+  | ["rooms", string | undefined, boolean]
+  | ["finish" | "refuse", number, unknown]
+  | [
+      "commit",
+      number[],
+      "active" | "retry" | "loss" | "decode" | "refused" | "ended",
+      unknown,
+      number?,
+    ]
   | ["beat" | "down" | "rebuild" | "buffered"]
   | ["expect", number?]
   | ["retryAfter", number, "now" | "failure"];
@@ -41,12 +60,12 @@ function controlLimit(limits: Limits, routes: number) {
 }
 
 function validControl(item: Control, issued: number) {
+  const ticket = (id: number) => positive(id) && id <= issued;
   switch (item[0]) {
     case "ready":
       return (
         typeof item[1] === "boolean" &&
-        (item.length === 2 ||
-          (item.length === 3 && item[2] !== undefined && positive(item[2]) && item[2] <= issued))
+        (item.length === 2 || (item.length === 3 && item[2] !== undefined && ticket(item[2])))
       );
     case "beat":
     case "down":
@@ -62,12 +81,32 @@ function validControl(item: Control, issued: number) {
         item[1] >= 0 &&
         (item[2] === "failure" || item[2] === "now")
       );
+    case "closing":
+      return item.length === 3 && ["refused", "complete", "retry"].includes(item[1]);
+    case "rooms":
+      return (
+        item.length === 3 &&
+        (item[1] === undefined || typeof item[1] === "string") &&
+        typeof item[2] === "boolean"
+      );
+    case "finish":
+    case "refuse":
+      return item.length === 3 && ticket(item[1]);
+    case "commit":
+      return (
+        (item.length === 4 || (item.length === 5 && Number.isFinite(item[4]))) &&
+        ["active", "retry", "loss", "decode", "refused", "ended"].includes(item[2]) &&
+        Array.isArray(item[1]) &&
+        item[1].length > 0 &&
+        item[1].length <= issued &&
+        item[1].every(ticket)
+      );
+    case "prepare":
     case "joined":
     case "lost":
-    case "refuse":
     case "skipped":
     case "resumed":
-      return item.length === 2 && positive(item[1]) && item[1] <= issued;
+      return item.length === 2 && ticket(item[1]);
     default:
       return false;
   }
@@ -106,14 +145,24 @@ export function inspect(message: Reply, limits: Limits, issued: number) {
       if (!validControl(item, issued) || ++controls > controlLimit(limits, issued)) return "decode";
       continue;
     }
-    const [id, , charge, deadline, decoded] = item;
+    const [id, , charge, deadline, decoded, , terminal] = item;
+    if (item.length === 7) {
+      if (
+        !Array.isArray(terminal) ||
+        terminal[0] !== "commit" ||
+        terminal[2] !== "refused" ||
+        !validControl(terminal, issued) ||
+        !terminal[1].includes(id)
+      )
+        return "decode";
+    } else if (item.length !== 5 && item.length !== 6) return "decode";
     if (
-      item.length !== 5 ||
       !positive(id) ||
       id > issued ||
       !positive(charge) ||
       !Number.isFinite(deadline) ||
-      typeof decoded !== "boolean" ||
+      (typeof decoded !== "boolean" &&
+        !(decoded === null && item.length === 6 && item[1] == null)) ||
       retained(item) > charge
     )
       return "decode";
@@ -170,7 +219,10 @@ export function batch(
     current = receipt();
     if (clock.now() >= charge.due) {
       // A queued refusal or minimum still counts even when no sample is usable.
-      for (const item of items) if (!isSample(item)) post(item);
+      for (const item of items) {
+        if (!isSample(item)) post(item);
+        else if (item[6]) post(item[6]);
+      }
       return finish ? finish() : overflow();
     }
     sent.push(charge);
@@ -183,7 +235,15 @@ export function batch(
     else post(items[0] as Control);
     finish?.();
   }
-  function push(id: number, raw: unknown, charge: number, decoded: boolean, deadline = Infinity) {
+  function push(
+    id: number,
+    raw: unknown,
+    charge: number,
+    decoded: boolean,
+    deadline = Infinity,
+    result?: { problem?: unknown; terminal?: Sample[6] },
+  ) {
+    const terminal = result?.terminal;
     const now = clock.now();
     const until = Math.min(now + limits.ageMs, deadline);
     if (
@@ -192,8 +252,11 @@ export function batch(
       (bytes += charge) > limits.bytes ||
       now >= until ||
       expired(now)
-    )
+    ) {
+      // Discard the diagnostic on overflow, never the permission decision.
+      if (terminal) pending.push(terminal);
       return overflow();
+    }
     current.due = Math.min(current.due, until);
     current.count++;
     current.bytes += charge;
@@ -201,7 +264,14 @@ export function batch(
     // nested arrivals, so a decoder cannot overtake itself or grow the stack.
     let index = pending.length;
     if (!index) queueMicrotask(flush);
-    pending.push([id, raw, charge, until, decoded]);
+    // A final diagnostic is charged and decoded as input but belongs to the refusal.
+    const item: Sample = [id, raw, charge, until, decoded];
+    if (terminal) item[6] = terminal;
+    else if (result) {
+      item[5] = result.problem;
+      if (raw == null) item[4] = null;
+    }
+    pending.push(item);
     if (decoding) return;
     decoding = true;
     try {
@@ -209,7 +279,7 @@ export function batch(
         const sample = pending[index]!;
         if (!isSample(sample)) continue;
         if (expired(clock.now())) return overflow();
-        if (decode && !sample[4]) {
+        if (decode && sample[4] === false) {
           try {
             sample[1] = decode(routes.get(sample[0])!.event, sample[1]);
             sample[4] = true;
@@ -229,6 +299,7 @@ export function batch(
   }
   return {
     push,
+    flush,
     control(message: Control) {
       const now = clock.now();
       if (message[0] === "beat") {

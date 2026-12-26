@@ -1,8 +1,9 @@
 import type { Delivery } from "./channel.js";
 import { noop } from "./list.js";
 import { batch, inspect, isSample, type Control, type Reply } from "./remote-batch.js";
+import { mirror, type rooms, settle, type RoomGate } from "./rooms.js";
 import type { Definition } from "./rules.js";
-import { gateOf } from "./source.js";
+import { gateOf, type Gate } from "./source.js";
 import { size } from "./time.js";
 import type {
   Adapter,
@@ -35,19 +36,25 @@ export interface Port {
 type Command =
   | ["start", Limits, boolean, Route[]]
   | ["join", Route]
+  | ["recover", number, number]
   | ["leave", number]
   | ["hold" | "resume", number]
-  | ["probe" | "stop" | "ack" | "drain"];
+  | ["probe" | "stop" | "ack" | "drain" | "flush"];
+
+type Relay = RoomGate & {
+  drain: Stop;
+  announce: (...answer: NonNullable<Gate["closing"]>) => void;
+};
 
 /** Include the other tabs in the worker's opening snapshot.
  * @example
- * const group = (attempt: Attempt): Shared => ({ gate: gateOf(attempt), peers: new Set() });
+ * const group = (attempt: Attempt): Shared => ({ gate: gateOf(attempt), peers: new Map() });
  */
 export interface Shared {
   /** Read demand from the owner, not the upstream control subscription. */
   readonly gate: ReturnType<typeof gateOf>;
   /** Keep each peer's pending routes until the port closes. */
-  readonly peers: Set<ReadonlyMap<number, Route>>;
+  readonly peers: Map<ReadonlyMap<number, Route>, Relay>;
 }
 type Connect = (attempt: Attempt, decode: boolean) => Port;
 type Check = boolean | ((failure: unknown) => never);
@@ -72,11 +79,17 @@ export function remote<E extends Events>(
 
 function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check: Check): Link {
   const { fail, live, clock, shared } = attempt;
-  const gate = shared?.gate ?? gateOf(attempt);
+  const inner = gateOf(attempt) as Gate & Partial<Relay>;
+  const gate = shared?.gate ?? inner;
   // Each tab validates its own raw input. Never trust a flag on a broadcast channel.
   const checked = !shared && check;
   const sinks = new Map<number, Delivery>();
   const held = new Map<number, number>();
+  let groups: ReturnType<typeof rooms> | undefined,
+    timeout = false;
+  function group(sink: Sink) {
+    return groups?.get(groups.name(sink));
+  }
   let draining: Stop | undefined;
   const pending = new Map<string, Map<string | undefined, Route>>();
   let port: Port | undefined, online: Online | undefined;
@@ -115,7 +128,7 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
     }
     for (const slot of gate.slots) if (slot.eligible()) want(slot.event, slot.key);
     if (shared) {
-      for (const routes of shared.peers) {
+      for (const routes of shared.peers.keys()) {
         for (const { event, key } of routes.values()) want(event, key);
       }
     }
@@ -135,13 +148,28 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
     const { id } = entry;
     const member = sink as Delivery;
     sinks.set(id, member);
+    const room = group(sink);
+    if (room && timeout) member.timeout = () => settle(room, "timeout");
+    else if (room) {
+      // The signer knows whether the request actually reached the wire.
+      member.preparing = true;
+      member.recover = (at) => send(["recover", id, at]);
+    }
     // A remount cannot accept data that was already in flight at the last stop.
     member.demand = (active) => {
       if (!active) held.set(id, (held.get(id) ?? 0) + 1);
       send([active ? "resume" : "hold", id]);
     };
     if (prior) keys?.delete(sink.key);
-    else send(["join", entry]);
+    else {
+      send(["join", entry]);
+      // A synchronous signer can answer before a sibling's join crosses the port.
+      if (room)
+        inner.flush = () => {
+          delete inner.flush;
+          send(["flush"]);
+        };
+    }
     return () => {
       held.delete(id);
       if (sinks.delete(id) && live()) send(["leave", id]);
@@ -155,8 +183,8 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
     for (const sink of sinks.values()) sink.skipped?.(false);
     if (live()) send(["drain"]);
   }
-  function control(message: Control) {
-    if (draining && message[0] !== "retryAfter" && message[0] !== "refuse") return;
+  function control(message: Control, notice?: Parameters<Delivery["deliver"]>) {
+    if (draining && !["retryAfter", "refuse", "finish", "commit"].includes(message[0])) return;
     switch (message[0]) {
       case "ready":
         // A join issued during login can still be in flight when ready passes the
@@ -179,16 +207,16 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
         sinks.clear();
         held.clear();
         if (online) online.down();
-        else gateOf(attempt).down();
+        else inner.down();
         online = undefined;
         if (live()) prepare();
         break;
       case "expect":
         // A borrowed socket has deadlines too, even before it is ready.
-        gateOf(attempt).expect(message[1]);
+        inner.expect(message[1]);
         break;
       case "buffered":
-        gateOf(attempt).buffered = true;
+        inner.buffered = true;
         break;
       case "skipped":
         sinks.get(message[1])?.skipped?.(true);
@@ -201,9 +229,41 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
         else held.delete(id);
         break;
       }
+      case "closing": {
+        inner.closing = [message[1], message[2]];
+        inner.announce?.(...inner.closing);
+        break;
+      }
+      case "rooms":
+        groups = mirror(attempt, message[1]);
+        timeout = message[2];
+        break;
+      case "finish":
+      case "refuse":
+        sinks.get(message[1])?.[message[0]](message[2]);
+        break;
+      case "commit": {
+        const [, ids, answer, cause] = message;
+        const pending: Stop[] = [];
+        let at = message[4];
+        for (const id of ids) {
+          const sink = sinks.get(id);
+          if (!sink) continue;
+          const room = group(sink);
+          if (answer === "refused" || answer === "ended" || (timeout && answer === "loss")) {
+            if (room) settle(room, answer === "loss" ? "retry" : answer, cause, notice);
+            break;
+          }
+          at = sink.commit(pending, answer, cause, at) ?? at;
+        }
+        for (const finish of pending) finish();
+        break;
+      }
+      case "prepare":
+        sinks.get(message[1])?.needed(true);
+        break;
       case "joined":
       case "lost":
-      case "refuse":
         sinks.get(message[1])?.[message[0]]();
         break;
       case "rebuild":
@@ -224,16 +284,28 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
       for (const item of message[1]) {
         if (!live()) return;
         if (!isSample(item)) control(item);
-        else if (!draining) {
-          const [id, raw, charge, deadline, decoded] = item;
+        else {
+          const [id, raw, charge, deadline, decoded, problem, terminal] = item;
           const sink = sinks.get(id);
-          if (clock.now() >= deadline) drain();
-          else if (held.has(id)) sink?.skipped?.(true);
-          else if (sink) {
-            // Dispatch the failure at the sample's place in the channel queue.
-            const action =
-              !decoded && typeof checked === "function" ? () => checked(raw) : !!checked && decoded;
-            sink.deliver(raw, charge, action, deadline, drain);
+          if (!draining && clock.now() >= deadline) drain();
+          // Dispatch a decoder failure at the sample's place in the channel queue.
+          const action =
+            decoded === false && typeof checked === "function"
+              ? () => checked(raw)
+              : !!checked && !!decoded;
+          if (terminal) {
+            control(
+              terminal,
+              !draining && sink && !held.has(id) ? [raw, charge, action, deadline] : undefined,
+            );
+          } else if (!draining && sink) {
+            if (held.has(id)) sink.skipped?.(true);
+            else {
+              const room = group(sink);
+              if (room) room.failures = 0;
+              if (item.length === 6) sink.problem(problem, raw, charge, action, deadline, drain);
+              else sink.deliver(raw, charge, action, deadline, drain);
+            }
           }
         }
       }
@@ -288,6 +360,7 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
 }
 
 interface Lease {
+  recover?: Delivery["recover"];
   held?: boolean;
   skipped?: boolean;
   controller: AbortController;
@@ -317,6 +390,51 @@ export function host(
   let link: Link | undefined,
     unlisten: Stop = noop;
   let queue: ReturnType<typeof batch> | undefined;
+  type Commit = Extract<Control, ["commit", ...unknown[]]>;
+  let group: Commit | undefined;
+  function safe(cause: unknown) {
+    try {
+      return structuredClone(cause);
+    } catch {
+      return new TypeError("Check the input.");
+    }
+  }
+  function flushGroup() {
+    const message = group;
+    group = undefined;
+    if (message) send(message);
+  }
+  const gate: Relay & Omit<Gate, "slots" | "name" | "report" | "borrow"> = {
+    update: noop,
+    drain: () => queue?.flush(),
+    announce: (reason, cause) => send(["closing", reason, cause]),
+    rooms: (fallback, timeout) => send(["rooms", fallback, timeout]),
+    endRoom(events, answer, cause, notice) {
+      const ids: number[] = [];
+      let system: number | undefined;
+      for (const { id, event, key } of routes.values()) {
+        const sink = events.get(event);
+        if (sink && sink.key === key && leases.has(id)) {
+          ids.push(id);
+          if (event === "system") system = id;
+        }
+      }
+      if (!ids.length) return;
+      const reply: Commit = [
+        "commit",
+        ids,
+        answer === "ended" || answer === "refused" ? answer : "loss",
+        safe(cause),
+      ];
+      if (system && notice) queue!.push(system, ...notice, false, undefined, { terminal: reply });
+      else send(reply);
+    },
+    set buffered(_: true) {
+      send(["buffered"]);
+    },
+    expect: (at?: number) => send(at === undefined ? ["expect"] : ["expect", at]),
+    down: () => send(["down"]),
+  };
   const live = () => !closing && !controller.signal.aborted && !scope.signal.aborted;
 
   function stop() {
@@ -393,8 +511,24 @@ export function host(
     const lease: Lease = { controller: new AbortController(), release: noop };
     leases.set(id, lease);
     const needed = () => live() && !!join && leases.get(id) === lease;
-    function deliver(raw: unknown, bytes = size(raw), decoded = false, deadline?: number) {
-      if (!needed()) return;
+    let holding = false;
+    function accepts() {
+      if (!needed()) return false;
+      // A held lease drops its values, so the page has nothing to prepare for yet.
+      if (holding && !lease.held) {
+        holding = false;
+        send(["prepare", id]);
+      }
+      return true;
+    }
+    function deliver(
+      raw: unknown,
+      bytes = size(raw),
+      decoded: boolean | Stop = false,
+      deadline?: number,
+    ) {
+      if (!accepts()) return;
+      flushGroup();
       if (lease.held) {
         if (!lease.skipped) {
           lease.skipped = true;
@@ -402,27 +536,48 @@ export function host(
         } else send(["beat"]);
         return;
       }
-      queue!.push(id, raw, bytes, decoded, deadline);
+      queue!.push(id, raw, bytes, decoded === true, deadline ?? gate.until);
     }
     const sink: Delivery = {
       ...route,
       id: ++ticket,
       signal: lease.controller.signal,
-      needed,
+      needed(hold) {
+        holding = !!hold;
+        return needed() && !lease.held;
+      },
+      finish(cause) {
+        if (accepts()) send(["finish", id, safe(cause)]);
+      },
+      problem(cause, data, bytes = 1, _decoded, deadline = gate.until) {
+        if (accepts()) queue!.push(id, data, bytes, false, deadline, { problem: safe(cause) });
+      },
+      commit(pending, answer, cause, at) {
+        if (!needed()) return;
+        if (!pending.length || !group || group[2] !== answer) {
+          flushGroup();
+          group = ["commit", [], answer, safe(cause)];
+          if (at !== undefined) group.push(at);
+          pending.push(flushGroup);
+        }
+        group[1].push(id);
+      },
       deliver,
       receive: (raw, bytes) => deliver(raw, bytes),
       joined: () => {
+        holding = false;
         if (needed()) send(["joined", id]);
       },
       lost: () => {
         if (needed()) send(["lost", id]);
       },
-      refuse: () => {
-        if (needed()) send(["refuse", id]);
+      refuse(cause) {
+        if (needed()) send(["refuse", id, safe(cause)]);
       },
     };
     try {
       const release = join(sink);
+      lease.recover = sink.recover;
       if (needed()) lease.release = release;
       else release();
     } catch (cause) {
@@ -439,6 +594,7 @@ export function host(
       // The opening routes were sent together. Only later joins need a revision.
       send(revision ? ["ready", !!link?.probe, revision] : ["ready", !!link?.probe]);
       for (const route of routes.values()) acquire(route);
+      gate.flush?.();
     }
     return {
       signal: interval.signal,
@@ -462,7 +618,7 @@ export function host(
         if (queue) return;
         const [, limits, refresh, initial] = command;
         for (const route of initial) routes.set(route.id, route);
-        shared?.peers.add(routes);
+        shared?.peers.set(routes, gate);
         shared?.gate.prepare?.();
         queue = batch(scope, limits, post, () => fail("overflow"), routes, decode);
         const attempt = {
@@ -473,15 +629,7 @@ export function host(
           ready,
           fail,
           signal: controller.signal,
-          gate: {
-            update: noop,
-            // Input that arrives before ready can be lost with the connection.
-            set buffered(_: true) {
-              send(["buffered"]);
-            },
-            expect: (at?: number) => send(at === undefined ? ["expect"] : ["expect", at]),
-            down: () => send(["down"]),
-          },
+          gate,
           rebuild: () => send(["rebuild"]),
           retryAfter: (ms: number, from: "now" | "failure" = "failure") =>
             send(["retryAfter", ms, from]),
@@ -499,6 +647,12 @@ export function host(
         routes.set(revision, command[1]);
         shared?.gate.prepare?.();
         acquire(command[1]);
+        break;
+      case "flush":
+        gate.flush?.();
+        break;
+      case "recover":
+        leases.get(command[1])?.recover?.(command[2]);
         break;
       case "hold":
       case "resume": {
