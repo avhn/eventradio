@@ -13,8 +13,10 @@ const tools = [
   "@tanstack/query-core",
   "@testing-library/dom",
   "@testing-library/react",
+  "@types/ws",
   "happy-dom",
   "socket.io-client",
+  "ws",
   "zod",
 ] as const;
 const integrations = [
@@ -25,6 +27,13 @@ const integrations = [
   "svelte",
   "vue",
 ] as const;
+const typeTests = [
+  "tests/types.ts",
+  "tests/react.types.ts",
+  "tests/hub.types.ts",
+  "tests/server-sse.types.ts",
+  ...["angular", "solid", "svelte", "vue"].map((name) => `tests/${name}.types.ts`),
+];
 
 // Bun checks the same project first. This second pass asks the oldest supported reader to
 // check the declarations itself, including the cases that must remain type errors.
@@ -77,6 +86,8 @@ try {
       dependencies: { ...dependencies, react: "18.3.1", "react-dom": "18.3.1" },
       devDependencies: {
         ...Object.fromEntries(tools.map((name) => [name, devDependencies[name]])),
+        // Newer Node declarations require iterator types missing from TypeScript 5.4.
+        "@types/node": "20.19.43",
         "@types/react": "18.3.18",
         "@types/react-dom": "18.3.5",
         typescript: "5.4.5",
@@ -99,14 +110,13 @@ try {
         noEmit: true,
         types: [],
       },
-      include: ["examples", "tests/types.ts", "tests/*.types.ts"],
+      include: ["examples", ...typeTests],
     }),
   );
   for (const file of [
     "bunfig.toml",
-    "tests/types.ts",
-    "tests/react.types.ts",
-    ...new Bun.Glob("tests/{angular,solid,svelte,vue}.types.ts").scanSync(root),
+    ...typeTests,
+    "tests/server-events.ts",
     "tests/setup.ts",
     "tests/helper.ts",
     ...new Bun.Glob("tests/*.test.tsx").scanSync(root),

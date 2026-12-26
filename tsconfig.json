@@ -17,6 +17,7 @@
       "eventradio/react": ["./src/react.ts"],
       "eventradio/push/worker": ["./src/push-worker.ts"],
       "eventradio/testing/contract": ["./src/contract.ts"],
+      "eventradio/server/sse": ["./src/server-sse.ts"],
       "eventradio/*": ["./src/*.ts"]
     }
   },
