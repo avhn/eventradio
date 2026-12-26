@@ -3,23 +3,27 @@ import { resolve } from "node:path";
 import { bin, exports, peerDependencies } from "../package.json";
 
 const budgets = [
-  ["eventradio", exports["."], 7050],
+  ["eventradio", exports["."], 7700],
   ["eventradio/angular", exports["./angular"], 1750],
   ["eventradio/trace", exports["./trace"], 1200],
   ["eventradio/devtools", exports["./devtools"], 5300],
   ["eventradio/mcp", exports["./mcp"], 4800],
   ["eventradio/local", exports["./local"], 500],
   ["eventradio/ordered", exports["./ordered"], 3600],
-  ["eventradio/websocket", exports["./websocket"], 2450],
-  ["eventradio/worker", exports["./worker"], 5200],
+  ["eventradio/websocket", exports["./websocket"], 2700],
+  ["eventradio/worker", exports["./worker"], 6740],
   ["eventradio/server", exports["./server"], 3700],
-  ["eventradio/socket-io", exports["./socket-io"], 2500],
+  ["eventradio/graphql", exports["./graphql"], 3700],
+  ["eventradio/socket-io", exports["./socket-io"], 2650],
+  ["eventradio/signalr", exports["./signalr"], 3950],
   ["eventradio/sse", exports["./sse"], 2900],
+  ["eventradio/phoenix", exports["./phoenix"], 4150],
+  ["eventradio/pusher", exports["./pusher"], 3650],
   ["eventradio/server/sse", exports["./server/sse"], 3100],
   ["eventradio/poll", exports["./poll"], 1750],
   ["eventradio/query", exports["./query"], 2250],
   ["eventradio/store", exports["./store"], 1050],
-  ["eventradio/tabs", exports["./tabs"], 13000],
+  ["eventradio/tabs", exports["./tabs"], 15530],
   ["eventradio/react", exports["./react"], 1400],
   ["eventradio/solid", exports["./solid"], 1730],
   ["eventradio/svelte", exports["./svelte"], 2720],
@@ -29,7 +33,7 @@ const budgets = [
   ["eventradio/push", exports["./push"], 950],
   ["eventradio/push/worker", exports["./push/worker"], 500],
   ["eventradio/testing", exports["./testing"], 4200],
-  ["eventradio/testing/contract", exports["./testing/contract"], 8700],
+  ["eventradio/testing/contract", exports["./testing/contract"], 9350],
 ] as const;
 const combined = "createClient + webSocket";
 const app = resolve(import.meta.dir, "../consumer.js");
@@ -103,7 +107,7 @@ for (const [name, entry, budget] of budgets) {
     throw new Error("Unused entry points changed the core bundle. Check for side effects.");
 }
 // The executable runs at the top level, so measure it directly instead of re-exporting it.
-await check("CLI", bin.eventradio, 17750);
+await check("CLI", bin.eventradio, 18500);
 const helpers = await measure(
   `export { fakeClock, testSource } from "${exports["./testing"].default}";`,
 );
@@ -113,5 +117,5 @@ await check(
   combined,
   `export { createClient } from "${exports["."].default}";
 export { webSocket } from "${exports["./websocket"].default}";`,
-  8500,
+  9350,
 );

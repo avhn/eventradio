@@ -1,7 +1,7 @@
 {
   "name": "eventradio",
   "version": "0.6.0",
-  "description": "Typed live events for web and mobile apps, with a WebSocket hub and event streams for your server. Share connections and recover gaps in numbered streams.",
+  "description": "Typed live events for web and mobile apps, from WebSocket, GraphQL, Phoenix, Pusher and SignalR servers, with a hub and event streams for your own. Share connections and recover gaps in numbered streams.",
   "license": "MIT",
   "author": "Mert Dede",
   "repository": {
@@ -22,6 +22,17 @@
     "deno",
     "bun",
     "socket.io",
+    "graphql",
+    "graphql-ws",
+    "graphql subscriptions",
+    "phoenix",
+    "phoenix channels",
+    "supabase",
+    "supabase realtime",
+    "pusher",
+    "laravel reverb",
+    "soketi",
+    "signalr",
     "sse",
     "server-sent events",
     "eventsource",
@@ -79,6 +90,10 @@
       "types": "./dist/angular.d.ts",
       "default": "./dist/angular.js"
     },
+    "./graphql": {
+      "types": "./dist/graphql.d.ts",
+      "default": "./dist/graphql.js"
+    },
     "./local": {
       "types": "./dist/local.d.ts",
       "default": "./dist/local.js"
@@ -91,6 +106,10 @@
       "types": "./dist/ordered.d.ts",
       "default": "./dist/ordered.js"
     },
+    "./phoenix": {
+      "types": "./dist/phoenix.d.ts",
+      "default": "./dist/phoenix.js"
+    },
     "./poll": {
       "types": "./dist/poll.d.ts",
       "default": "./dist/poll.js"
@@ -102,6 +121,10 @@
     "./push/worker": {
       "types": "./dist/push-worker.d.ts",
       "default": "./dist/push-worker.js"
+    },
+    "./pusher": {
+      "types": "./dist/pusher.d.ts",
+      "default": "./dist/pusher.js"
     },
     "./query": {
       "types": "./dist/query.d.ts",
@@ -126,6 +149,10 @@
     "./server/sse": {
       "types": "./dist/server-sse.d.ts",
       "default": "./dist/server-sse.js"
+    },
+    "./signalr": {
+      "types": "./dist/signalr.d.ts",
+      "default": "./dist/signalr.js"
     },
     "./socket-io": {
       "types": "./dist/socket-io.d.ts",
@@ -207,23 +234,31 @@
     "@angular/platform-browser": "22.3.3",
     "@angular/platform-server": "22.3.3",
     "@arethetypeswrong/cli": "0.18.5",
+    "@graphql-typed-document-node/core": "3.2.0",
     "@happy-dom/global-registrator": "21.0.4",
     "@modelcontextprotocol/client": "2.5.0",
     "@tanstack/devtools": "0.17.0",
+    "@microsoft/signalr": "11.0.0",
     "@solidjs/compiler": "2.0.4",
     "@solidjs/web": "2.0.5",
+    "@supabase/realtime-js": "2.120.0",
     "@tanstack/query-core": "5.108.7",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/bun": "1.4.5",
+    "@types/phoenix": "1.6.8",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "arktype": "3.0.6",
     "@types/ws": "8.18.2",
     "fast-check": "4.11.0",
+    "graphql": "16.15.0",
+    "graphql-ws": "6.0.8",
     "happy-dom": "21.0.4",
+    "phoenix": "1.8.18",
     "playwright-core": "1.65.2",
     "publint": "0.3.25",
+    "pusher-js": "8.6.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "rxjs": "7.8.2",

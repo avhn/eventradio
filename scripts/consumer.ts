@@ -9,11 +9,13 @@ import { examples } from "./api.js";
 const root = join(import.meta.dir, "..");
 const app = await mkdtemp(join(tmpdir(), "eventradio-consumer-"));
 const tools = [
+  "@graphql-typed-document-node/core",
   "@happy-dom/global-registrator",
   "@tanstack/query-core",
   "@testing-library/dom",
   "@testing-library/react",
   "@types/ws",
+  "graphql",
   "happy-dom",
   "socket.io-client",
   "ws",
@@ -119,6 +121,7 @@ try {
     "tests/server-events.ts",
     "tests/setup.ts",
     "tests/helper.ts",
+    ...new Bun.Glob("tests/*.types.ts").scanSync(root),
     ...new Bun.Glob("tests/*.test.tsx").scanSync(root),
   ]) {
     await cp(join(root, file), join(app, file));
