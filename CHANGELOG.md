@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Use a synchronous Standard Schema v1 validator as a decoder with `schema`. Listeners receive the validator's output. Problems omit raw field values and validator messages. A shortened path may include dictionary keys.
+- Run a connection and frame parsing in a dedicated browser worker with `fromWorker` and `serveWorker`. The page calls listeners and retries owned attempts. Borrowed adapters keep their owner's policy in the worker. Move decoding to the worker when it helps.
+- Elect one owner per source and login within a browser storage partition with `tabs`. Each tab decodes its own input. If either Web Locks or BroadcastChannel is missing, each tab connects directly. After takeover, a retained value stays stale until a complete value arrives or ordered recovery proves it current. The old connection can overlap the new one until it closes.
+- Existing imports and behavior are unchanged. There are no new runtime dependencies.
+
 ## 0.3.0
 
 Ordered rules and tracing use the existing `createClient` and channel listener APIs. There are no new runtime dependencies.

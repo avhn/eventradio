@@ -1,6 +1,6 @@
 {
   "name": "eventradio",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Receive typed live events in web and mobile apps. Validate payloads, share connections across tabs and recover gaps in numbered streams.",
   "license": "MIT",
   "author": "Mert Dede",
