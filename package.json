@@ -1,6 +1,6 @@
 {
   "name": "eventradio",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Receive typed live events in web and mobile apps. Use React, Vue, Svelte, Solid or Angular bindings, share connections and recover gaps in numbered streams.",
   "license": "MIT",
   "author": "Mert Dede",

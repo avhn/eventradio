@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- [Show live values and status](docs/recipes.md#framework-bindings) with Vue refs, Svelte stores, Solid accessors and Angular signals. Use the matching event binding when you need every event instead of the latest value.
+- Pass a changing channel and let the binding release its subscription. Server rendering opens no connection. On Angular, subscriptions attach after the next browser render callback.
+- React hooks now accept `null` or `undefined` and clear a signed-out login's values without waiting for another event.
+- Existing imports still work. Frameworks are optional peers. There are no new runtime dependencies.
+
 ## 0.4.0
 
 - Use a synchronous Standard Schema v1 validator as a decoder with `schema`. Listeners receive the validator's output. Problems omit raw field values and validator messages. A shortened path may include dictionary keys.
