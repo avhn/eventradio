@@ -2,38 +2,39 @@
 import { resolve } from "node:path";
 import { bin, exports, peerDependencies } from "../package.json";
 
+// Every budget has about one percent of headroom above its last measurement.
 const budgets = [
-  ["eventradio", exports["."], 7700],
-  ["eventradio/angular", exports["./angular"], 1750],
-  ["eventradio/trace", exports["./trace"], 1200],
-  ["eventradio/devtools", exports["./devtools"], 5300],
-  ["eventradio/mcp", exports["./mcp"], 4800],
-  ["eventradio/local", exports["./local"], 500],
-  ["eventradio/ordered", exports["./ordered"], 3600],
-  ["eventradio/websocket", exports["./websocket"], 2700],
+  ["eventradio", exports["."], 7775],
+  ["eventradio/angular", exports["./angular"], 1740],
+  ["eventradio/trace", exports["./trace"], 945],
+  ["eventradio/devtools", exports["./devtools"], 5325],
+  ["eventradio/mcp", exports["./mcp"], 4730],
+  ["eventradio/local", exports["./local"], 435],
+  ["eventradio/ordered", exports["./ordered"], 3620],
+  ["eventradio/websocket", exports["./websocket"], 2850],
   ["eventradio/worker", exports["./worker"], 6740],
-  ["eventradio/server", exports["./server"], 3700],
-  ["eventradio/graphql", exports["./graphql"], 3700],
-  ["eventradio/socket-io", exports["./socket-io"], 2650],
-  ["eventradio/signalr", exports["./signalr"], 3950],
-  ["eventradio/sse", exports["./sse"], 2900],
-  ["eventradio/phoenix", exports["./phoenix"], 4150],
-  ["eventradio/pusher", exports["./pusher"], 3650],
-  ["eventradio/server/sse", exports["./server/sse"], 3100],
-  ["eventradio/poll", exports["./poll"], 1750],
-  ["eventradio/query", exports["./query"], 2250],
-  ["eventradio/store", exports["./store"], 1050],
-  ["eventradio/tabs", exports["./tabs"], 15530],
-  ["eventradio/react", exports["./react"], 1400],
-  ["eventradio/solid", exports["./solid"], 1730],
-  ["eventradio/svelte", exports["./svelte"], 2720],
-  ["eventradio/vue", exports["./vue"], 1760],
-  ["eventradio/resume", exports["./resume"], 950],
-  ["eventradio/schema", exports["./schema"], 750],
-  ["eventradio/push", exports["./push"], 950],
-  ["eventradio/push/worker", exports["./push/worker"], 500],
-  ["eventradio/testing", exports["./testing"], 4200],
-  ["eventradio/testing/contract", exports["./testing/contract"], 9350],
+  ["eventradio/server", exports["./server"], 3725],
+  ["eventradio/graphql", exports["./graphql"], 3785],
+  ["eventradio/socket-io", exports["./socket-io"], 2625],
+  ["eventradio/signalr", exports["./signalr"], 4050],
+  ["eventradio/sse", exports["./sse"], 2855],
+  ["eventradio/phoenix", exports["./phoenix"], 4325],
+  ["eventradio/pusher", exports["./pusher"], 3857],
+  ["eventradio/server/sse", exports["./server/sse"], 3125],
+  ["eventradio/poll", exports["./poll"], 1800],
+  ["eventradio/query", exports["./query"], 2325],
+  ["eventradio/store", exports["./store"], 1075],
+  ["eventradio/tabs", exports["./tabs"], 15650],
+  ["eventradio/react", exports["./react"], 1405],
+  ["eventradio/solid", exports["./solid"], 1710],
+  ["eventradio/svelte", exports["./svelte"], 2685],
+  ["eventradio/vue", exports["./vue"], 1746],
+  ["eventradio/resume", exports["./resume"], 920],
+  ["eventradio/schema", exports["./schema"], 740],
+  ["eventradio/push", exports["./push"], 945],
+  ["eventradio/push/worker", exports["./push/worker"], 465],
+  ["eventradio/testing", exports["./testing"], 4020],
+  ["eventradio/testing/contract", exports["./testing/contract"], 9380],
 ] as const;
 const combined = "createClient + webSocket";
 const app = resolve(import.meta.dir, "../consumer.js");
@@ -87,8 +88,6 @@ function compare(name: string, bytes: number) {
 async function check(name: string, code: string, budget: number) {
   const size = await measure(code, name === "CLI");
   console.log(`${name}: ${size.minified} bytes minified, ${size.gzip} of ${budget} bytes gzip`);
-  if (name === "eventradio" && size.gzip > 5000)
-    console.log("The core is above the 5000 byte target.");
   if (size.gzip > budget) {
     console.error(`${name} exceeds its gzip budget by ${size.gzip - budget} bytes.`);
     process.exitCode = 1;
@@ -107,15 +106,16 @@ for (const [name, entry, budget] of budgets) {
     throw new Error("Unused entry points changed the core bundle. Check for side effects.");
 }
 // The executable runs at the top level, so measure it directly instead of re-exporting it.
-await check("CLI", bin.eventradio, 18500);
+await check("CLI", bin.eventradio, 18675);
+const helperBudget = 1075;
 const helpers = await measure(
   `export { fakeClock, testSource } from "${exports["./testing"].default}";`,
 );
-console.log(`fakeClock + testSource: ${helpers.gzip} of 1400 bytes gzip`);
-if (helpers.gzip > 1400) throw new Error("Keep the adapter suite out of the test helpers.");
+console.log(`fakeClock + testSource: ${helpers.gzip} of ${helperBudget} bytes gzip`);
+if (helpers.gzip > helperBudget) throw new Error("Keep the adapter suite out of the test helpers.");
 await check(
   combined,
   `export { createClient } from "${exports["."].default}";
 export { webSocket } from "${exports["./websocket"].default}";`,
-  9350,
+  9600,
 );

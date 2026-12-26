@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
 import manifest from "../package.json";
+import { version } from "../src/version.js";
 
 const peers = new Map([
   ["angular.ts", "@angular/core"],
@@ -9,6 +10,10 @@ const peers = new Map([
   ["svelte.ts", "svelte"],
   ["vue.ts", "vue"],
 ]);
+
+test("servers that ask for a version get the one in package.json", () => {
+  expect(version).toBe(manifest.version);
+});
 
 test("installing the package brings no dependencies and all frameworks are optional", () => {
   for (const field of [
