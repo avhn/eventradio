@@ -182,6 +182,32 @@ async function serverSide(browser: Browser) {
   await page.close();
 }
 
+// The server names are plain links, so they work without JavaScript.
+async function protocols(browser: Browser) {
+  const page = await open(browser, "light", 320, false);
+  await page.goto(site.url);
+  const list = page.locator("#features ul");
+  for (const [name, anchor] of [
+    ["GraphQL subscriptions", "graphql-subscriptions"],
+    ["Phoenix channels and Supabase Realtime", "phoenix-channels-and-supabase-realtime"],
+    ["Pusher, Laravel Reverb and Soketi", "pusher-laravel-reverb-and-soketi"],
+    ["ASP.NET Core SignalR", "aspnet-core-signalr"],
+  ] as const) {
+    check(
+      (await list.getByRole("link", { name, exact: true }).getAttribute("href")) ===
+        `./protocols.html#${anchor}`,
+      `The feature list must link ${name} to its section.`,
+    );
+  }
+  await list.getByRole("link", { name: "ASP.NET Core SignalR" }).click();
+  check(
+    (await page.locator('aside a[aria-current="page"]').innerText()) === "Protocols",
+    "The protocols page is missing from the documents.",
+  );
+  await fits(page, [320, 390, 1280, 1920], false);
+  await page.close();
+}
+
 async function withoutScripts(browser: Browser) {
   const page = await open(browser, "dark", 320, false);
   await page.goto(site.url);
@@ -699,6 +725,7 @@ try {
     await sharing(browser, "locks");
     await sharing(browser, "BroadcastChannel");
     await serverSide(browser);
+    await protocols(browser);
     await documents(browser, links);
     check(errors.length === 0, errors.join("\n"));
     console.log(
