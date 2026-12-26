@@ -1,4 +1,4 @@
-import { keyed, latest } from "eventradio";
+import { keyed, latest, type Channel } from "eventradio";
 import { webSocket, type Frame, type Protocol, type SocketOptions } from "eventradio/websocket";
 
 function price(raw: unknown) {
@@ -65,4 +65,19 @@ export function prices(options: SocketOptions = {}) {
     },
     { ...options, protocol: rooms },
   );
+}
+
+/** Prefer a change from this connection, then its first list. Return undefined while neither is current.
+ * @example
+ * const { quote, snapshot } = createClient({ prices: prices() }).events.prices;
+ * const show = () => console.log(priceOf("NOVA", quote("NOVA"), snapshot));
+ */
+export function priceOf(
+  symbol: string,
+  quote: Channel<number>,
+  snapshot: Channel<Record<string, number>>,
+) {
+  if (quote.status.getSnapshot().freshness === "current") return quote.value.getSnapshot();
+  if (snapshot.status.getSnapshot().freshness === "current")
+    return snapshot.value.getSnapshot()?.[symbol];
 }

@@ -15,20 +15,21 @@ const session: Protocol = {
   },
 };
 
-/** Get a token for each connection. The server can ask for a fresh token before it closes.
+/** Get a token for each connection. Return null once the user has to sign in again.
  * @example
  * const live = createClient({ chat: chat(async () => "example") });
  * live.events.chat.message.on(console.log);
  */
 export function chat(
-  token: (signal: AbortSignal, refresh: boolean) => Promise<string>,
+  token: (signal: AbortSignal, refresh: boolean) => Promise<string | null>,
   options: SocketOptions = {},
 ) {
   return webSocket(
-    async ({ signal, refresh }) => ({
-      url: "wss://chat.example/session",
-      login: JSON.stringify({ login: await token(signal, refresh) }),
-    }),
+    async ({ signal, refresh }) => {
+      const login = await token(signal, refresh);
+      if (login === null) return "refused";
+      return { url: "wss://chat.example/session", login: JSON.stringify({ login }) };
+    },
     { message },
     { ...options, protocol: session },
   );

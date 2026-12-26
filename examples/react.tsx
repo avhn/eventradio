@@ -14,7 +14,7 @@ const live = createClient({
   weather: webSocket("wss://weather.example/live", { temperature: keyed(latest(celsius)) }),
 });
 
-/** Log every reading and show the latest temperature every 200 milliseconds.
+/** Log every reading. Show the last one at most every 200 milliseconds, next to the state of the feed.
  * @example
  * const view = <Temperature station="harbor" />;
  */
@@ -30,7 +30,7 @@ export function Temperature({
   const { freshness } = useStatus(readings.status);
   return (
     <p>
-      {station}: {value ?? "?"} °C ({freshness})
+      {station}: {value ? `last reading ${value} °C` : "no reading yet"}, feed {freshness}
     </p>
   );
 }
