@@ -160,7 +160,7 @@ test("a new ready is not proof, and neither a repeated sample nor another channe
   live.end();
 });
 
-test("a slow store shares the channel and publishes only the newest value at the trailing edge", () => {
+test("a slow store shares the channel and shows the first value at once, then the newest one per interval", () => {
   const options = setup();
   const wire = testSource({ price: Number });
   const live = createClient({ meter: wire.source }, options);
@@ -176,7 +176,7 @@ test("a slow store shares the channel and publishes only the newest value at the
     options.clock.advance(10);
   }
   expect(all).toHaveLength(20);
-  expect(rendered).toEqual([20]);
+  expect(rendered).toEqual([1, 20]);
   expect(wire.at(0).joins).toHaveLength(1);
   wire.emit("price", 21);
   stop();
@@ -188,7 +188,21 @@ test("a slow store shares the channel and publishes only the newest value at the
   live.end();
   expect(options.clock.pending()).toBe(0);
   expect(slow.getSnapshot()).toBeUndefined();
-  expect(rendered).toEqual([20]);
+  expect(rendered).toEqual([1, 20, 22]);
+});
+
+test("maxKeys counts the same key once per event name on a source", () => {
+  const options = setup();
+  const wire = testSource({ bid: keyed(Number), ask: keyed(Number) }, { policy: { maxKeys: 1 } });
+  const live = createClient({ prices: wire.source }, options);
+  const { bid, ask } = live.events.prices;
+  bid("NOVA").on(() => {});
+  bid("NOVA").on(() => {});
+  wire.at(0).open();
+  expect(wire.at(0).joins).toHaveLength(1);
+  expect(() => ask("NOVA").on(() => {})).toThrow(/maxKeys/);
+  expect(options.errors).toMatchObject([{ code: "overflow", event: "ask" }]);
+  live.end();
 });
 
 test("a trusted local value bypasses a transform, but both paths still use the projection", () => {
@@ -251,12 +265,13 @@ test("pausing cancels a sampled publication and resuming picks up the last accep
   const seen: (number | undefined)[] = [];
   slow.subscribe(() => seen.push(slow.getSnapshot()));
   bus.emit("price", 1);
+  bus.emit("price", 2);
   live.pause();
   expect(options.clock.pending()).toBe(0);
   options.clock.advance(100);
-  expect(seen).toEqual([]);
+  expect(seen).toEqual([1]);
   live.resume();
   options.clock.advance(20);
-  expect(seen).toEqual([1]);
+  expect(seen).toEqual([1, 2]);
   live.end();
 });

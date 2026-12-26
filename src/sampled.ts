@@ -3,7 +3,8 @@ import { list, noop } from "./list.js";
 import { positive } from "./time.js";
 import type { Channel, Stop, Store } from "./types.js";
 
-/** Follow the newest value at most once per interval, in milliseconds. Event listeners still see every change.
+/** Follow the newest value at most once per interval, in milliseconds. The first change shows at
+ * once and the last one is never left out. Event listeners still see every change.
  * @example
  * const forDisplay = (price: Channel<number>) => sampled(price, 100);
  */
@@ -20,7 +21,7 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
   function update() {
     if (run.dead) clear();
     else if (run.paused) cancel();
-    else if (!Object.is(value, getSnapshot())) changed();
+    else changed();
   }
   function cancel() {
     timer?.();
@@ -36,18 +37,19 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
     count = 0;
     stop?.();
   }
+  // Show a change at once. Hold any later ones until the interval has passed.
   function changed() {
     if (!release || timer || run.paused) return;
+    const next = getSnapshot();
+    if (Object.is(next, value)) return;
     const stop = run.clock.after(everyMs, () => {
       if (timer !== stop || !host.check() || timer !== stop) return;
       timer = undefined;
-      const next = getSnapshot();
-      if (!Object.is(next, value)) {
-        value = next;
-        listeners.send();
-      }
+      changed();
     });
     timer = stop;
+    value = next;
+    listeners.send();
   }
   return {
     getSnapshot: () => (getSnapshot() === undefined ? undefined : value),

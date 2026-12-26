@@ -260,7 +260,7 @@ test("a suspended render cannot acquire a key or publish its handler", () => {
   expect(clock.pending()).toBe(0);
 });
 
-test("twenty events share one join with one trailing render and unmount cancels the next sample", () => {
+test("twenty events share one join and two renders, and unmount cancels the next sample", () => {
   const { wire, quote, live, clock } = market();
   const log: number[] = [];
   const shown: (number | undefined)[] = [];
@@ -279,13 +279,35 @@ test("twenty events share one join with one trailing render and unmount cancels 
   }
   expect(peer.joins).toHaveLength(1);
   expect(log).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
-  expect(shown).toEqual([undefined]);
+  expect(shown).toEqual([undefined, 1]);
   act(() => clock.advance(1));
-  expect(shown).toEqual([undefined, 20]);
+  expect(shown).toEqual([undefined, 1, 20]);
   act(() => wire.emit("quote", ["A"], 21));
   expect(clock.pending()).toBe(1);
   view.unmount();
   expect(clock.pending()).toBe(0);
+  live.end();
+});
+
+test("a sampled value shows its first reading at once, also after a reconnect", () => {
+  const { wire, quote, live, clock } = market();
+  const view = renderHook(() => {
+    const value = useValue(quote("A"), (n) => n, { everyMs: 100 });
+    return [value, useStatus(quote("A").status).freshness];
+  });
+  act(() => {
+    wire.at(0).open();
+    wire.emit("quote", ["A"], 1);
+  });
+  expect(view.result.current).toEqual([1, "current"]);
+  act(() => wire.at(0).down());
+  expect(view.result.current).toEqual([1, "stale"]);
+  act(() => {
+    clock.advance(125);
+    wire.at(1).open();
+    wire.emit("quote", ["A"], 2);
+  });
+  expect(view.result.current).toEqual([2, "current"]);
   live.end();
 });
 
@@ -308,7 +330,6 @@ test("switching accounts clears both values and cancels late callbacks of the sa
   act(() => {
     a.wire.at(0).open();
     a.wire.emit("quote", ["A"], 1);
-    a.clock.advance(10);
     a.wire.emit("quote", ["A"], 2);
   });
   expect(view.result.current).toEqual([2, 1, "current"]);
