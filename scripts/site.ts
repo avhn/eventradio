@@ -61,23 +61,29 @@ function highlight(html: string) {
 }
 
 async function tabs() {
-  const files = ["connect.ts", "listen.ts", "price.tsx"];
-  const labels = ["Source", "Listen", "React"];
-  const buttons = files.map(
-    (_, i) =>
-      `<button role="tab" id="tab-${i}" aria-selected="${i === 0}" aria-controls="panel-${i}" tabindex="${i ? -1 : 0}">${labels[i]}</button>`,
-  );
+  const examples = [
+    ["Source", "connect.ts"],
+    ["Listen", "listen.ts"],
+    ["React", "price.tsx"],
+    ["Vue", "Price.vue"],
+    ["Svelte", "Price.svelte"],
+    ["Solid", "solid-price.tsx"],
+    ["Angular", "angular-price.ts"],
+  ] as const;
+  const buttons = examples.map(([label], i) => {
+    const selected = label === "React";
+    return `<button role="tab" id="tab-${i}" aria-selected="${selected}" aria-controls="panel-${i}" tabindex="${selected ? 0 : -1}">${label}</button>`;
+  });
   const panels = await Promise.all(
-    files.map(async (file, i) => {
+    examples.map(async ([label, file], i) => {
       const code = await read(`site/${file}`);
-      const html = highlight(
-        Bun.markdown.html(`\`\`\`${file.endsWith("tsx") ? "tsx" : "ts"}\n${code}\`\`\``),
-      );
-      return `<div id="panel-${i}" role="tabpanel" aria-labelledby="tab-${i}" tabindex="0"${i ? " hidden" : ""}>${html}</div>`;
+      const html = highlight(Bun.markdown.html(`\`\`\`tsx\n${code}\`\`\``));
+      return `<div id="panel-${i}" role="tabpanel" aria-labelledby="tab-${i}" tabindex="0"${label === "React" ? "" : " hidden"}>${html}</div>`;
     }),
   );
-  return `<div class="row"><div role="tablist" aria-label="Demo code">${buttons.join("")}</div>
-    <button data-copy="[role=tabpanel]:not([hidden]) code">Copy</button></div>${panels.join("")}`;
+  return `<div class="row" hidden><div role="tablist" aria-label="Demo code">${buttons.join("")}</div>
+    <button data-copy="[role=tabpanel]:not([hidden]) code">Copy</button></div>
+    <div class="example-panels">${panels.join("")}</div>`;
 }
 
 async function numbers() {

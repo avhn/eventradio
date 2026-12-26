@@ -14,8 +14,14 @@ function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-async function open(browser: Browser, colorScheme: "light" | "dark", width: number) {
+async function open(
+  browser: Browser,
+  colorScheme: "light" | "dark",
+  width: number,
+  javaScriptEnabled = true,
+) {
   const page = await browser.newPage({
+    javaScriptEnabled,
     colorScheme,
     reducedMotion: colorScheme === "dark" ? "reduce" : "no-preference",
     viewport: { width, height: 844 },
@@ -54,10 +60,37 @@ async function fits(page: Page, widths: number[]) {
 }
 
 async function code(page: Page) {
-  const tabs = page.getByRole("tab");
-  await tabs.first().focus();
-  for (const [i, file] of ["connect.ts", "listen.ts", "price.tsx"].entries()) {
+  const tabs = page.getByRole("tablist", { name: "Demo code" }).getByRole("tab");
+  const examples = [
+    ["Source", "connect.ts"],
+    ["Listen", "listen.ts"],
+    ["React", "price.tsx"],
+    ["Vue", "Price.vue"],
+    ["Svelte", "Price.svelte"],
+    ["Solid", "solid-price.tsx"],
+    ["Angular", "angular-price.ts"],
+  ] as const;
+  const selected = () => page.getByRole("tab", { selected: true }).innerText();
+  let requests = 0;
+  const request = () => requests++;
+  page.on("request", request);
+  check((await selected()) === "React", "The code example did not start on React.");
+  check((await tabs.count()) === examples.length, "The code chooser is missing a tab.");
+  await fits(page, [320]);
+  const inbox = page.getByRole("link", { name: "try the inbox setup" });
+  check(
+    (await inbox.getAttribute("href")) === "./recipes.html#framework-bindings",
+    "The demo excerpts must link to the local inbox setup.",
+  );
+  const below = page.locator("#code > p");
+  const top = () => below.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+  const initial = await top();
+  await page.getByRole("tab", { name: "React", exact: true }).focus();
+  await page.keyboard.press("Home");
+  for (const [i, [name, file]] of examples.entries()) {
     if (i) await page.keyboard.press("ArrowRight");
+    check((await selected()) === name, `Did not select ${name}.`);
+    check(Math.abs((await top()) - initial) < 1, `Selecting ${name} moved the page.`);
     check(
       await tabs.nth(i).evaluate((tab) => tab === document.activeElement),
       `Focus missed ${file}.`,
@@ -66,7 +99,7 @@ async function code(page: Page) {
     const panel = page.getByRole("tabpanel");
     check(
       (await panel.locator("code").textContent()) === expected,
-      `${file} differs from the code that runs.`,
+      `${file} differs from the example source.`,
     );
     check(await panel.locator(".keyword").count(), `No colors in ${file}.`);
     await page.locator(".example button[data-copy]").click();
@@ -77,7 +110,7 @@ async function code(page: Page) {
     await tabs.nth(i).focus();
     const label = page.locator(".example button[data-copy]");
     check((await label.innerText()) === "Copied", `No answer after copying ${file}.`);
-    await tabs.nth((i + 1) % 3).click();
+    await tabs.nth((i + 1) % examples.length).click();
     check((await label.innerText()) === "Copy", "The answer moved to another tab.");
     await tabs.nth(i).click();
   }
@@ -86,11 +119,45 @@ async function code(page: Page) {
     (await tabs.first().getAttribute("aria-selected")) === "true",
     "The last tab did not wrap.",
   );
+  await page.keyboard.press("ArrowLeft");
+  check((await selected()) === "Angular", "The first tab did not wrap backwards.");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("End");
+  check((await selected()) === "Angular", "End did not select the last tab.");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  check(
+    await page.getByRole("tabpanel").evaluate((panel) => panel === document.activeElement),
+    "The code panel was not reachable by keyboard.",
+  );
+  await fits(page, [1280]);
+  const desktop = await top();
+  await page.getByRole("tab", { name: "React", exact: true }).click();
+  check(Math.abs((await top()) - desktop) < 1, "Switching code moved the desktop page.");
+  check(requests === 0, "Switching code made a request.");
+  page.off("request", request);
   await page.locator(".command button").click();
   check(
     (await page.locator("html").getAttribute("data-copied")) === "npm install eventradio",
     "Copy missed the install command.",
   );
+}
+
+async function withoutScripts(browser: Browser) {
+  const page = await open(browser, "dark", 320, false);
+  await page.goto(site.url);
+  const panel = page.getByRole("tabpanel");
+  const react = await Bun.file(join(root, "site/price.tsx")).text();
+  check(
+    (await panel.locator("code").textContent()) === react,
+    "React is missing without JavaScript.",
+  );
+  check(
+    (await page.getByRole("tab").count()) === 0,
+    "Inactive tabs are visible without JavaScript.",
+  );
+  await fits(page, [320, 390, 1280, 1920]);
+  await page.close();
 }
 
 async function demo(browser: Browser) {
@@ -587,10 +654,11 @@ async function documents(browser: Browser, examples: string[]) {
 try {
   const browser = await (engine ? engine.launch() : chromium.launch({ channel: "chrome" }));
   try {
+    await withoutScripts(browser);
+    const links = await demo(browser);
     await sharing(browser);
     await sharing(browser, "locks");
     await sharing(browser, "BroadcastChannel");
-    const links = await demo(browser);
     await documents(browser, links);
     check(errors.length === 0, errors.join("\n"));
     console.log(

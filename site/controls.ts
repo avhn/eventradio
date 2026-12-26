@@ -79,4 +79,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")
   };
 }
 
+const toolbar = document.querySelector<HTMLDivElement>(".example > .row");
+if (toolbar) toolbar.hidden = false;
+
 export {};

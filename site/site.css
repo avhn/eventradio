@@ -592,8 +592,30 @@ button.primary:not([aria-disabled="true"]):hover {
   padding: 10px 16px;
   border-bottom: 1px solid var(--er-line);
 }
+.example .row[hidden] {
+  display: none;
+}
 [role="tablist"] {
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+/* Reserve the height of the tallest example without exposing inactive code. */
+.example .row:not([hidden]) + .example-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.example .row:not([hidden]) + .example-panels > [role="tabpanel"] {
+  grid-area: 1 / 1;
+  max-block-size: 24rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  border-radius: 0 0 19px 19px;
+  outline-offset: -4px;
+}
+.example .row:not([hidden]) + .example-panels > [hidden] {
+  display: block;
+  visibility: hidden;
 }
 [role="tab"] {
   border: none;
@@ -1030,6 +1052,9 @@ td {
   .example .row,
   .command {
     padding: 8px;
+  }
+  .example .row:not([hidden]) + .example-panels > [role="tabpanel"] {
+    max-block-size: 28rem;
   }
   [role="tab"],
   [data-copy] {
