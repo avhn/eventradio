@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+Ordered rules and tracing use the existing `createClient` and channel listener APIs. There are no new runtime dependencies.
+
+- Use [ordered events](docs/ordered.md) to catch up after a gap. If the server sends consecutive numbers or links each change to the previous one, replay missing changes or fetch a snapshot. If numbers only increase, drop repeats without claiming the history is complete.
+- Start with a saved position and state. Show them as stale until the server confirms coverage. A snapshot updates the value without calling change handlers.
+- Pass `trace` to `createClient` to [see why a channel went stale](docs/debugging.md). Keep a bounded history without payloads or channel keys. Inspect it in a page or in TanStack Devtools.
+- Run `npx eventradio listen URL` to inspect a WebSocket or server-sent events. Use `npx eventradio mcp report.json` to answer read-only questions about a saved trace.
+- [Record test inputs](docs/recipes.md#repeating-a-failure) with a redactor and play them back on the fake clock. Use a seed to repeat drops, duplicates, delays, swaps, corrupt inputs and disconnects.
+- Fixed: conditional polling no longer keeps an ETag from an answer without a change for a subscribed event. Before, the next request could get a 304 and miss the first value.
+
 ## 0.2.0
 
 You can keep your 0.1.0 imports and listeners. There are no breaking changes or new runtime dependencies.
