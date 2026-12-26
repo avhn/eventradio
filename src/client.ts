@@ -35,7 +35,6 @@ export function createClient<const M extends Readonly<Record<string, Source<Inpu
     const link = bind(name, spec as Definition, run);
     events[name] = link.events;
     status[name] = link.status;
-    jobs.add(link.update);
   }
   let manual = false,
     hidden = false,
@@ -79,13 +78,12 @@ export function createClient<const M extends Readonly<Record<string, Source<Inpu
     run.trace = undefined;
     jobs.clear();
     delete run.guard;
-    const stop = detach;
-    detach = undefined;
     try {
-      stop?.();
+      detach?.();
     } catch {
       // The session is already closed. There is no live error handler.
     }
+    detach = undefined;
   }
   return {
     ...scope,

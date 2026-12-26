@@ -41,12 +41,15 @@ export interface Writer extends Scope {
   active(): boolean;
   live(): boolean;
   publish(state: unknown, freshness: Health["freshness"], change?: unknown): void;
+  // Count this input as lost without retiring the writer.
+  problem(cause?: unknown): void;
   lost(code?: "adapter" | "decode" | "overflow" | "refused" | "recovery", cause?: unknown): void;
   run(step: Stop): void;
 }
 
 export interface Projector {
-  // A released key can still have a position that must not be accepted twice.
+  // Only ordered rules define this getter. A released key can still have a position
+  // that must not be accepted twice. A decode failure must restart these rules.
   readonly retain?: boolean;
   readonly limits?: Limits | undefined;
   // Return true to retain the head and its charge. Settle only after any nested deliveries.
@@ -102,6 +105,7 @@ export function latest<T>(
 }
 
 /** Give each key its own subscription. Without a key function, pass one string.
+ * Lookups return the same channel while its subscription or keepMs hold lasts.
  * @example
  * const quotes = keyed(Number);
  * const levels = keyed(Number, (symbol: string, depth: number) => `${symbol}:${depth}`);

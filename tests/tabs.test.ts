@@ -1811,7 +1811,7 @@ for (const expire of [false, true])
     await b.clean();
   });
 
-test("a shared Phoenix decoder failure does not retire its sibling", async () => {
+test("a shared Phoenix decoder failure keeps both events active in each tab", async () => {
   const b = relay("Phoenix", true);
   const pages = await b.login();
   try {
@@ -1820,11 +1820,13 @@ test("a shared Phoenix decoder failure does not retire its sibling", async () =>
     await b.tick();
     send([null, null, "news", "count", "bad"]);
     send([null, null, "news", "total", 7]);
+    send([null, null, "news", "count", 8]);
     await b.tick();
     for (const p of pages) {
-      expect(p.count.status.getSnapshot().phase).toBe("waiting");
+      expect(p.count.status.getSnapshot()).toMatchObject({ phase: "active", losses: 1 });
+      expect(p.errors.map(({ code }) => code)).toEqual(["decode"]);
       expect(p.total.status.getSnapshot()).toMatchObject({ phase: "active", losses: 0 });
-      expect(p.seen).toEqual([7]);
+      expect(p.seen).toEqual([7, 8]);
     }
     await b.tick(50);
     expect(socket.sent).toHaveLength(1);

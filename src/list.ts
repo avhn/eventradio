@@ -154,7 +154,7 @@ export function reporter(run: Run, source: string, trace?: Probe): Report {
         : cause === undefined
           ? console.error(message)
           : console.error(message, cause);
-      if (thenable(result)) Promise.resolve(result).catch(noop);
+      asyncResult(result);
     } catch {
       // A reporter must not turn one listener's error into another's.
     } finally {
@@ -192,6 +192,10 @@ export function list(run: Run, report: Report, event?: string) {
   function mark() {
     pending = slots.size && serial;
   }
+  // Capture the registration's reporter only when a listener returns a promise.
+  function rejected(error: Options["onError"]) {
+    return (cause: unknown) => report("listener", event, cause, error);
+  }
   function flush(value?: unknown) {
     if (!pending || walking) return false;
     walking = true;
@@ -202,8 +206,7 @@ export function list(run: Run, report: Report, event?: string) {
         if (run.dead || id > ceiling) break;
         try {
           const result = handle(value);
-          if (thenable(result))
-            Promise.resolve(result).catch((cause) => report("listener", event, cause, error));
+          if (thenable(result)) Promise.resolve(result).catch(rejected(error));
         } catch (cause) {
           report("listener", event, cause, error);
         }

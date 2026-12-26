@@ -75,12 +75,11 @@ export function page<T, S>(
       requireValid(valid());
       charge(writer, 0, item.bytes - base);
       bytes += item.bytes - base;
+      const fromBoundary = compare(item.at, after);
       requireValid(
-        epoch(item.at) === epoch(after) &&
-          compare(item.at, after) >= 0 &&
-          compare(item.at, end) <= 0,
+        epoch(item.at) === epoch(after) && fromBoundary >= 0 && compare(item.at, end) <= 0,
       );
-      if (!compare(item.at, after)) {
+      if (!fromBoundary) {
         // A snapshot has no predecessor, so the first boundary copy supplies it.
         boundary ??= item.before;
         requireValid(item.before === boundary);

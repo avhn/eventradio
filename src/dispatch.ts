@@ -3,10 +3,11 @@ import type { Plan, Projector, Writer } from "./rules.js";
 import { positive, size } from "./time.js";
 import type { Limits, Problem, Stop } from "./types.js";
 
-type Fault = (code?: Problem["code"], cause?: unknown) => void;
+type Fault = (code?: Problem["code"], cause?: unknown, skip?: boolean) => void;
 // Only true skips decoding. A function resumes projection work instead of delivering input.
 // A partial result reports a coverage break and may still contain data to decode.
-type Action = boolean | Stop | { problem: () => boolean | Stop | undefined } | undefined;
+export type Action =
+  boolean | Stop | [cause: unknown, decoded: boolean | Stop | undefined] | undefined;
 type Item = [raw: unknown, bytes: number, action: Action, until: number, expire: Stop];
 
 // There is no queue on an ordinary delivery. Reentry puts the raw input behind
@@ -50,9 +51,14 @@ export function dispatch(
       return false;
     },
     lost: fault,
+    problem(cause) {
+      // Stopping during the notification must not count this break twice.
+      committed = true;
+      fault("decode", cause, true);
+      committed = false;
+    },
     publish(state, freshness, change) {
       if (!writer.live()) return;
-      if (state === undefined) return fault("decode");
       committed = true;
       publish(state, freshness, change);
       committed = false;
@@ -101,31 +107,38 @@ export function dispatch(
         expired = expire;
         if (clock.now() >= deadline) return expired();
         if (typeof action === "object") {
-          // Stopping during the notification must not record this same break twice.
-          committed = true;
-          action = action.problem() || (raw == null ? noop : false);
-          committed = false;
-          if (!live()) return;
-          if (clock.now() >= deadline) return expired();
+          writer.problem(action[0]);
+          action = action[1] || (raw == null ? noop : false);
+          if (!writer.live()) return;
         }
-        if (typeof action === "function") action();
-        else {
-          const value = action ? raw : decode(raw);
+        let value: unknown, cause: unknown;
+        try {
+          if (typeof action === "function") action();
+          else value = action ? raw : decode(raw);
+        } catch (error) {
+          // Worker failures throw in a deferred action at their place in the queue.
+          cause = error;
+          action = undefined;
+        }
+        if (value !== undefined) {
           if (asyncResult(value, action ? undefined : decode)) return fault("decode", asynchronous);
           if (!project) writer.publish(value, "unknown", value);
           else {
             if (!live()) return;
-            if (value === undefined) return fault("decode");
             if (project.input(value, writer, bytes, until)) bytes = 0;
           }
+        } else if (typeof action !== "function") {
+          // Only ordered rules have a position to retain, even before the first one arrives.
+          if (project?.retain !== undefined) return fault("decode", cause);
+          writer.problem(cause);
         }
         if (bytes) {
           writer.bytes -= bytes;
           writer.count--;
         }
-        if (!queue || head === queue.length) project?.drained?.(writer);
+        if (!queue?.[head]) project?.drained?.(writer);
         deadline = Infinity;
-        if (!queue || head === queue.length) break;
+        if (!queue?.[head]) break;
         if (!live()) return;
         if (i === 128) return defer();
         [raw, bytes, action, until, expire] = take();

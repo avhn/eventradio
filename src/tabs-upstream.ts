@@ -57,6 +57,8 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
     for (const relay of shared.peers.values()) relay.drain();
   }
   let until = -Infinity;
+  // The upstream lease of each channel. Its adapter hears when a tab rejects a value.
+  const inputs = new Set<Delivery>();
   let terminal: { reason: "complete" | "refused" | "unsupported"; cause: unknown } | undefined;
 
   function wait(at: number) {
@@ -111,6 +113,8 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
                 }
                 const input = sink as Delivery;
                 const original = { ...input };
+                inputs.add(input);
+                input.signal.addEventListener("abort", () => inputs.delete(input), { once: true });
                 const deliver: Delivery["deliver"] = (...args) => {
                   if (live())
                     original.deliver(args, args[1] ?? size(args[0]), false, args[3], args[4]);
@@ -274,6 +278,10 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
         for (const finish of pending) finish();
       }
     }
+    sink.rejected = () => {
+      for (const input of inputs)
+        if (input.event === event && input.key === key) input.rejected?.();
+    };
     destinations.set(sink, { local, commit });
     const unwatch = channel.status.subscribe(check);
     try {

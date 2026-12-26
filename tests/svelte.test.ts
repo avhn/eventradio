@@ -272,8 +272,7 @@ test("the inbox renders idle on the server and hydrates two readers of one live 
   view.flush();
   expect(options.errors).toMatchObject([{ source: "mail", event: "unread", code: "decode" }]);
   expect(view.target.querySelector("nav")?.textContent).toBe("Mail: stale");
-  options.clock.advance(125);
-  expect(peer.joins).toHaveLength(2);
+  expect(peer.joins).toHaveLength(1);
   wire.raw("unread", 0);
   view.flush();
   expect(view.target.querySelector("nav")?.textContent).toBe("Mail: 0 unread");

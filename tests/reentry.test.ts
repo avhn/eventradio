@@ -272,3 +272,46 @@ test("a sampled acquisition can be retried after key admission fails", () => {
   expect(seen).toEqual(["new"]);
   live.end();
 });
+
+test("late rejections keep the reporter of each removed registration", async () => {
+  const { live, reading, wire } = meter();
+  const reports: string[] = [];
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const stopFirst = reading.on((): unknown => first.promise, {
+    onError: () => reports.push("first"),
+  });
+  const stopSecond = reading.on((): unknown => second.promise, {
+    onError: () => reports.push("second"),
+  });
+  wire.at(0).open();
+  wire.emit("reading", 7);
+  stopFirst();
+  stopSecond();
+  second.reject(new Error("Second failed."));
+  first.reject(new Error("First failed."));
+  await Promise.resolve();
+  live.end();
+  expect(reports).toEqual(["second", "first"]);
+});
+
+test("same-time messages and a small clock correction keep the latest silence deadline", () => {
+  const time = setup();
+  const wire = testSource({ reading: Number }, { policy: { silenceMs: 10 } });
+  const live = createClient({ meter: wire.source }, time);
+  const readings: number[] = [];
+  live.events.meter.reading.on((value) => readings.push(value));
+  wire.at(0).open();
+  time.clock.advance(7);
+  wire.emit("reading", 1);
+  wire.emit("reading", 2);
+  time.clock.jump(-2);
+  wire.emit("reading", 3);
+  time.clock.advance(11);
+  expect(live.status.meter.getSnapshot().phase).toBe("open");
+  time.clock.jump(1);
+  wire.emit("reading", 4);
+  live.end();
+  expect(readings).toEqual([1, 2, 3]);
+  expect(time.errors).toMatchObject([{ code: "timeout" }]);
+});

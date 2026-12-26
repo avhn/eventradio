@@ -119,7 +119,11 @@ function snapshot<K extends QueryKey>(key: K, invalid: () => never) {
   return { queryKey, id };
 }
 
-type Binding = ReturnType<typeof identity> & { exact: boolean };
+type Binding = ReturnType<typeof identity> & {
+  exact: boolean;
+  /** End the pause after an unreadable message. */
+  rest?: Stop | undefined;
+};
 interface Pool {
   sessions: WeakMap<Run, Map<string, ReturnType<typeof group>>>;
   busy: Set<string>;
@@ -291,6 +295,7 @@ function group<K extends QueryKey>(
       revoke?.();
     }
     if (run.dead) {
+      for (const binding of bindings) binding.rest?.();
       bindings.clear();
       pending.clear();
       pool.sessions.delete(run);
@@ -307,6 +312,7 @@ function group<K extends QueryKey>(
     trigger,
     remove(binding: Binding) {
       if (!bindings.delete(binding)) return;
+      binding.rest?.();
       pending.delete(binding);
       if (!pending.size) cancel();
       running?.delete(binding);
@@ -349,7 +355,7 @@ export function refetch<T, S, const K extends QueryKey = QueryKey>(
     readonly when?: (event: T) => boolean;
   } = {},
 ): Stop {
-  const binding = { ...identity(channel), exact: options.exact ?? false };
+  const binding: Binding = { ...identity(channel), exact: options.exact ?? false };
   const {
     host: { run },
     label,
@@ -382,16 +388,36 @@ export function refetch<T, S, const K extends QueryKey = QueryKey>(
     invalid("Use the same delays for this key.");
   batch.bindings.add(binding);
   const trigger = () => batch.trigger(binding);
+  let pause = 0,
+    again = false;
+  // A server can keep sending messages that this app cannot read. Refresh at once, then less
+  // and less often until a whole pause passes without one.
+  function unread() {
+    again = true;
+    if (binding.rest) return;
+    again = false;
+    trigger();
+    pause = Math.min(pause * 2 || 500, 30_000);
+    binding.rest = run.clock.after(pause, () => {
+      binding.rest = undefined;
+      if (again) unread();
+      else pause = 0;
+    });
+  }
   const status = channel.status;
   const initial = status.getSnapshot();
   let losses = initial.losses,
     recover = initial.freshness === "stale",
+    active = false,
     ready = 0;
   const check = () => {
     const health = status.getSnapshot();
     if (health.phase === "refused" || health.phase === "ended") return batch.remove(binding);
     const lost = health.losses !== losses;
     losses = health.losses;
+    // A loss on an open subscription is a message that could not be read.
+    if (lost && health.phase === "active" && active && health.ready === ready) return unread();
+    active = health.phase === "active";
     if (lost) recover = true;
     if (health.phase === "active" && (recover || health.ready > ready)) {
       ready = health.ready;

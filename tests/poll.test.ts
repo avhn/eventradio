@@ -228,7 +228,7 @@ test("a pause midway through an answer keeps the old cursor and can repeat its p
   end();
 });
 
-test("a failed decoder stops the list and retries from the last complete answer", async () => {
+test("a rejected message does not interrupt the list or delay its cursor", async () => {
   const { calls, note, listen, clock, errors, seen, end } = polling();
   const notes: string[] = [];
   listen();
@@ -245,19 +245,19 @@ test("a failed decoder stops the list and retries from the last complete answer"
     cursor: "after",
   });
   await calls[1]!.reply(answer("bad"));
-  expect(notes).toEqual(["first"]);
+  expect(notes).toEqual(["first", "last"]);
   expect(errors).toMatchObject([{ event: "count", code: "decode" }]);
   clock.advance(125);
-  expect(calls[2]!.cursor).toBe("before");
+  expect(calls[2]!.cursor).toBe("after");
   await calls[2]!.reply(answer(4));
-  expect(notes).toEqual(["first", "first", "last"]);
+  expect(notes).toEqual(["first", "last", "first", "last"]);
   expect(seen).toEqual([4]);
   clock.advance(125);
   expect(calls[3]!.cursor).toBe("after");
   end();
 });
 
-test("another active name cannot carry the cursor past a channel in decoder backoff", async () => {
+test("another active name keeps its cadence after a rejected input", async () => {
   const { calls, note, listen, clock, seen, end } = polling();
   listen();
   const notes: string[] = [];
@@ -272,26 +272,24 @@ test("another active name cannot carry the cursor past a channel in decoder back
   });
   await calls[0]!.reply(answer("bad"));
   clock.advance(10);
-  expect(calls).toHaveLength(1);
-  expect(notes).toEqual([]);
-  clock.advance(115);
-  const retry = calls[1]!;
-  expect(retry.cursor).toBeUndefined();
-  await retry.reply(answer(4));
-  expect(seen).toEqual([4]);
+  expect(calls).toHaveLength(2);
   expect(notes).toEqual(["last"]);
+  expect(calls[1]!.cursor).toBe("after");
+  await calls[1]!.reply(answer(4));
+  expect(seen).toEqual([4]);
+  expect(notes).toEqual(["last", "last"]);
   end();
 });
 
-test("a listener leaving during decoder backoff cannot block the other names forever", async () => {
+test("leaving after a rejected input does not block the next poll", async () => {
   const { calls, note, listen, clock, end } = polling({ retryMinMs: 20, retryMaxMs: 40 });
   const stop = listen();
   const notes: string[] = [];
   note.on((text) => notes.push(text));
   await calls[0]!.reply({ nextMs: 5, change: [{ event: "count", raw: "bad" }], cursor: "after" });
   stop();
-  clock.advance(40);
-  expect(calls[1]!.cursor).toBeUndefined();
+  clock.advance(5);
+  expect(calls[1]!.cursor).toBe("after");
   await calls[1]!.reply({
     nextMs: 5,
     change: [change, { event: "note", raw: "last" }],
@@ -577,11 +575,11 @@ for (const nextMs of [0, -1, 1.5, Infinity, 2 ** 53]) {
   });
 }
 
-test("rejected inputs never become the comparison value or the next request cursor", async () => {
+test("rejected inputs advance the cursor without becoming the comparison value", async () => {
   const { listen, calls, clock, errors, decoded, end } = polling({ equal: Object.is });
   listen();
   for (const [index, nextMs] of [125, 250].entries()) {
-    expect(calls[index]!.cursor).toBeUndefined();
+    expect(calls[index]!.cursor).toBe(index ? "bad" : undefined);
     await calls[index]!.reply({ nextMs, change: { event: "count", raw: "bad" }, cursor: "bad" });
     clock.advance(nextMs);
   }

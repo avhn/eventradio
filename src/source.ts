@@ -182,8 +182,9 @@ export function bind(name: string, spec: Definition, run: Run) {
     if (running()) {
       const now = clock.now();
       run.guard?.(now);
+      // Check every deadline, but avoid rewriting the same timestamp several times per event.
       if (now >= deadline || now < last - slack || (!checking && now >= wakeAt)) update();
-      else last = Math.max(last, now);
+      else if (now !== last) last = Math.max(last, now);
     }
     return running();
   }
@@ -358,7 +359,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     if (delta < -slack) {
       localAt += delta;
       serverAt += delta;
-      for (const slot of slots) slot.rebase(delta);
+      for (const slot of slots) slot.retry += delta;
       if (current) return fail("timeout");
     }
     if (now >= deadline && current) {
@@ -461,9 +462,9 @@ export function bind(name: string, spec: Definition, run: Run) {
       events[event] = (...args: never[]) => handle(definition.key(...args));
     } else events[event] = handle();
   }
+  run.jobs.add(update);
   return {
     events,
-    update,
     status: {
       "eventradio.v1.channel": { host },
       getSnapshot: () => (run.dead ? ended : snapshot),

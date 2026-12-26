@@ -118,3 +118,38 @@ const raw = createClient({ feed: testSource({ untrusted }).source }).events.feed
 raw.on((event) => void event.seq);
 // @ts-expect-error The stored state is unchecked.
 void raw.value.getSnapshot()?.state.total;
+
+function makeDecoder<T>(read: (raw: unknown) => T) {
+  return (raw: unknown) => read(raw);
+}
+function makeReader<S>(read: (raw: unknown) => S) {
+  return (raw: unknown): Snapshot<S> => ({ at: 0, state: read(raw) });
+}
+const helperDecode = makeDecoder(decode);
+const helperRead = makeReader((raw) => ({ title: String(raw) }));
+const withHelpers = ordered({
+  mode: "linked",
+  decode: helperDecode,
+  previous: (event) => event.after,
+  position: (event) => event.seq,
+  snapshot,
+  readSnapshot: helperRead,
+  apply: (state, event) => ({ title: state.title + event.seq }),
+});
+const helperChannel = createClient({ feed: testSource({ withHelpers }).source }).events.feed
+  .withHelpers;
+helperChannel.on((event) => event.seq.toFixed());
+helperChannel.value.getSnapshot()?.state.title.toUpperCase();
+// @ts-expect-error Generic helper output does not introduce an unchecked event property.
+helperChannel.on((event) => void event.title);
+// @ts-expect-error The snapshot from the generic helper has no sequence field in its state.
+void helperChannel.value.getSnapshot()?.state.seq;
+
+ordered({
+  mode: "dense",
+  decode: makeDecoder<Change>((raw) => decode(raw)),
+  position: (event) => event.seq,
+  snapshot,
+  readSnapshot: makeReader<{ title: string }>((raw) => ({ title: String(raw) })),
+  apply: (state, event) => ({ title: state.title + event.name }),
+});

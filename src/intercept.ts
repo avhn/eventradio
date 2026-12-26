@@ -78,7 +78,9 @@ function samples(plan: Plan, store: Sampling): Plan {
 
 // Local producers bypass the decoder for checked values. Buffered packets can also
 // carry an earlier deadline and their own expiry action. Preserve both paths.
+// Keep the lease itself, because the adapter adds its hooks to the object it gets.
 function wrap(attempt: Attempt, sink: Delivery, receive: Receive): Delivery {
+  const original = { ...sink };
   const deliver: Delivery["deliver"] = (data, bytes, decoded, deadline, expire) => {
     if (sink.signal.aborted || !attempt.live() || sink.signal.aborted) return;
     receive({
@@ -87,11 +89,14 @@ function wrap(attempt: Attempt, sink: Delivery, receive: Receive): Delivery {
       deadline,
       expire,
       send(corrupt) {
-        sink.deliver(corrupt ? null : data, bytes, !corrupt && decoded, deadline, expire);
+        original.deliver(corrupt ? null : data, bytes, !corrupt && decoded, deadline, expire);
       },
     });
   };
-  return { ...sink, deliver, receive: (raw, bytes) => deliver(raw, bytes) };
+  return Object.assign(sink, {
+    deliver,
+    receive: (raw: unknown, bytes?: number) => deliver(raw, bytes),
+  });
 }
 
 // Keep the original attempt's private fields, the producer claim and the exact

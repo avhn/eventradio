@@ -98,7 +98,7 @@ test("a held subscription withdraws proof at once and rereads only on a dirty re
   sensor.change(110);
   sensor.change(125);
   expect(sensor.reads).toBe(1);
-  expect(update.status.getSnapshot().freshness).toBe("stale");
+  expect(update.status.getSnapshot()).toMatchObject({ freshness: "stale", losses: 0 });
   options.clock.advance(20);
   const stop = listen();
   expect(values).toEqual([100, 125]);
@@ -204,7 +204,7 @@ test("a stop during the first read cancels publication but a remount has a fresh
   live.end();
 });
 
-test("a live decoder failure retires its listener and backs off before reading again", () => {
+test("a failed store decoder waits for the next notification on the same subscription", () => {
   const sensor = device();
   const options = setup();
   const bad = new Error("Missing sample.");
@@ -222,11 +222,11 @@ test("a live decoder failure retires its listener and backs off before reading a
     { source: "feed", event: "update", code: "decode", cause: bad },
   ]);
   expect(update.status.getSnapshot().freshness).toBe("stale");
-  expect(sensor.listeners.size).toBe(0);
-  sensor.level = 125;
-  options.clock.advance(124);
+  expect(sensor.listeners.size).toBe(1);
+  expect(options.clock.pending()).toBe(0);
   expect(sensor.reads).toBe(2);
-  options.clock.advance(1);
+  sensor.change(125);
+  expect(sensor.subscriptions).toBe(1);
   expect(update.value.getSnapshot()).toBe(125);
   live.end();
 });

@@ -37,7 +37,7 @@ type Command =
   | ["start", Limits, boolean, Route[]]
   | ["join", Route]
   | ["recover", number, number]
-  | ["leave", number]
+  | ["leave" | "rejected", number]
   | ["hold" | "resume", number]
   | ["probe" | "stop" | "ack" | "drain" | "flush"];
 
@@ -160,6 +160,7 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
       if (!active) held.set(id, (held.get(id) ?? 0) + 1);
       send([active ? "resume" : "hold", id]);
     };
+    member.rejected = () => send(["rejected", id]);
     if (prior) keys?.delete(sink.key);
     else {
       send(["join", entry]);
@@ -361,6 +362,7 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
 
 interface Lease {
   recover?: Delivery["recover"];
+  rejected?: Delivery["rejected"];
   held?: boolean;
   skipped?: boolean;
   controller: AbortController;
@@ -578,6 +580,7 @@ export function host(
     try {
       const release = join(sink);
       lease.recover = sink.recover;
+      lease.rejected = sink.rejected;
       if (needed()) lease.release = release;
       else release();
     } catch (cause) {
@@ -653,6 +656,9 @@ export function host(
         break;
       case "recover":
         leases.get(command[1])?.recover?.(command[2]);
+        break;
+      case "rejected":
+        leases.get(command[1])?.rejected?.();
         break;
       case "hold":
       case "resume": {

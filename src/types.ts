@@ -129,6 +129,8 @@ export interface Channel<T, S = T> {
 }
 
 /** Check one input synchronously and return a value. Throw on invalid input.
+ * A throw or an undefined result reports a decode error and breaks coverage. Plain
+ * decoders and latest keep listening. Ordered rules restart from a known position.
  * @example
  * const text: Decoder<string> = raw => {
  *   if (typeof raw !== "string") throw new Error("Expected text.");

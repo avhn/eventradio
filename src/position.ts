@@ -60,8 +60,8 @@ export function change<T, S>(
   if (order.mode === "linked") {
     requireValid(live());
     const previous = check(order.previous(event));
-    requireValid(epoch(previous) === epoch(at) && seq(previous) < seq(at));
     before = seq(previous);
+    requireValid(epoch(previous) === epoch(at) && before < seq(at));
   }
   if (order.bytes) {
     requireValid(live());
@@ -117,8 +117,9 @@ export class Chain<T> {
   private sparse = false;
 
   add(item: Change<T>) {
-    this.sparse ||= item.before !== seq(item.at) - 1;
-    this.changes.set(seq(item.at), item);
+    const position = seq(item.at);
+    this.sparse ||= item.before !== position - 1;
+    this.changes.set(position, item);
     this.next.set(item.before, item);
   }
 

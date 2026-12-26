@@ -1,4 +1,4 @@
-import { dispatch } from "./dispatch.js";
+import { dispatch, type Action } from "./dispatch.js";
 import { list, noop, probe, type Probe, type Report, type Run } from "./list.js";
 import type { Plan } from "./rules.js";
 import { delay, type settings } from "./time.js";
@@ -35,7 +35,7 @@ export interface Host {
     until?: number | undefined;
     /** Keep a confirmed terminal answer while earlier records are delivered. */
     closing?: ["complete" | "refused" | "retry", unknown];
-    /** A shared subscription outlives individual leases, including during decoder backoff. */
+    /** A shared subscription outlives individual leases, including during retries. */
     track?: (slot: Slot, host: Host) => Stop;
     /** Send shared requests after registering every wanted route. */
     flush?: Stop;
@@ -66,6 +66,8 @@ export interface Delivery extends Sink {
     deadline?: number,
     expire?: Stop,
   ): void;
+  /** Forget a rejected poll input before comparing the next response. */
+  rejected?: Stop;
   demand?: (active: boolean) => void;
   skipped?: (loss: boolean) => void;
   /** Before an unconfirmed join, hold synchronous replies until its write succeeds. */
@@ -112,8 +114,8 @@ export function identity(handle: object): Identity {
   return (handle as { "eventradio.v1.channel": Identity })["eventradio.v1.channel"];
 }
 
-// A handle created during render owns no data. Equal keys find the same slot only
-// when watched or acquired. Even a discarded handle can read a later subscription.
+// A lookup retains nothing. The first subscription owns the handle until the slot
+// goes away. Even a discarded handle can read a later subscription.
 export function handles(
   host: Host,
   event: string,
@@ -126,6 +128,8 @@ export function handles(
   const label = `${host.name}.${event}`;
   function handle(key?: string): Channel<unknown> {
     if (keyed && typeof key !== "string") throw new TypeError(`${label}: Use a string key.`);
+    const active = slots.get(key);
+    if (active) return active.handle;
     const meta: Identity = {
       host,
       label,
@@ -144,7 +148,7 @@ export function handles(
         }
         if (kind !== "status") host.claim?.(scope, label);
         if (!slot) {
-          slot = channel(meta, decode, rule, () => {
+          slot = channel(meta, result, decode, rule, () => {
             if (slots.delete(key) && keyed) host.keys--;
           });
           if (keyed) host.keys++;
@@ -176,6 +180,7 @@ export function handles(
 
 function channel(
   { host, event, key, trace }: Identity,
+  handle: Channel<unknown>,
   decode: Decoder<unknown>,
   rule: Plan | undefined,
   remove: Stop,
@@ -345,14 +350,16 @@ function channel(
         notify(change, current);
         if (recovering && current) host.schedule();
       },
-      (code = "loss", cause) => {
+      (code = "loss", cause, skip) => {
         if (work !== next) return;
-        if (final) return report(code, event, cause);
-        // A failed decoder can interrupt the queue, but cannot undo a terminal answer.
-        if (membership?.finishing && joining === Infinity) {
-          membership.finishing();
-          report(code, event, cause);
-        } else fault(code, cause);
+        if (!final) {
+          if (skip) {
+            membership?.rejected?.();
+            stale(true);
+          } else if (membership?.finishing && joining === Infinity) membership.finishing();
+          else return fault(code, cause);
+        }
+        report(code, event, cause);
       },
       host.schedule,
       () => publishing || joining !== Infinity,
@@ -372,10 +379,7 @@ function channel(
       plan?.joined?.(
         next.writer,
         () => {
-          if (lease === joined && health.freshness === "current") {
-            set(health.phase, "stale");
-            notify();
-          }
+          if (lease === joined && health.freshness === "current") stale(false);
         },
         health.freshness === "current",
       );
@@ -386,6 +390,9 @@ function channel(
   function interrupt(loss = true) {
     if (skipped && loss && health.freshness === "stale") return;
     skipped = loss;
+    stale(loss);
+  }
+  function stale(loss: boolean) {
     set(health.phase, "stale", loss);
     if (loss) trace?.("loss");
     notify();
@@ -408,7 +415,7 @@ function channel(
     function deliver(
       raw: unknown,
       bytes?: number,
-      decoded?: boolean | Stop,
+      decoded?: Action,
       deadline?: number,
       expire?: Stop,
     ) {
@@ -416,16 +423,20 @@ function channel(
       const settle = host.beat();
       // A listener can stop and return while the join is still waiting for its answer.
       if (holding && demand && joining !== Infinity) work ?? prepare();
-      if (joining !== Infinity && !work && !holding) fault("loss");
-      else if (!demand) interrupt();
-      else {
+      if (!work) {
+        if (typeof decoded === "object") {
+          interrupt();
+          report("decode", event, decoded[0]);
+        } else if (joining !== Infinity && !holding) fault("loss");
+        else interrupt();
+      } else {
         // Both limits run from first receipt, including time spent waiting for readiness.
         deadline ??= host.gate.until;
         if (deadline !== undefined && earlier > 0) {
           deadline -= earlier;
           expire = undefined;
         }
-        work?.enter(raw, bytes, decoded, deadline, expire);
+        work.enter(raw, bytes, decoded, deadline, expire);
       }
       settle?.();
     }
@@ -479,23 +490,8 @@ function channel(
         if (work) work.writer.run(complete);
         else complete();
       },
-      problem(cause, data, bytes = 1, decoded, deadline = host.gate.until, expire) {
-        if (!live()) return;
-        const settle = host.beat();
-        function problem() {
-          if (!demand) interrupt();
-          else {
-            set(health.phase, "stale", true);
-            trace?.("loss");
-            notify();
-          }
-          report("decode", event, cause);
-          return decoded;
-        }
-        if (work) work.enter(data, bytes, { problem }, deadline, expire);
-        else problem();
-        settle?.();
-      },
+      problem: (cause, data, bytes = 1, decoded, deadline, expire) =>
+        deliver(data, bytes, [cause, decoded], deadline, expire),
       commit(pending, answer, cause, retryAt) {
         // The caller checked the whole group at ingress. Do not run timers between members.
         if (lease !== current) return;
@@ -541,6 +537,7 @@ function channel(
     }
   }
   const slot = {
+    handle,
     event,
     key,
     retry: -Infinity,
@@ -560,9 +557,6 @@ function channel(
       if (now >= hold) retire("idle")();
       else if (now >= joining) fault("timeout");
       else work?.tick(now);
-    },
-    rebase(delta: number) {
-      slot.retry += delta;
     },
     join: acquire,
     listen(kind: keyof typeof listeners, fn: Handle, error?: Options["onError"]) {

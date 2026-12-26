@@ -106,7 +106,7 @@ export function protocol<F>(
   const { live, fail, limits, clock, gate } = attempt as Attempt & { gate: Gate };
   const routes = new Map<string, Map<string | undefined, Sink>>();
   const tickets = new Map<number, Delivery>();
-  const early: { packet: Data; bytes: number }[] = [];
+  const early: [packet: Data, bytes: number][] = [];
   const pending: Stop[] = [];
   let interval: Online | undefined,
     opened = false,
@@ -224,7 +224,7 @@ export function protocol<F>(
     if (!active()) return;
     // An early handler may replace another subscription. Its new id cannot receive old input.
     const ceiling = newest;
-    for (const { packet, bytes } of early) {
+    for (const [packet, bytes] of early) {
       if (!active()) return;
       dispatch(packet, bytes, ceiling, due);
     }
@@ -247,7 +247,7 @@ export function protocol<F>(
           cancel = clock.after(limits.ageMs, expire);
         }
         if (early.length >= limits.count || incoming > limits.bytes) return overflow();
-        early.push({ packet, bytes });
+        early.push([packet, bytes]);
         // The packet name comes from the wire, not from a configured channel.
         (attempt as Attempt & { trace?: Probe }).trace?.("buffer");
         return;

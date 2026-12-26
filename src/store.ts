@@ -103,6 +103,7 @@ function watch<R, T, N extends string>(
   let version = 0,
     accepted = -1,
     pending = false,
+    rejected = false,
     attaching = false;
   let previous: unknown;
   function schedule() {
@@ -121,13 +122,23 @@ function watch<R, T, N extends string>(
       const charge = bytes(snapshot);
       if (!live()) return;
       if (!positive(charge) || charge > work.limits.bytes) return work.lost("overflow");
-      const value = decode ? decode(snapshot) : snapshot;
+      let value: R | T | undefined, cause: unknown;
+      try {
+        value = decode ? decode(snapshot) : snapshot;
+      } catch (error) {
+        cause = error;
+      }
       if (asyncResult(value, decode)) {
         if (live()) work.lost("decode", asynchronous);
         return;
       }
       if (!live()) return;
-      if (value === undefined) return work.lost("decode");
+      if (value === undefined) {
+        // Wait for another notification, not another read of this rejected revision.
+        accepted = revision;
+        rejected = true;
+        return work.problem(cause);
+      }
       const health = !current
         ? "unknown"
         : current(value as Payload<Decoder<T>>) === true
@@ -136,6 +147,7 @@ function watch<R, T, N extends string>(
       if (!live()) return;
       const change = Object.is(previous, value) ? undefined : value;
       accepted = revision;
+      rejected = false;
       previous = value;
       work.publish(value, health, change);
       if (change === undefined) work.trace?.("duplicate");
@@ -160,6 +172,9 @@ function watch<R, T, N extends string>(
     joined(next, invalidate) {
       writer = next;
       pending = false;
+      // A new subscription may read a rejected revision once more.
+      if (rejected) accepted = -1;
+      rejected = false;
       if (!stops) {
         const lease: Stop[] = [];
         stops = lease;
