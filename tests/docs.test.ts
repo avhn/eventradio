@@ -1,20 +1,48 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import manifest from "../package.json";
 import { examples, reference } from "../scripts/api.js";
 import { compile, patience } from "./compile.js";
 
-const markdown = await reference();
+const root = join(import.meta.dir, "..");
+const files = (pattern: string) => [...new Bun.Glob(pattern).scanSync(root)];
+const read = (path: string) => Bun.file(join(root, path)).text();
+const documents = [...files("*.md"), ...files("docs/*.md"), "llms.txt"];
+const markdown = await read("docs/api.md");
+const readme = await read("README.md");
+const github = "https://github.com/avhn/eventradio/blob/main/";
+const raw = "https://raw.githubusercontent.com/avhn/eventradio/main/";
+
+function run(args: string[], cwd = root) {
+  const result = Bun.spawnSync([process.execPath, ...args], { cwd });
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(result.exitCode, output).toBe(0);
+  return output.trim();
+}
+
+// Require a check for each new language or fence style instead of skipping it.
+function blocks(text: string, path: string) {
+  const matches = [...text.matchAll(/^```tsx?\n([^]*?)^```$/gm)];
+  expect(text.match(/^ *(?:```|~~~)/gm) ?? [], path).toHaveLength(matches.length * 2);
+  return matches.map((match) => match[1]!);
+}
 
 test("the API reference matches the doc comments (run `bun run docs`)", async () => {
-  const file = Bun.file(`${import.meta.dir}/../docs/api.md`);
-  expect(await file.text()).toBe(markdown);
+  expect(markdown).toBe(await reference());
 });
 
 test(
-  "every example in the API reference compiles on its own",
+  "the reference declarations fit together and each example compiles on its own",
   async () => {
     const sources = examples(markdown);
-    expect(sources.length).toBeGreaterThanOrEqual(markdown.match(/^### /gm)!.length);
-    expect(await compile(sources)).toContain("No type errors");
+    const declarations = blocks(markdown, "docs/api.md").filter((code) => !sources.includes(code));
+    expect(declarations).toHaveLength(markdown.match(/^### /gm)!.length);
+    expect(sources.length).toBeGreaterThanOrEqual(declarations.length);
+    expect(await compile([`export {};\n${declarations.join("\n")}`, ...sources])).toContain(
+      "No type errors",
+    );
   },
   patience,
 );
@@ -22,8 +50,144 @@ test(
 test("the local example delivers the event it sends", () => {
   const code = examples(markdown).find((example) => example.includes('from "eventradio/local"'));
   if (!code) throw new Error("Include an example for local.");
-  const result = Bun.spawnSync([process.execPath, "-e", code], { cwd: `${import.meta.dir}/..` });
-  expect(result.stderr.toString()).toBe("");
-  expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString().trim()).toBe("3");
+  expect(run(["-e", code])).toBe("3");
 });
+
+test(
+  "each block in the README, llms.txt and the other guides compiles separately",
+  async () => {
+    const sources: string[] = [];
+    for (const path of documents) {
+      if (path === "docs/api.md" || path === "docs/recipes.md") continue;
+      const snippets = blocks(await read(path), path);
+      if (path === "README.md" || path === "llms.txt")
+        expect(snippets.length, path).toBeGreaterThan(3);
+      sources.push(...snippets);
+    }
+    expect(await compile(sources)).toContain("No type errors");
+  },
+  patience,
+);
+
+test(
+  "the quick start receives the count from its own server",
+  () => {
+    const [server, client] = blocks(readme, "README.md");
+    // Let the OS choose a free port. Keep the server and client in separate scopes.
+    const code = `
+      const port = (() => {
+        ${server!.replace("port: 3000", "port: 0")}
+        return server.port;
+      })();
+      ${client!.replace('"ws://127.0.0.1:3000"', "`ws://127.0.0.1:${port}`")}
+      setTimeout(() => process.exit(1), 5000);
+      unread.on(() => { stop(); live.end(); process.exit(0); });`;
+    expect(run(["-e", code])).toMatch(/^\d+ unread$/);
+  },
+  patience,
+);
+
+test("the offline examples run without a server", async () => {
+  const usage = blocks(await read("llms.txt"), "llms.txt");
+  const guide = blocks(readme, "README.md");
+  function execute(sources: string[], entry: string) {
+    const code = sources.find((source) => source.includes(`from "eventradio/${entry}"`));
+    if (!code) throw new Error(`Include an example for ${entry}.`);
+    return run(["-e", code]);
+  }
+  expect(execute(usage, "local")).toBe("false\ntrue");
+  expect(execute(usage, "testing")).toBe("");
+  expect(execute(guide, "local")).toBe("Inbox\nSent");
+  expect(execute(guide, "testing")).toBe("3\ntransport\nstale\n0");
+});
+
+test(
+  "every recipe is an exact copy and compiles with its real imports",
+  async () => {
+    const text = await read("docs/recipes.md");
+    const links = [...text.matchAll(/^\[([\w./-]+)\]\(([^)]+)\)\n\n```(tsx?)\n([^]*?)^```$/gm)];
+    expect(links).toHaveLength(blocks(text, "docs/recipes.md").length);
+    const paths = links.map((link) => link[1]!);
+    expect(paths.sort()).toEqual(
+      [...files("examples/recipes/*.{ts,tsx}"), "tests/inbox.test.tsx"].sort(),
+    );
+    for (const [, path, url, language, code] of links) {
+      expect(url).toBe(github + path);
+      expect(path!.endsWith(`.${language}`)).toBe(true);
+      expect(code, path).toBe(await read(path!));
+    }
+    expect(run(["check", "--no-script", ...paths])).toContain("No type errors");
+  },
+  patience,
+);
+
+function anchors(text: string) {
+  // GitHub drops punctuation before turning spaces into hyphens.
+  const headings = text.replace(/^```[^]*?^```$/gm, "").matchAll(/^#+ (.+)$/gm);
+  return [...headings].map(([, title]) =>
+    title!
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+      .replaceAll(" ", "-"),
+  );
+}
+
+test("links, images and heading anchors resolve in the repository and the package", async () => {
+  const packed = ["README.md", "LICENSE", ...manifest.files];
+  const ships = (file: string) =>
+    packed.some((item) => file === item || file.startsWith(`${item}/`));
+  const pages = new Map<string, { html: string; ids: string[] }>();
+  for (const path of documents) {
+    const text = await read(path);
+    pages.set(path, { html: Bun.markdown.html(text, { headings: true }), ids: anchors(text) });
+  }
+  for (const [path, { html }] of pages) {
+    for (const [, link] of html.matchAll(/\b(?:href|src|srcset)="([^"]+)"/g)) {
+      const [address = "", anchor] = link!.split("#");
+      const prefix = [github, raw].find((start) => address.startsWith(start));
+      if (!prefix && /^https?:/.test(address)) continue;
+      const target = prefix
+        ? address.slice(prefix.length)
+        : address
+          ? join(dirname(path), address)
+          : path;
+      const where = `${path} links to ${link}`;
+      expect(target.startsWith("../"), where).toBe(false);
+      expect(await Bun.file(join(root, target)).exists(), where).toBe(true);
+      if (ships(path) && !prefix) expect(ships(target), where).toBe(true);
+      if (anchor) {
+        expect(pages.get(target)?.ids, where).toContain(anchor);
+        expect(pages.get(target)?.html, where).toContain(`id="${anchor}"`);
+      }
+    }
+  }
+});
+
+test(
+  "the size table and the core badge match a clean build",
+  async () => {
+    // verify runs tests alongside a build that replaces dist. Measure a private copy instead.
+    const directory = await mkdtemp(join(tmpdir(), "eventradio-size-"));
+    try {
+      for (const name of ["scripts/size.ts", "README.md", "package.json"])
+        await Bun.write(join(directory, name), Bun.file(join(root, name)));
+      run([
+        "build",
+        "--root",
+        "src",
+        ...files("src/*.ts"),
+        "--no-bundle",
+        "--outdir",
+        join(directory, "dist"),
+      ]);
+      const output = run(["scripts/size.ts"], directory);
+      const bytes = /eventradio: \d+ bytes minified, (\d+) of/.exec(output)![1];
+      const kb = (Number(bytes) / 1000).toFixed(1);
+      expect(readme).toContain(`badge/core-${kb}%20kB%20gzip`);
+      expect(readme).toContain(`alt="Core: ${kb} kB gzip"`);
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  },
+  patience,
+);

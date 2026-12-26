@@ -1,0 +1,145 @@
+# eventradio
+
+Receive typed live events in a TypeScript app. Share a client for one login. Each source has its own connection. The package ships ES modules and types, with no runtime dependencies. React 18 or newer is an optional peer.
+
+## Imports
+
+| From | Use |
+| --- | --- |
+| `eventradio` | `createClient`, `keyed`, `latest`, `sampled`, `source` and the core types |
+| `eventradio/websocket` | `webSocket`, `channels`, `Protocol`, `Packet` |
+| `eventradio/sse` | `sse`, `StreamFetch` |
+| `eventradio/local` | `local` |
+| `eventradio/react` | `useEvent`, `useValue`, `useStatus` |
+| `eventradio/testing` | `fakeClock`, `testSource` |
+
+Install with `npm install eventradio` or `bun add eventradio`. Import from these entry points. The [API reference](docs/api.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
+
+## Connect and listen
+
+Keep the source and event names literal. The first listener or value subscriber starts the source. Unsubscribe with the function it returns. Make one client per login and pass its channels to consumers.
+
+```ts
+import { createClient, keyed, latest } from "eventradio";
+import { webSocket } from "eventradio/websocket";
+
+function degrees(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) throw new Error("Expected degrees.");
+  return raw;
+}
+
+// The server sends {"event":"temperature","key":"pier","data":17}.
+export function follow(url: string, show: (n: number) => void) {
+  const weather = webSocket(url, { temperature: keyed(latest(degrees)) });
+  const live = createClient({ weather }, { onError: (p) => console.warn(p.source, p.code) });
+  const pier = live.events.weather.temperature("pier");
+  const stop = pier.on(show);
+  return { live, pier, stop };
+}
+```
+
+- A decoder takes `unknown`, checks it synchronously and returns a value. Throw on failure. Never return `undefined` or a promise. `JSON.parse` alone does not check a payload.
+- The default socket reads JSON text with `event`, optional `key` and `data`. It sends nothing. Use `{ protocol: channels }` only for a server that accepts join and leave messages and echoes the join id in `joined` or `denied`. For another format, supply [your own protocol](docs/recipes.md#your-own-protocol).
+- A keyed event takes a string unless you supply a key function. Listeners with the same event name and key share one subscription on a source. `on` sees future events. Read `channel.value.getSnapshot()` for the last one. A store's `subscribe` has no initial notification. Read snapshots again when notified.
+- A listener that throws does not stop the next one. Set `onError` on the client or on one `on` call. Without a handler, the message and cause go to the console. A cause can contain private data.
+
+## Show the value and its status
+
+```tsx
+import type { Channel } from "eventradio";
+import { useEvent, useStatus, useValue } from "eventradio/react";
+
+export function Reading({ temperature }: { temperature: Channel<number> }) {
+  useEvent(temperature, (n) => console.log("Received", n));
+  const text = useValue(temperature, (n) => n?.toFixed(1));
+  const { freshness } = useStatus(temperature.status);
+  return <span>{freshness === "current" ? `${text} °C` : freshness}</span>;
+}
+```
+
+- `live.status.weather` describes a connection. `pier.status` describes the subscription and the value. Watching status never acquires a channel. `open` and `active` do not prove that a value is current.
+- Use `latest` only for a complete replacement. A plain decoder gives `unknown` freshness on delivery. A break can leave an old value marked `stale`. For partial changes, fetch a fresh copy after a break. Watch the channel's `ready` and `losses` counters.
+- Keep a shared client outside render. Keep private clients separate across server requests. On the server and first render during hydration, values start undefined and statuses idle.
+- For fewer display updates use `useValue(channel, n => n, { everyMs: 200 })` or `sampled(channel, 200)` outside React. The first change shows at once. A sampled value can be older than the newest one, so do not label it `current`. Use `on` or `useEvent` for every event.
+
+## Use a token on an HTTP stream
+
+```ts
+import { createClient } from "eventradio";
+import { sse, type StreamFetch } from "eventradio/sse";
+
+export function listen(
+  url: string,
+  fetch: StreamFetch,
+  token: (signal: AbortSignal, refresh: boolean) => Promise<string>,
+  show: (text: string) => void,
+) {
+  const news = sse(
+    async ({ signal, refresh }) => ({
+      url,
+      headers: { Authorization: `Bearer ${await token(signal, refresh)}` },
+    }),
+    { notice: String },
+    { fetch, classify: (status) => (status === 401 ? "refresh" : status === 403 ? "refused" : "retry") },
+  );
+  const live = createClient({ news });
+  live.events.news.notice.on(show);
+  return live;
+}
+```
+
+Use an absolute HTTP or HTTPS URL. SSE decoders get text. The server above sends `event: notice`. Unnamed events go to `message`. Use a streaming `fetch`. On React Native supply it explicitly, for example the named `fetch` from `expo/fetch`. See [React Native](docs/recipes.md#react-native).
+
+Read credentials in the endpoint function, which runs once per attempt. Use `refresh` for a renewable failure and `refused` only for a permanent refusal. Match the codes to your server. `Last-Event-ID` is shared by the whole stream. It cannot prove that every event arrived.
+
+## Send local events
+
+```ts
+import { createClient, latest } from "eventradio";
+import { local } from "eventradio/local";
+
+const input = local({
+  online: latest((raw: unknown) => {
+    if (typeof raw !== "boolean") throw new Error("Expected a boolean.");
+    return raw;
+  }),
+});
+const live = createClient({ device: input.source });
+const stop = live.events.device.online.on(console.log);
+input.raw("online", false);
+input.emit("online", true);
+stop();
+live.end();
+```
+
+Use `raw` for external input. `emit` skips decoding and takes a checked value. Subscribe before sending. Create a fresh input for each login.
+
+## Test a reconnect
+
+```ts
+import { createClient, latest } from "eventradio";
+import { fakeClock, testSource } from "eventradio/testing";
+
+const clock = fakeClock([0]);
+const wire = testSource({ count: latest(Number) });
+const errors: string[] = [];
+const live = createClient({ feed: wire.source }, { clock, onError: (p) => errors.push(p.code) });
+const { count } = live.events.feed;
+const seen: number[] = [];
+count.on((n) => seen.push(n));
+wire.at(0).open();
+wire.emit("count", 5);
+wire.at(0).down();
+clock.advance(125);
+wire.at(1).open();
+if (count.status.getSnapshot().freshness !== "stale") throw new Error("Expected stale data.");
+wire.emit("count", 6);
+live.end();
+if (seen.join() !== "5,6" || errors.join() !== "transport") throw new Error("Check delivery.");
+```
+
+## Session rules and common mistakes
+
+- `pause()` keeps listeners. `resume()` checks deadlines and reconnects where needed. Silence is allowed by default. Configure a timeout or heartbeat only if your server should answer.
+- `end()` is final. End the previous client before switching users. Pass `live.signal` to app requests and check it after each await. Unmount the old UI and remove private cache entries yourself.
+- Keep partial updates, outgoing commands and query cache writes in your app. Version 0.1.0 has no Socket.IO, push, polling, ordering, duplicate removal or replay. See [updating a query cache](docs/recipes.md#updating-a-query-cache).
