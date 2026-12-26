@@ -1,0 +1,270 @@
+import { buffer, positive, size } from "./time.js";
+import type { Failure, Limits, Route, Scope, Stop } from "./types.js";
+
+type Sample = [id: number, raw: unknown, bytes: number, deadline: number, decoded: boolean];
+/** A control takes effect at its position among the samples in a task.
+ * @example
+ * const activity: Control = ["beat"];
+ */
+export type Control =
+  | ["ready", boolean, number?]
+  | ["joined" | "lost" | "refuse" | "skipped" | "resumed", number]
+  | ["beat" | "down" | "rebuild" | "buffered"]
+  | ["expect", number?]
+  | ["retryAfter", number, "now" | "failure"];
+type Item = Control | Sample;
+type Terminal = ["fail", Failure, unknown];
+/** The host may answer with a control, a terminal decision or an ordered batch.
+ * @example
+ * const refused: Reply = ["fail", "refused", undefined];
+ */
+export type Reply = Control | Terminal | ["batch", Item[]];
+
+/** Numeric tickets distinguish samples from named controls.
+ * @example
+ * const data = isSample([1, "sample", 18, 5000, false]);
+ */
+export function isSample(item: Item): item is Sample {
+  return typeof item[0] !== "string";
+}
+
+// Even a short view retains its entire backing buffer. A decoder may also expand text.
+function retained([, value, charge, , decoded]: Sample) {
+  if (ArrayBuffer.isView(value)) return value.buffer.byteLength;
+  if (buffer(value) || (decoded && typeof value === "string")) return size(value);
+  return charge;
+}
+
+// Allow setup and a pair of membership replies per route outside the data allowance.
+function controlLimit(limits: Limits, routes: number) {
+  return limits.count + 4 + 2 * routes;
+}
+
+function validControl(item: Control, issued: number) {
+  switch (item[0]) {
+    case "ready":
+      return (
+        typeof item[1] === "boolean" &&
+        (item.length === 2 ||
+          (item.length === 3 && item[2] !== undefined && positive(item[2]) && item[2] <= issued))
+      );
+    case "beat":
+    case "down":
+    case "rebuild":
+    case "buffered":
+      return item.length === 1;
+    case "expect":
+      return item.length === 1 || (item.length === 2 && Number.isSafeInteger(item[1]));
+    case "retryAfter":
+      return (
+        item.length === 3 &&
+        Number.isSafeInteger(item[1]) &&
+        item[1] >= 0 &&
+        (item[2] === "failure" || item[2] === "now")
+      );
+    case "joined":
+    case "lost":
+    case "refuse":
+    case "skipped":
+    case "resumed":
+      return item.length === 2 && positive(item[1]) && item[1] <= issued;
+    default:
+      return false;
+  }
+}
+
+/** Check the entire reply before delivery. Return the earliest deadline or a failure.
+ * @example
+ * const due = inspect(["beat"], { count: 1, bytes: 100, ageMs: 5000 }, 1);
+ */
+export function inspect(message: Reply, limits: Limits, issued: number) {
+  if (!Array.isArray(message)) return "decode";
+  if (message[0] === "fail") {
+    const reasons: Failure[] = [
+      "retry",
+      "refresh",
+      "now",
+      "refused",
+      "complete",
+      "decode",
+      "overflow",
+      "unsupported",
+    ];
+    return message.length === 3 && reasons.includes(message[1]) ? Infinity : "decode";
+  }
+  if (message[0] !== "batch") return validControl(message, issued) ? Infinity : "decode";
+  const items = message[1];
+  if (!Array.isArray(items) || !items.length || message.length !== 2) return "decode";
+  let count = 0,
+    bytes = 0,
+    controls = 0,
+    due = Infinity;
+  // Preflight the complete envelope. A bad tail must not publish a good prefix.
+  for (const item of items) {
+    if (!Array.isArray(item)) return "decode";
+    if (!isSample(item)) {
+      if (!validControl(item, issued) || ++controls > controlLimit(limits, issued)) return "decode";
+      continue;
+    }
+    const [id, , charge, deadline, decoded] = item;
+    if (
+      item.length !== 5 ||
+      !positive(id) ||
+      id > issued ||
+      !positive(charge) ||
+      !Number.isFinite(deadline) ||
+      typeof decoded !== "boolean" ||
+      retained(item) > charge
+    )
+      return "decode";
+    if (++count > limits.count || (bytes += charge) > limits.bytes) return "overflow";
+    due = Math.min(due, deadline);
+  }
+  return due;
+}
+
+// A successful post only moves the backlog into the platform. Release the charge
+// when the consumer finishes the batch, not when the sender releases the payload.
+/** Keep one bounded queue for unacknowledged replies on this port.
+ * @example
+ * const queue = (scope: Scope, limits: Limits) => batch(scope, limits, console.log, () => {}, new Map());
+ */
+export function batch(
+  { clock }: Scope,
+  limits: Limits,
+  post: (reply: Reply) => void,
+  overflow: Stop,
+  routes: Map<number, Route>,
+  decode?: (event: string, raw: unknown) => unknown,
+) {
+  type Receipt = { count: number; bytes: number; controls: number; due: number; beat: boolean };
+  const sent: Receipt[] = [];
+  let pending: Item[] = [];
+  let count = 0,
+    bytes = 0,
+    controls = 0,
+    beating = false,
+    decoding = false;
+  let cancel: Stop | undefined,
+    wake = Infinity;
+  let finish: Stop | undefined;
+  function receipt(): Receipt {
+    return { count: 0, bytes: 0, controls: 0, due: Infinity, beat: false };
+  }
+  let current = receipt();
+  function expire() {
+    wake = Infinity;
+    for (const item of sent) wake = Math.min(wake, item.due);
+    if (wake <= clock.now()) overflow();
+    else if (wake < Infinity) cancel = clock.after(wake - clock.now(), expire);
+  }
+  // An earlier acknowledgement may have retired the receipt that armed the timer.
+  function expired(now: number) {
+    return now >= current.due || (now >= wake && sent.some((item) => now >= item.due));
+  }
+  function flush() {
+    if (!pending.length) return;
+    const items = pending,
+      charge = current;
+    pending = [];
+    current = receipt();
+    if (clock.now() >= charge.due) {
+      // A queued refusal or minimum still counts even when no sample is usable.
+      for (const item of items) if (!isSample(item)) post(item);
+      return finish ? finish() : overflow();
+    }
+    sent.push(charge);
+    if (charge.due < wake) {
+      cancel?.();
+      wake = charge.due;
+      cancel = clock.after(wake - clock.now(), expire);
+    }
+    if (charge.count) post(["batch", items]);
+    else post(items[0] as Control);
+    finish?.();
+  }
+  function push(id: number, raw: unknown, charge: number, decoded: boolean, deadline = Infinity) {
+    const now = clock.now();
+    const until = Math.min(now + limits.ageMs, deadline);
+    if (
+      !positive(charge) ||
+      ++count > limits.count ||
+      (bytes += charge) > limits.bytes ||
+      now >= until ||
+      expired(now)
+    )
+      return overflow();
+    current.due = Math.min(current.due, until);
+    current.count++;
+    current.bytes += charge;
+    // Reserve the position before calling user code. Only the outer receive drains
+    // nested arrivals, so a decoder cannot overtake itself or grow the stack.
+    let index = pending.length;
+    if (!index) queueMicrotask(flush);
+    pending.push([id, raw, charge, until, decoded]);
+    if (decoding) return;
+    decoding = true;
+    try {
+      for (; index < pending.length; index++) {
+        const sample = pending[index]!;
+        if (!isSample(sample)) continue;
+        if (expired(clock.now())) return overflow();
+        if (decode && !sample[4]) {
+          try {
+            sample[1] = decode(routes.get(sample[0])!.event, sample[1]);
+            sample[4] = true;
+          } catch (cause) {
+            sample[1] = cause;
+            continue;
+          }
+        }
+        const extra = Math.max(0, retained(sample) - sample[2]);
+        if ((bytes += extra) > limits.bytes) return overflow();
+        current.bytes += extra;
+        sample[2] += extra;
+      }
+    } finally {
+      decoding = false;
+    }
+  }
+  return {
+    push,
+    control(message: Control) {
+      const now = clock.now();
+      if (message[0] === "beat") {
+        if (beating) return expired(now) ? overflow() : undefined;
+        current.beat = beating = true;
+      }
+      current.controls++;
+      current.due = Math.min(current.due, now + limits.ageMs);
+      pending.push(message);
+      if (++controls > controlLimit(limits, routes.size) || expired(now)) return overflow();
+      if (!current.count) flush();
+    },
+    ack() {
+      const head = sent.shift();
+      if (!head) return;
+      if (clock.now() >= head.due) return overflow();
+      count -= head.count;
+      bytes -= head.bytes;
+      controls -= head.controls;
+      if (head.beat) beating = false;
+      if (!sent.length) {
+        cancel?.();
+        wake = Infinity;
+      }
+    },
+    finish(discard: boolean, done: Stop) {
+      if (!pending.length) return done();
+      finish = done;
+      if (discard || decoding) {
+        current.due = -Infinity;
+        flush();
+      }
+    },
+    clear() {
+      pending.length = sent.length = 0;
+      cancel?.();
+    },
+  };
+}
