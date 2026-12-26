@@ -1,0 +1,78 @@
+// Run `node --test tests/node.mjs` after a build. Node resolves the published entry points
+// and supplies both clients. Neither server needs a route off this computer.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { createClient, keyed, latest } from "eventradio";
+import { sse } from "eventradio/sse";
+import { fakeClock } from "eventradio/testing";
+import { webSocket } from "eventradio/websocket";
+
+async function listen(t, server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  return `127.0.0.1:${server.address().port}`;
+}
+
+test(
+  "a real WebSocket delivers the requested key through the built client",
+  { timeout: 5000 },
+  async (t) => {
+    const server = createServer();
+    server.on("upgrade", ({ headers }, socket) => {
+      // Upgraded connections no longer belong to the HTTP server.
+      t.after(() => socket.destroy());
+      const key = headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+      const accept = createHash("sha1").update(key).digest("base64");
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      for (const [key, data] of [
+        ["ELM", 10],
+        ["NOVA", 24],
+      ]) {
+        const text = Buffer.from(JSON.stringify({ event: "quote", key, data }));
+        // One final text frame with a payload shorter than 126 bytes.
+        socket.write(Buffer.concat([Buffer.from([0x81, text.length]), text]));
+      }
+      socket.once("data", () => socket.end(Buffer.from([0x88, 0])));
+    });
+    const host = await listen(t, server);
+    const market = webSocket(`ws://${host}/prices`, { quote: keyed(latest(Number)) });
+    const clock = fakeClock();
+    const received = Promise.withResolvers();
+    const client = createClient({ market }, { clock, onError: received.reject });
+    t.after(client.end);
+    const price = client.events.market.quote("NOVA");
+    price.on(received.resolve);
+    assert.equal(await received.promise, 24);
+    assert.equal(price.status.getSnapshot().freshness, "current");
+    client.end();
+    assert.equal(clock.pending(), 0);
+  },
+);
+
+test("Node fetch delivers a named event before the response ends", { timeout: 5000 }, async (t) => {
+  const server = createServer((request, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+    response.write(`event: notice\r\ndata: ${request.headers.accept}\r\n`);
+    response.write("data: café\r\n\r\n");
+  });
+  const host = await listen(t, server);
+  const news = sse(`http://${host}/news`, { notice: String });
+  const clock = fakeClock();
+  const received = Promise.withResolvers();
+  const client = createClient({ news }, { clock, onError: received.reject });
+  t.after(client.end);
+  client.events.news.notice.on(received.resolve);
+  assert.equal(await received.promise, "text/event-stream\ncafé");
+  assert.equal(client.status.news.getSnapshot().ready, 1);
+  client.end();
+  assert.equal(clock.pending(), 0);
+});
