@@ -240,6 +240,21 @@ test("stopping all sampled readers inside a notification skips the rest of the w
   live.end();
 });
 
+test("refusal erases a pending sample and cancels the trailing delivery", () => {
+  const { live, reading, wire, clock } = meter();
+  const slow = sampled(reading, 10_000);
+  const log: (number | undefined)[] = [];
+  slow.subscribe(() => log.push(slow.getSnapshot()));
+  wire.at(0).open();
+  wire.emit("reading", 1);
+  wire.emit("reading", 2);
+  expect(log).toEqual([1]);
+  wire.at(0).fail("refused");
+  expect(log).toEqual([1, undefined]);
+  expect(clock.pending()).toBe(0);
+  live.end();
+});
+
 test("a sampled acquisition can be retried after key admission fails", () => {
   const options = setup();
   const wire = testSource({ n: keyed(Number) }, { policy: { maxKeys: 1, keepMs: 0 } });

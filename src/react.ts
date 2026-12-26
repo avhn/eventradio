@@ -1,14 +1,15 @@
 "use client";
 import { useEffect, useInsertionEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { identity, idle } from "./channel.js";
+import { initial, observe } from "./binding.js";
+import { identity } from "./channel.js";
 import { sampled } from "./sampled.js";
-import { disconnected } from "./source.js";
 import type { Channel, Connection, Health, Store } from "./types.js";
 
-// Calling quote(symbol) in render gives a new handle, not a new subscription. A source's
-// connection store has no channel identity and already stays the same for the whole session.
-function useHandle<H extends object>(handle: H): H {
-  const { host = handle, event, key } = identity(handle) ?? {};
+type Input<H> = H | null | undefined;
+const empty = { getSnapshot: () => undefined, subscribe: () => () => {} };
+
+function useHandle<H extends object>(handle: Input<H>) {
+  const { host = handle, event, key } = (handle && identity(handle)) ?? {};
   // The tuple, not the object that wraps it, identifies the channel.
   // oxlint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => handle, [host, event, key]);
@@ -16,26 +17,27 @@ function useHandle<H extends object>(handle: H): H {
 
 /** Listen for each new event without rendering the component again. You can write the handler
  * inline. It sees the latest committed props and state, without subscribing again.
+ * An absent channel stops delivery.
  * @example
  * function Log({ price }: { price: Channel<number> }) {
  *   useEvent(price, n => console.log(n.toFixed(2)));
  *   return null;
  * }
  */
-export function useEvent<T, S>(channel: Channel<T, S>, handle: (event: T) => void): void {
+export function useEvent<T, S>(channel: Input<Channel<T, S>>, handle: (event: T) => void): void {
   const target = useHandle(channel);
   const committed = useRef<{ target: Channel<T, S>; handle: (event: T) => void } | null>(null);
   // A render can be abandoned. Publish only at commit, before a layout effect can send an
   // event. The previous listener may still be attached until React runs its cleanup.
   useInsertionEffect(() => {
-    committed.current = { target, handle };
+    committed.current = target ? { target, handle } : null;
     return () => {
       committed.current = null;
     };
   }, [target, handle]);
   useEffect(
     () =>
-      target.on((event) => {
+      target?.on((event) => {
         const listener = committed.current;
         if (listener?.target === target) return listener.handle(event);
       }),
@@ -45,16 +47,30 @@ export function useEvent<T, S>(channel: Channel<T, S>, handle: (event: T) => voi
 
 /** Watch a connection or a channel without opening it. The server and the first render during
  * hydration show an idle connection or an idle channel with unknown freshness.
+ * An absent store gives undefined.
  * @example
  * function useFreshness(price: Channel<number>) {
  *   return useStatus(price.status).freshness;
  * }
  */
 export function useStatus<T extends Connection | Health>(status: Store<T>): T;
-export function useStatus(status: Store<Connection | Health>): Connection | Health {
+export function useStatus<T extends Connection | Health>(status: Input<Store<T>>): T | undefined;
+// Keep the present-store signature last for consumers using ReturnType.
+export function useStatus<T extends Connection | Health>(status: Store<T>): T;
+export function useStatus(status: Input<Store<Connection | Health>>) {
   const store = useHandle(status);
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, () =>
-    "freshness" in store.getSnapshot() ? idle : disconnected,
+  return useSyncExternalStore(
+    useSubscription(store, store),
+    store?.getSnapshot ?? empty.getSnapshot,
+    () => (store ? initial(store) : undefined),
+  );
+}
+
+function useSubscription(handle: Input<object>, store: Input<Store<unknown>>) {
+  return useMemo(
+    () =>
+      handle && store ? (notify: () => void) => observe(handle, store, notify) : empty.subscribe,
+    [handle, store],
   );
 }
 
@@ -74,7 +90,8 @@ function reader<S, R>(select: (state: S | undefined) => R) {
   };
 }
 
-/** Subscribe to the latest value. The channel's value is undefined until its first publication.
+/** Subscribe to the latest value. The value is undefined while the channel is
+ * absent and until its first publication.
  * An ordered channel can publish from a seed or snapshot without delivering an event.
  * On the server and during the first render of hydration, the hook reads undefined instead.
  * If you pass a selector, it receives undefined on those renders and can return a fallback.
@@ -82,7 +99,7 @@ function reader<S, R>(select: (state: S | undefined) => R) {
  * Pass a selector to read just the part you need. React compares results with `Object.is`, so
  * return a primitive or an object that keeps its identity. Sampling slows only this reader,
  * not event handlers. Freshness describes the newest value of the channel, and a sampled value
- * can be older. Do not call it current.
+ * can be older even when freshness is current.
  * @example
  * function usePrice(price: Channel<number>) {
  *   return useValue(price);
@@ -92,9 +109,9 @@ function reader<S, R>(select: (state: S | undefined) => R) {
  *   return useValue(quote, value => value?.last, { everyMs: 200 });
  * }
  */
-export function useValue<T, S>(channel: Channel<T, S>): S | undefined;
+export function useValue<T, S>(channel: Input<Channel<T, S>>): S | undefined;
 export function useValue<T, S, R>(
-  channel: Channel<T, S>,
+  channel: Input<Channel<T, S>>,
   select: (state: S | undefined) => R,
   options?: {
     /** Space display updates by this many milliseconds while sampling continues.
@@ -103,13 +120,13 @@ export function useValue<T, S, R>(
   },
 ): R;
 export function useValue<T, S, R>(
-  channel: Channel<T, S>,
+  channel: Input<Channel<T, S>>,
   select?: (state: S | undefined) => R,
   { everyMs }: { readonly everyMs?: number } = {},
 ): S | R | undefined {
   const target = useHandle(channel);
   const store = useMemo(
-    () => (everyMs === undefined ? target.value : sampled(target, everyMs)),
+    () => (!target ? empty : everyMs === undefined ? target.value : sampled(target, everyMs)),
     [target, everyMs],
   );
   const [read, server] = useMemo(() => {
@@ -117,5 +134,5 @@ export function useValue<T, S, R>(
     const pick = reader(select);
     return [() => pick(store.getSnapshot()), () => pick(undefined)] as const;
   }, [store, select]);
-  return useSyncExternalStore<S | R | undefined>(store.subscribe, read, server);
+  return useSyncExternalStore<S | R | undefined>(useSubscription(target, store), read, server);
 }

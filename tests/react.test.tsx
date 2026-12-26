@@ -95,7 +95,7 @@ test("watching either status is passive and a price alone does not render either
   expect(renders).toBe(before);
   act(live.pause);
   expect(view.result.current).toEqual(["paused", "waiting", "stale"]);
-  live.end();
+  act(live.end);
   expect(clock.pending()).toBe(0);
 });
 
@@ -118,7 +118,7 @@ test("an inline selector follows new props but equal results skip renders", () =
   expect(view.result.current).toBe(39);
   act(() => wire.emit("quote", ["A"], 40));
   expect(shown).toEqual([0, 3, 39, 40]);
-  live.end();
+  act(live.end);
 });
 
 test("a selector can make an object once per snapshot, including undefined and signed zero", () => {
@@ -137,7 +137,7 @@ test("a selector can make an object once per snapshot, including undefined and s
   act(() => wire.emit("quote", ["A"], -0));
   expect(view.result.current.value).toBe(-0);
   expect(inputs).toEqual([undefined, 0, -0]);
-  live.end();
+  act(live.end);
 });
 
 test("a new handler takes effect before layout without reattaching any listener for the same key", () => {
@@ -196,7 +196,7 @@ test("a new handler takes effect before layout without reattaching any listener 
   expect(log).toEqual(["A 1 USD", "A 2 EUR", "B 4 EUR"]);
   expect(view.container.textContent).toBe("4 current");
   expect(wire.at(0).leaves).toBe(1);
-  live.end();
+  act(live.end);
 });
 
 test("events with the same name on different sources have separate listeners and values", () => {
@@ -225,7 +225,7 @@ test("events with the same name on different sources have separate listeners and
   });
   expect(log).toEqual([1, 2, 4]);
   expect(view.result.current).toBe(4);
-  live.end();
+  act(live.end);
   expect(clock.pending()).toBe(0);
 });
 
@@ -257,7 +257,7 @@ test("a suspended render cannot acquire a key or publish its handler", () => {
   act(() => wire.emit("quote", ["A"], 7));
   expect(log).toEqual(["A 7"]);
   expect(wire.at(0).joins.map((sink) => sink.key)).toEqual(["A"]);
-  live.end();
+  act(live.end);
   expect(clock.pending()).toBe(0);
 });
 
@@ -287,7 +287,7 @@ test("twenty events share one join and two renders, and unmount cancels the next
   expect(clock.pending()).toBe(1);
   view.unmount();
   expect(clock.pending()).toBe(0);
-  live.end();
+  act(live.end);
 });
 
 test("a sampled value shows its first reading at once, also after a reconnect", () => {
@@ -309,7 +309,7 @@ test("a sampled value shows its first reading at once, also after a reconnect", 
     wire.emit("quote", ["A"], 2);
   });
   expect(view.result.current).toEqual([2, "current"]);
-  live.end();
+  act(live.end);
 });
 
 test("switching accounts clears both values and cancels late callbacks of the same key", () => {
@@ -335,7 +335,7 @@ test("switching accounts clears both values and cancels late callbacks of the sa
   });
   expect(view.result.current).toEqual([2, 1, "current"]);
   const old = a.wire.at(0).joins[0]!;
-  a.live.end();
+  act(a.live.end);
   expect(a.clock.pending()).toBe(0);
   view.rerender({ quote: b.quote, name: "second" });
   expect(view.result.current).toEqual([undefined, undefined, "unknown"]);
@@ -348,7 +348,7 @@ test("switching accounts clears both values and cancels late callbacks of the sa
   });
   expect(view.result.current).toEqual([3, 3, "current"]);
   expect(log).toEqual(["first 1", "first 2", "second 3"]);
-  b.live.end();
+  act(b.live.end);
   expect(b.clock.pending()).toBe(0);
 });
 
@@ -432,4 +432,33 @@ test("useValue exposes ordered seed and snapshot without a useEvent delivery", a
   expect(seen).toEqual([]);
   view.unmount();
   live.end();
+});
+
+test("an absent channel stops delivery and logout clears sampled values and passive status", () => {
+  const { live, wire, quote } = market();
+  const events: number[] = [];
+  const view = renderHook(
+    (active: boolean) => {
+      const price = active ? quote("A") : null;
+      useEvent(price, (n) => events.push(n));
+      return [
+        useValue(price, (n) => n ?? 0, { everyMs: 100 }),
+        useStatus(price?.status)?.phase,
+        useStatus(live.status.market).phase,
+      ];
+    },
+    { initialProps: true },
+  );
+  act(() => {
+    wire.at(0).open();
+    wire.emit("quote", ["A"], 3);
+  });
+  expect(view.result.current).toEqual([3, "active", "open"]);
+  view.rerender(false);
+  act(() => wire.emit("quote", ["A"], 4));
+  expect(events).toEqual([3]);
+  expect(view.result.current.slice(0, 2)).toEqual([0, undefined]);
+  view.rerender(true);
+  act(() => live.end());
+  expect(view.result.current).toEqual([0, "ended", "ended"]);
 });

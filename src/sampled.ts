@@ -17,9 +17,9 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
   const listeners = list(run, report, event);
   let value: S | undefined, timer: Stop | undefined, release: Stop | undefined;
   function update() {
-    if (run.dead) clear();
-    else if (run.paused) cancel();
-    else changed();
+    if (run.dead) return clear();
+    if (run.paused) return cancel();
+    changed();
   }
   function cancel() {
     timer?.();
@@ -36,15 +36,20 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
   }
   // Show a change at once. Hold any later ones until the interval has passed.
   function changed() {
-    if (!release || timer || run.paused) return;
+    if (!release) return;
     const next = getSnapshot();
     if (Object.is(next, value)) return;
-    const stop = run.clock.after(everyMs, () => {
-      if (timer !== stop || !host.check() || timer !== stop) return;
-      timer = undefined;
-      changed();
-    });
-    timer = stop;
+    // Refusal erases the value immediately, even during a sampling interval.
+    if (next === undefined) cancel();
+    else {
+      if (timer || run.paused) return;
+      const stop = run.clock.after(everyMs, () => {
+        if (timer !== stop || !host.check() || timer !== stop) return;
+        timer = undefined;
+        changed();
+      });
+      timer = stop;
+    }
     value = next;
     listeners.mark();
     listeners.flush();

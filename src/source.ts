@@ -455,6 +455,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     events,
     update,
     status: {
+      "eventradio.v1.channel": { host },
       getSnapshot: () => (run.dead ? ended : snapshot),
       subscribe: watchers.add,
     },
