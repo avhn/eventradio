@@ -94,6 +94,28 @@ test("a throwing reporter, a throwing watcher and rejected listeners cannot inte
   expect(options.errors.map((p) => p.cause)).toEqual([cause, cause]);
 });
 
+test("a lost connection logs the retry without an absent cause", () => {
+  const { clock } = setup();
+  const mail = testSource({ unread: Number });
+  const live = createClient({ mail: mail.source }, { clock });
+  const log: unknown[][] = [];
+  const before = console.error;
+  try {
+    console.error = (...args: unknown[]) => {
+      log.push(args);
+    };
+    live.events.mail.unread.on(() => {});
+    mail.at(0).open();
+    mail.at(0).down();
+    clock.advance(125);
+    expect(mail.starts).toBe(2);
+  } finally {
+    console.error = before;
+    live.end();
+  }
+  expect(log).toEqual([["mail has no connection. Retrying."]]);
+});
+
 test("without a reporter the console receives both the message and the original cause", () => {
   const options = setup();
   const wire = testSource({ n: Number });

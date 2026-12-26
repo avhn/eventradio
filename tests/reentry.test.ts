@@ -99,6 +99,36 @@ test("a reporter for one source cannot suppress the other source's own listener 
   expect(reports).toEqual(["left", "right"]);
 });
 
+test("a shared error handler can report a second source without cycling back to the first", () => {
+  const { clock } = setup();
+  const left = testSource({ n: Number, other: Number });
+  const right = testSource({ n: Number });
+  const reports: string[] = [];
+  const live = createClient(
+    { left: left.source, right: right.source },
+    {
+      clock,
+      onError({ source }) {
+        reports.push(source);
+        if (source === "left") right.emit("n", 1);
+        else left.emit("other", 1);
+      },
+    },
+  );
+  function bad() {
+    throw new Error("View failed.");
+  }
+  live.events.left.n.on(bad);
+  live.events.left.other.on(bad);
+  live.events.right.n.on(bad);
+  left.at(0).open();
+  right.at(0).open();
+  left.emit("n", 1);
+  left.emit("n", 2);
+  live.end();
+  expect(reports).toEqual(["left", "right", "left", "right"]);
+});
+
 test("a nested receipt at the first sign of stability cannot overtake the first reading", () => {
   const { live, wire, reading, clock } = meter();
   const log: number[] = [];
@@ -167,11 +197,13 @@ test("a sampled reader waking first after sleep cannot observe overdue evidence 
   slow.subscribe(() => notifications.push(n.status.getSnapshot().freshness));
   wire.at(0).open();
   wire.emit("n", 1);
+  wire.emit("n", 2);
   time.clock.jump(1000);
   time.clock.advance(0);
+  expect(slow.getSnapshot()).toBe(2);
   expect(n.status.getSnapshot().freshness).toBe("stale");
   live.end();
-  expect(notifications).toEqual(["stale"]);
+  expect(notifications).toEqual(["current", "stale"]);
 });
 
 test("a drop from an active status callback actually drops the test peer", () => {

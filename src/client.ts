@@ -25,7 +25,6 @@ export function createClient<const M extends Readonly<Record<string, Source<Even
     depth: 0,
     jobs: new Set(),
     onError: options.onError,
-    reporting: new Set(),
   };
   const events = Object.create(null) as Record<string, unknown>;
   const status = Object.create(null) as Record<string, Store<Connection>>;

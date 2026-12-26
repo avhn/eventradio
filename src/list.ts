@@ -15,7 +15,6 @@ export interface Run extends Scope {
   depth: number;
   jobs: Set<Stop>;
   onError: Options["onError"];
-  reporting: Set<Options["onError"]>;
 }
 
 export function thenable(result: unknown): result is PromiseLike<unknown> {
@@ -25,24 +24,31 @@ export function thenable(result: unknown): result is PromiseLike<unknown> {
 export const asynchronous = "Use a synchronous decoder.";
 
 export function reporter(run: Run, source: string): Report {
+  // Only block a cycle back to this source and handler.
+  const reporting = new Set<Options["onError"]>();
   return (code, event, cause, handler = run.onError) => {
-    if (run.dead || run.reporting.has(handler)) return;
+    if (run.dead || reporting.has(handler)) return;
     const where = event ? `${source}.${event}` : source;
     const hint =
       (code === "unsupported" && typeof cause === "string") || cause === asynchronous
         ? cause
         : `Check the ${code === "decode" ? "input" : code === "listener" ? "listener" : "source"}.`;
-    const message = `${where} reported ${code}. ${hint}`;
-    run.reporting.add(handler);
+    const message =
+      code === "transport" && cause === undefined
+        ? `${where} has no connection. Retrying.`
+        : `${where} reported ${code}. ${hint}`;
+    reporting.add(handler);
     try {
       const result = handler
         ? handler({ source, ...(event && { event }), code, message, cause })
-        : console.error(message, cause);
+        : cause === undefined
+          ? console.error(message)
+          : console.error(message, cause);
       if (thenable(result)) Promise.resolve(result).catch(noop);
     } catch {
       // A reporter must not turn one listener's error into another's.
     } finally {
-      run.reporting.delete(handler);
+      reporting.delete(handler);
     }
   };
 }
