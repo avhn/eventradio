@@ -14,6 +14,7 @@ This guide is for changing the repository. For using the package in an app, star
 | `src/graphql.ts`, `src/phoenix.ts`                           | GraphQL subscriptions and Phoenix channels, also Supabase Realtime       |
 | `src/pusher.ts`, `src/signalr.ts`                            | Pusher protocol 7 and SignalR hubs                                       |
 | `src/rooms.ts`, `src/socket-link.ts`                         | Shared channel answers and the owned socket of each protocol             |
+| `src/address.ts`, `src/version.ts`                           | Addresses relative to the page and the version given to servers          |
 | `src/sse.ts`, `src/parser.ts`                                | Streaming HTTP, resume ids and the event parser                          |
 | `src/poll.ts`, `src/retry-after.ts`                          | Polling, cursors and the minimum wait shared with HTTP streams           |
 | `src/resume.ts`, `src/client.ts`                             | Page and native lifecycles, manual pauses and network returns            |

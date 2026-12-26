@@ -1051,7 +1051,7 @@ The app chooses `nextMs` after each answer. Here it waits five seconds after a c
 
 Use `conditional: true` for a snapshot. After release, a new subscription needs the full count, not a 304 for an old `ETag`. A 304 or a response without `change` cannot set or clear the ETag. Leave `conditional` off for a stream cursor that must survive release.
 
-One cursor covers the source. Return one change or a list in `change`. Keep a listener for each required event. The cursor can pass unsubscribed names and does not wait for listeners to finish. A decoder failure does not commit the answer's cursor. A stream keeps its old cursor, but retiring a covered subscription can clear its ETag. Accept valid repeats on retry. [Check operation ids](architecture.md#polling) in the listener before applying side effects.
+One cursor covers the source. Return one change or a list in `change`. Keep a listener for each required event. The cursor can pass unsubscribed names and does not wait for listeners to finish. The cursor also advances past a message that a decoder rejects, but such a message clears an ETag. A stream keeps its old cursor, but retiring a covered subscription can clear its ETag. Accept valid repeats on retry. [Check operation ids](architecture.md#polling) in the listener before applying side effects.
 
 When the server starts sending `event: unread` with a count in `data:`, replace `pollInbox(fetch)` with `streamInbox(fetch)`. The decoder and every listener on `live.events.inbox.unread` stay the same.
 

@@ -8,7 +8,7 @@
   <a href="https://www.npmjs.com/package/eventradio"><img alt="npm" src="https://img.shields.io/npm/v/eventradio?color=0a7f7d"></a>
   <a href="https://github.com/avhn/eventradio/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/avhn/eventradio/ci.yml?branch=main&label=ci&color=0a7f7d"></a>
   <a href="https://github.com/avhn/eventradio/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/avhn/eventradio?color=0a7f7d"></a>
-  <a href="#size"><img alt="Core: 7.7 kB gzip" src="https://img.shields.io/badge/core-7.7%20kB%20gzip-0a7f7d"></a>
+  <a href="#size"><img alt="Core: 7.8 kB gzip" src="https://img.shields.io/badge/core-7.8%20kB%20gzip-0a7f7d"></a>
   <a href="#size"><img alt="Runtime dependencies: 0" src="https://img.shields.io/badge/dependencies-0-0a7f7d"></a>
 </p>
 
@@ -81,39 +81,39 @@ Choose the imports you need. Sizes are minified and gzipped with framework peers
 
 | Import                        |        Size | Use it to                                                                                                                                    |
 | ----------------------------- | ----------: | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `eventradio`                  |  7687 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                                         |
-| `eventradio/websocket`        |  2647 bytes | [Listen on a WebSocket](#quick-start) with `webSocket(url, events)`.                                                                         |
-| `eventradio/socket-io`        |  2614 bytes | [Borrow a socket](docs/moving.md) with `socketIO(socket, events)` or pass a factory.                                                         |
-| `eventradio/sse`              |  2849 bytes | [Read an HTTP stream](docs/recipes.md#server-sent-events) with `sse(url, events)`.                                                           |
-| `eventradio/poll`             |  1736 bytes | [Choose the next delay](docs/recipes.md#from-polling-to-server-sent-events) with `poll(request, events)`.                                    |
-| `eventradio/graphql`          |  3627 bytes | [Listen to GraphQL subscriptions](docs/protocols.md#graphql-subscriptions) with `graphql(url, subscriptions)`.                               |
-| `eventradio/phoenix`          |  4106 bytes | [Join Phoenix or Supabase channels](docs/protocols.md#phoenix-channels-and-supabase-realtime) with `phoenix(url, events)`.                   |
-| `eventradio/pusher`           |  3618 bytes | [Listen over Pusher protocol 7](docs/protocols.md#pusher-laravel-reverb-and-soketi) with `pusher(url, events)`.                              |
-| `eventradio/signalr`          |  3936 bytes | [Listen to a SignalR hub](docs/protocols.md#aspnet-core-signalr) with `signalR(url, events)`.                                                |
+| `eventradio`                  |  7786 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                                         |
+| `eventradio/websocket`        |  2823 bytes | [Listen on a WebSocket](#quick-start) with `webSocket(url, events)`.                                                                         |
+| `eventradio/socket-io`        |  2606 bytes | [Borrow a socket](docs/moving.md) with `socketIO(socket, events)` or pass a factory.                                                         |
+| `eventradio/sse`              |  2852 bytes | [Read an HTTP stream](docs/recipes.md#server-sent-events) with `sse(url, events)`.                                                           |
+| `eventradio/poll`             |  1764 bytes | [Choose the next delay](docs/recipes.md#from-polling-to-server-sent-events) with `poll(request, events)`.                                    |
+| `eventradio/graphql`          |  3757 bytes | [Listen to GraphQL subscriptions](docs/protocols.md#graphql-subscriptions) with `graphql(url, subscriptions)`.                               |
+| `eventradio/phoenix`          |  4307 bytes | [Join Phoenix or Supabase channels](docs/protocols.md#phoenix-channels-and-supabase-realtime) with `phoenix(url, events)`.                   |
+| `eventradio/pusher`           |  3784 bytes | [Listen over Pusher protocol 7](docs/protocols.md#pusher-laravel-reverb-and-soketi) with `pusher(url, events)`.                              |
+| `eventradio/signalr`          |  4030 bytes | [Listen to a SignalR hub](docs/protocols.md#aspnet-core-signalr) with `signalR(url, events)`.                                                |
 | `eventradio/local`            |   429 bytes | [Send local events](#local-events) with `local(events)`.                                                                                     |
-| `eventradio/store`            |  1011 bytes | [Read a snapshot](docs/recipes.md#borrowing-a-store) with `fromStore(store)`.                                                                |
+| `eventradio/store`            |  1045 bytes | [Read a snapshot](docs/recipes.md#borrowing-a-store) with `fromStore(store)`.                                                                |
 | `eventradio/server`           |  3692 bytes | [Serve your WebSocket](#send-from-your-server) with `createHub(options)`.                                                                    |
-| `eventradio/server/sse`       |  3090 bytes | [Serve server-sent events](docs/server.md#event-streams) with `createStream(options)`.                                                       |
-| `eventradio/ordered`          |  3590 bytes | [Recover missing changes](docs/ordered.md) with `ordered(options)`.                                                                          |
+| `eventradio/server/sse`       |  3092 bytes | [Serve server-sent events](docs/server.md#event-streams) with `createStream(options)`.                                                       |
+| `eventradio/ordered`          |  3586 bytes | [Recover missing changes](docs/ordered.md) with `ordered(options)`.                                                                          |
 | `eventradio/schema`           |   735 bytes | [Use a schema as a decoder](docs/recipes.md#validating-with-a-schema) with `schema(Price)`.                                                  |
-| `eventradio/worker`           |  6678 bytes | [Move the connection off the page](docs/recipes.md#running-a-source-in-a-worker) with `fromWorker(open, events)` and `serveWorker(sources)`. |
-| `eventradio/tabs`             | 15463 bytes | [Share a connection across tabs](docs/recipes.md#sharing-a-connection-between-tabs) with `tabs(source, { name })`.                           |
-| `eventradio/react`            |  1384 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                                          |
-| `eventradio/vue`              |  1702 bytes | [Read a Vue ref](docs/recipes.md#sharing-a-client-in-vue) with `useValue(() => props.unread)`.                                               |
-| `eventradio/svelte`           |  2652 bytes | [Read a Svelte store](docs/recipes.md#sharing-a-client-in-svelte) with `useValue(channel)`.                                                  |
-| `eventradio/solid`            |  1682 bytes | [Read a Solid accessor](docs/recipes.md#sharing-a-client-in-solid) with `createValue(() => props.unread)`.                                   |
-| `eventradio/angular`          |  1713 bytes | [Read an Angular signal](docs/recipes.md#sharing-a-client-in-angular) with `injectValue(channel)`.                                           |
+| `eventradio/worker`           |  6710 bytes | [Move the connection off the page](docs/recipes.md#running-a-source-in-a-worker) with `fromWorker(open, events)` and `serveWorker(sources)`. |
+| `eventradio/tabs`             | 15678 bytes | [Share a connection across tabs](docs/recipes.md#sharing-a-connection-between-tabs) with `tabs(source, { name })`.                           |
+| `eventradio/react`            |  1392 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                                          |
+| `eventradio/vue`              |  1728 bytes | [Read a Vue ref](docs/recipes.md#sharing-a-client-in-vue) with `useValue(() => props.unread)`.                                               |
+| `eventradio/svelte`           |  2660 bytes | [Read a Svelte store](docs/recipes.md#sharing-a-client-in-svelte) with `useValue(channel)`.                                                  |
+| `eventradio/solid`            |  1690 bytes | [Read a Solid accessor](docs/recipes.md#sharing-a-client-in-solid) with `createValue(() => props.unread)`.                                   |
+| `eventradio/angular`          |  1720 bytes | [Read an Angular signal](docs/recipes.md#sharing-a-client-in-angular) with `injectValue(channel)`.                                           |
 | `eventradio/resume`           |   909 bytes | [Follow a page or app](docs/recipes.md#returning-to-the-app) with `page` or `native(AppState)`.                                              |
-| `eventradio/push`             |   937 bytes | [Listen for hints](docs/recipes.md#push-hints) with `push(listen, { audience })`.                                                            |
+| `eventradio/push`             |   938 bytes | [Listen for hints](docs/recipes.md#push-hints) with `push(listen, { audience })`.                                                            |
 | `eventradio/push/worker`      |   462 bytes | [Forward a hint](docs/recipes.md#in-the-service-worker) with `handlePush` and `forwardPush`.                                                 |
-| `eventradio/query`            |  2207 bytes | [Refresh TanStack Query 5 keys](docs/recipes.md#refreshing-a-tanstack-query-key) with `refetch(channel, cache, key)`.                        |
+| `eventradio/query`            |  2309 bytes | [Refresh TanStack Query 5 keys](docs/recipes.md#refreshing-a-tanstack-query-key) with `refetch(channel, cache, key)`.                        |
 | `eventradio/trace`            |   934 bytes | [Keep a history of decisions](docs/debugging.md) with `createRecorder()`.                                                                    |
 | `eventradio/devtools`         |  5271 bytes | [Inspect a timeline](docs/debugging.md#open-the-panel) with `mountPanel(host, recorder)` or `panelPlugin(recorder)`.                         |
-| `eventradio/mcp`              |  4684 bytes | [Serve a report](docs/debugging.md#share-a-report-over-mcp) with `serveTrace(read)`.                                                         |
-| `eventradio/testing`          |  3982 bytes | [Test a reconnect](#testing-without-a-network) or [repeat a failure](docs/recipes.md#repeating-a-failure).                                   |
-| `eventradio/testing/contract` |  9317 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                                                     |
-| CLI                           | 18481 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                                                 |
-| `createClient` + `webSocket`  |  9283 bytes | Build a basic WebSocket client.                                                                                                              |
+| `eventradio/mcp`              |  4691 bytes | [Serve a report](docs/debugging.md#share-a-report-over-mcp) with `serveTrace(read)`.                                                         |
+| `eventradio/testing`          |  3988 bytes | [Test a reconnect](#testing-without-a-network) or [repeat a failure](docs/recipes.md#repeating-a-failure).                                   |
+| `eventradio/testing/contract` |  9429 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                                                     |
+| CLI                           | 18707 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                                                 |
+| `createClient` + `webSocket`  |  9616 bytes | Build a basic WebSocket client.                                                                                                              |
 
 CI checks these sizes and that unused imports add nothing to the core. See the [API reference](docs/api.md), [protocols](docs/protocols.md), [recipes](docs/recipes.md) and [delivery benchmarks](docs/benchmarks.md).
 
@@ -185,7 +185,7 @@ Create one client for the app or login. Pass a channel to each component that ne
 
 For a count per folder, import `keyed` from `eventradio` and use `unread: keyed(latest(count))`. Listeners on `live.events.mail.unread("Inbox")` share a channel. `unread("Sent")` gets a separate one on the same socket.
 
-The default protocol sends nothing and reads JSON like `{"event":"unread","key":"Inbox","data":3}`. If the server expects a join, pass `{ protocol: channels }` as the third argument to `webSocket`. [Echo the join id](docs/api.md#channels) before sending data or [write a protocol](docs/recipes.md#your-own-protocol) for your server.
+The default protocol sends nothing and reads JSON like `{"event":"unread","key":"Inbox","data":3}`. It also accepts `type` in place of `event`. If the server expects a join, pass `{ protocol: channels }` as the third argument to `webSocket`. [Echo the join id](docs/api.md#channels) before sending data or [write a protocol](docs/recipes.md#your-own-protocol) for your server.
 
 ## Local events
 
@@ -220,7 +220,7 @@ On logout, call `live.end()`. It clears values and aborts `live.signal`. Remove 
 
 - If an owned connection breaks, that source retries. Check `phase` and `retryAt`. A permanent refusal stops retries. A borrowed socket keeps its owner's retry policy.
 - A quiet connection stays open by default. Set `silenceMs` only if you expect regular traffic, or use a heartbeat.
-- A decoder error first retires its channel. An owned connection with joins but no leave message then [plans a reconnect](docs/architecture.md#planned-reconnects), which can break coverage for other channels on that source. A bad frame in `read` affects the whole source. After a [channel overflow](docs/architecture.md#limits), dense and linked channels request a snapshot. For unnumbered changes, fetch fresh state yourself.
+- A message that your decoder rejects marks the kept value `stale`. The channel stays joined and takes the next message. An `ordered` channel [starts again](docs/architecture.md#rejected-messages) instead. A bad frame in `read` affects the whole source. After a [channel overflow](docs/architecture.md#limits), dense and linked channels request a snapshot. For unnumbered changes, fetch fresh state yourself.
 - A handler that throws does not stop the other listeners. The failed call is never repeated.
 
 Pass `onError` to `createClient` to handle [problems](docs/api.md#problem). Otherwise the message and cause go to `console.error`. The cause can contain private data.

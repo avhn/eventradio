@@ -61,7 +61,7 @@ The connection phase tells you when the server can take requests. The channel ph
 | New join accepted                 | `open`           | `active`      | `stale`                 |
 | A new complete count arrives      | `open`           | `active`      | `current`               |
 
-A plain decoder publishes an event and its value with `unknown` freshness. It cannot say whether a previous change is missing. `latest(decode)` says each event replaces the whole value. An optional second function can mark a decoded value `stale` by returning false. It still reaches listeners. Throw in the decoder to reject invalid input instead.
+A plain decoder publishes an event and its value with `unknown` freshness. It cannot say whether a previous change is missing. `latest(decode)` says each event replaces the whole value. An optional second function can mark a decoded value `stale` by returning false. It still reaches listeners. Throw in the decoder to reject invalid input instead. [Rejected messages](#rejected-messages) shows what happens then.
 
 A channel's `ready` records the connection number of its last successful join. A rejoin on the same connection can keep that number. Watch `losses` too if every break matters. On a break the last value may stay visible, so read freshness before displaying it. On refusal the affected value is cleared. Neither a new join nor an SSE id proves that a gap was filled.
 
@@ -105,21 +105,21 @@ The first successful answer opens the source, even on a 304. Later answers keep 
 
 One cursor covers the whole source. Changes go to subscribed channels in list order. The cursor can advance past an unsubscribed event without decoding it. Adding a listener later does not recover that event. Keep a listener for each event you need. A listener's promise is not an acknowledgement. If you need to record which operations finished, keep that position in your app.
 
-A decoder failure or a pause midway does not commit the answer's cursor. A stream keeps its old cursor. A conditional poll can lose the old ETag if a covered subscription is retired. Earlier items can arrive again. Accept valid repeats in the decoder. Throwing or returning `undefined` to skip a repeat can block the rest of the list. Check the operation id in the listener before applying a side effect. `equal` compares only with the last raw input delivered for that event in the same subscription.
+The cursor also advances past a message that a decoder rejects, and the rest of the list is delivered. A pause or a lost subscription midway keeps the old cursor. A stream keeps its old cursor. A conditional poll can lose the old ETag if a covered subscription is retired. Earlier items can arrive again. Accept valid repeats in the decoder. Do not throw or return `undefined` to skip a repeat, because that marks the value stale. Check the operation id in the listener before applying a side effect. `equal` compares only with the last raw input delivered for that event in the same subscription.
 
-For snapshots, `conditional: true` drops an ETag when the subscription it covered is released. A 304 or an answer without `change` keeps the ETag, even with `cursor: null`. A replacement ETag is retained only if the answer covers at least one subscribed value. Neither a 304 nor an unchanged input proves a stale value current.
+For snapshots, `conditional: true` drops an ETag when the subscription it covered is released. A 304 or an answer without `change` keeps the ETag, even with `cursor: null`. A replacement ETag is retained only if the answer covers at least one subscribed value and no decoder rejects it. After a rejected message the next request has no ETag, so the server sends the snapshot again. `equal` does not compare with a rejected input either. Neither a 304 nor an unchanged input proves a stale value current.
 
 ## Borrowed stores
 
 [fromStore](api.md#fromstore) subscribes before reading a snapshot. That read can publish a value before the first subscription returns. A later listener gets no replay. If another notification arrives during a read, it discards that result and reads again. During `keepMs` without listeners it remembers a change without reading. A returning listener gets the new snapshot, not a queue of intermediate values.
 
-The `update` channel compares decoded values with `Object.is`. An equal value can still change freshness. Only a positive `current` check proves the value current. A negative check means `stale` and no check means `unknown`. Detaching never stops the store.
+The `update` channel compares decoded values with `Object.is`. An equal value can still change freshness. Only a positive `current` check proves the value current. A negative check means `stale` and no check means `unknown`. A snapshot that `decode` rejects is read again after the next notification or for a new subscription. Detaching never stops the store.
 
 ## Push and query refreshes
 
 A [push hint](recipes.md#push-hints) names a login and an operation. The worker forwards only these two identifiers to all same-origin windows. The page checks the sender and origin. The source ignores a different audience before checking for repeats. The default window remembers up to 256 hints and 65536 bytes for ten minutes in one session. A full window reports `overflow` and a loss. It cannot prevent a second alert on another device or after a restart.
 
-[refetch](api.md#refetch) subscribes to the channel and watches its status. An event, a loss or a new `ready` number can request a refresh. So can a return from sleep. `when` filters events only. The first request sets a deadline. More events do not push it back. The same session, Query client and key share a batch. A prefix in that batch also covers exact requests for that key.
+[refetch](api.md#refetch) subscribes to the channel and watches its status. An event, a loss or a new `ready` number can request a refresh. So can a return from sleep. If messages that cannot be read keep arriving, the pause between their refreshes grows from half a second to 30 seconds. `when` filters events only. The first request sets a deadline. More events do not push it back. The same session, Query client and key share a batch. A prefix in that batch also covers exact requests for that key.
 
 At most four invalidation calls run per Query client, one per key. One call can refresh several active queries. A change during a call can request one more batch. A refresh that joins a first fetch with no data can also need a follow-up, since that fetch may have started before the change. A call that times out after thirty seconds still holds its slot until it settles. Stopping the subscription cannot cancel work inside Query.
 
@@ -136,6 +136,12 @@ A planned break can miss data too. A retained channel still needs a fresh value.
 - A server can set a floor, the shortest wait it will accept. SSE `retry:` sets a minimum after each failure, capped at 300000 ms. Zero clears it. HTTP `Retry-After` sets a separate deadline from the response. The latest applicable deadline wins, even for a credential change. Removing and adding a listener cannot shorten it.
 - A failed channel has its own retry delay. Publishing a value resets that channel's failure count. If a join times out before its answer, an owned source can also plan a replacement to clear uncertain server state.
 - A permanent refusal stops retries for that source or channel. The app decides which server replies mean refusal. A missing WebSocket close code or 1006 is always retried. SSE retries an ordinary end of stream. HTTP 204 ends it cleanly. An unsupported transport ends with a problem.
+
+## Rejected messages
+
+A decoder rejects a message when it throws or returns `undefined`. The client then reports one `decode` problem and counts one loss. A kept value becomes `stale`, because the rejected message could have changed it. The channel stays joined, so the next message is not missed. The next complete `latest` value makes the channel `current` again.
+
+An `ordered` channel starts again, because the position of the rejected change is unknown. With `dense` and `linked` it asks for a new snapshot. A decoder that returns a promise stops its channel and retries, because it would fail for every message.
 
 ## Limits
 

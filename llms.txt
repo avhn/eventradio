@@ -64,8 +64,10 @@ export function follow(url: string, show: (n: number) => void) {
 ```
 
 - A decoder takes `unknown`, checks it synchronously and returns a value. Throw on failure. Never return `undefined` or a promise. `JSON.parse` alone does not check a payload.
-- The default WebSocket protocol reads JSON text with `event`, optional `key` and `data`. It sends nothing. Use `{ protocol: channels }` only for a server that accepts join and leave messages and echoes the join id in `joined` or `denied`. For another format, supply [your own protocol](docs/recipes.md#your-own-protocol).
+- The default WebSocket protocol reads JSON text with `event`, optional `key` and `data`. A frame with `data` can use `type` in place of `event`. It sends nothing. Use `{ protocol: channels }` only for a server that accepts join and leave messages and echoes the join id in `joined` or `denied`. For another format, supply [your own protocol](docs/recipes.md#your-own-protocol).
 - A keyed event takes a string unless you supply a key function. Listeners with the same event name and key share one subscription on a source. `on` sees future accepted changes. Read `channel.value.getSnapshot()` for the last published state. `subscribe` does not replay an existing snapshot. Starting a source can publish a new one before `subscribe` returns. Read after subscribing and again when notified. Do not use the returned stop function inside that first call.
+- A decoder that throws or returns `undefined` reports `decode`, counts one loss and marks a kept value `stale`. The channel stays joined and takes the next message. An `ordered` channel starts again.
+- A keyed lookup such as `quote("NOVA")` returns the same channel object while the channel is in use. You can use it as an effect dependency.
 - A listener that throws does not stop the next one. Set `onError` on the client or on one `on` call. Without a handler, the message and cause go to the console. A cause can contain private data.
 
 ## Use an existing socket or store
@@ -159,17 +161,17 @@ export function listen(
 }
 ```
 
-Use an absolute HTTP or HTTPS URL. SSE decoders get text. The server above sends `event: notice`. Unnamed events go to `message`. Use a streaming `fetch`. On React Native supply it explicitly, for example the named `fetch` from `expo/fetch`. See [React Native](docs/recipes.md#react-native).
+An address such as `/events` belongs to the page. Without a page, use an absolute HTTP or HTTPS URL. SSE decoders get text. The server above sends `event: notice`. Unnamed events go to `message`. Use a streaming `fetch`. On React Native supply it explicitly, for example the named `fetch` from `expo/fetch`. See [React Native](docs/recipes.md#react-native).
 
 Read credentials in the endpoint function, which runs once per attempt. Use `refresh` for a renewable failure and `refused` only for a permanent refusal. Match the codes to your server. `Last-Event-ID` is shared by the whole stream. It cannot prove that every event arrived.
 
 ## Poll until the server can stream
 
-Use `poll(request, events, options)` for [one request at a time](docs/recipes.md#from-polling-to-server-sent-events). Read a bounded response with the supplied `signal`. Return a positive `nextMs` and pass the `Retry-After` header as `retryAfter`. Return `status: 304` for no change. A `change` is `{ event, raw }` or a list in delivery order. One cursor covers the source. It can advance past unsubscribed events without decoding them. It does not wait for listeners to finish. Keep a listener for every required event. A decoder failure or a pause during delivery does not commit the answer's cursor. A stream keeps its old cursor, but releasing a covered subscription can clear a conditional ETag. Accept valid repeats and [check operation ids](docs/architecture.md#polling) before applying side effects. With `conditional: true`, only a successful answer with `change` can set or clear the snapshot ETag. A replacement ETag must cover a subscribed value. A 304 keeps the current ETag.
+Use `poll(request, events, options)` for [one request at a time](docs/recipes.md#from-polling-to-server-sent-events). Read a bounded response with the supplied `signal`. Return a positive `nextMs` and pass the `Retry-After` header as `retryAfter`. Return `status: 304` for no change. A `change` is `{ event, raw }` or a list in delivery order. One cursor covers the source. It can advance past unsubscribed events without decoding them. It does not wait for listeners to finish. Keep a listener for every required event. The cursor also advances past a message that a decoder rejects, but such a message clears an ETag. A pause or a lost subscription during delivery keeps the old cursor. A stream keeps its old cursor, but releasing a covered subscription can clear a conditional ETag. Accept valid repeats and [check operation ids](docs/architecture.md#polling) before applying side effects. With `conditional: true`, only a successful answer with `change` can set or clear the snapshot ETag. A replacement ETag must cover a subscribed value. A 304 keeps the current ETag.
 
 ## Validate a payload
 
-Pass `schema(Price)` to an event rule such as `keyed(latest(schema(Price)))`. `Price` must be a synchronous Standard Schema v1 validator. Listeners get its output type. A `decode` problem omits raw field values and the validator's message. For example: `market.quote reported decode. Check the input at last.` A path appears when available and may be shortened. Dictionary keys may appear when their values fail validation. Do not put account IDs or other private data in custom issue paths. Rejected input is not delivered and can leave a retained value stale. See the [schema recipe](docs/recipes.md#validating-with-a-schema).
+Pass `schema(Price)` to an event rule such as `keyed(latest(schema(Price)))`. `Price` must be a synchronous Standard Schema v1 validator. Listeners get its output type. A `decode` problem omits raw field values and the validator's message. For example: `market.quote reported decode. Check the input at last.` A path appears when available and may be shortened. Dictionary keys may appear when their values fail validation. Do not put account IDs or other private data in custom issue paths. Rejected input is not delivered and marks a retained value stale. The channel keeps listening. See the [schema recipe](docs/recipes.md#validating-with-a-schema).
 
 ## Move a connection to a worker
 

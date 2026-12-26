@@ -82,7 +82,7 @@ const meter = (adapter: Adapter) => source(adapter, { level: Number });
 
 ### `keyed`
 
-Give each key its own subscription. Without a key function, pass one string.
+Give each key its own subscription. Without a key function, pass one string. Lookups return the same channel while its subscription or keepMs hold lasts.
 
 ```ts
 type InputRule =
@@ -369,7 +369,7 @@ const listen = (price: Channel<number>) => price.on((n) => console.log(n));
 
 ### `Decoder`
 
-Check one input synchronously and return a value. Throw on invalid input.
+Check one input synchronously and return a value. Throw on invalid input. A throw or an undefined result reports a decode error and breaks coverage. Plain decoders and latest keep listening. Ordered rules restart from a known position.
 
 ```ts
 type Decoder<T> = (raw: unknown) => T;
@@ -1592,7 +1592,7 @@ Receive Phoenix Channels messages. Give the full WebSocket URL with vsn=2.0.0. U
 
 Topics starting with `realtime:` use Supabase Realtime. The decoder receives the full broadcast or postgres_changes payload. Put all requested filters in config.postgres_changes. Identical filters share a binding. A change must match a confirmed binding's operation and any schema and table named in the change. Listen for system messages to see database subscription errors. The server can retry those while broadcasts continue.
 
-A heartbeat needs a matching answer within answerTimeoutMs. The interval is 25000 ms. A crash retries the whole topic together. An unmatched topic or permission denial erases its values and stops all its events for this login. A final system message still reaches listeners but is not cached. Other join errors back off unless joinError says otherwise. A clean channel close ends that topic. A socket close retries unless close says otherwise. An expired Realtime token asks the endpoint for fresh credentials before rejoining.
+A heartbeat needs a matching answer within answerTimeoutMs. Set heartbeatIntervalMs to change the default interval of 25000 ms. A crash retries the whole topic together. An unmatched topic or permission denial erases its values and stops all its events for this login. A final system message still reaches listeners but is not cached. Other join errors back off unless joinError says otherwise. A clean channel close ends that topic. A socket close retries unless close says otherwise. An expired Realtime token asks the endpoint for fresh credentials before rejoining.
 
 ```ts
 declare function phoenix<const E extends Events>(
@@ -1642,6 +1642,8 @@ Use the key as the Phoenix topic. Events on one topic share a join and its param
 interface PhoenixOptions extends Omit<SocketOptions, "protocol" | "ping" | "silenceMs"> {
   /** Join this topic for unkeyed events. The default is the event name. */
   readonly topic?: string;
+  /** Send a heartbeat this often in milliseconds. Use a positive integer. The default is 25000. */
+  readonly heartbeatIntervalMs?: number;
   /** Return the join payload for each new subscription, including after reconnecting.
    * For Supabase Realtime, include config and the current access_token here. Throw to retry
    * just this topic. */
@@ -1716,7 +1718,7 @@ const headers = ({ cursor }: PollRequest) => (cursor ? { "If-None-Match": cursor
 
 ### `Answer`
 
-Return one answer after reading the response. Omit the change when nothing changed. One cursor covers the whole source. Changes for unsubscribed names can be skipped. The cursor advances after the subscribed channels accept their inputs, without waiting for listeners to finish. A decoder failure or a pause midway does not commit the answer's cursor. A stream keeps its old cursor, but releasing a covered subscription can clear a conditional ETag. Accept valid repeats on retry. Check operation ids in the listener before applying side effects. See [Polling](architecture.md#polling).
+Return one answer after reading the response. Omit the change when nothing changed. One cursor covers the whole source. Changes for unsubscribed names can be skipped. The cursor advances after the subscribed channels accept their inputs, without waiting for listeners to finish. A rejected message does not stop the list, but it clears the ETag. A pause or a lost subscription midway prevents the cursor from advancing. A stream keeps its old cursor, but releasing a covered subscription can clear a conditional ETag. Accept valid repeats on retry. Check operation ids in the listener before applying side effects. See [Polling](architecture.md#polling).
 
 ```ts
 type Change<N extends string> = {
@@ -3340,7 +3342,7 @@ function createLast(quote: () => Channel<{ last: number }> | undefined) {
 
 ### `sse`
 
-Share one server-sent event stream across names. Unnamed events go to `message`. Decoders receive text, not parsed JSON. Return a new plan on each attempt to rotate a token. The client retries network failures, unexpected responses and end of stream unless refused. It respects Retry-After and treats `retry:` as a minimum delay capped at five minutes. A shared Last-Event-ID helps the server resume but does not prove that no events were missed.
+Share one server-sent event stream across names. Unnamed events go to `message`. Decoders receive text, not parsed JSON. Return a new plan on each attempt to rotate a token. Relative addresses use the page base. Without a page base, use an absolute HTTP(S) address. The client retries network failures, unexpected responses and end of stream unless refused. It respects Retry-After and treats `retry:` as a minimum delay capped at five minutes. A shared Last-Event-ID helps the server resume but does not prove that no events were missed.
 
 ```ts
 declare function sse<const E extends Readonly<Record<string, InputRule>>>(
@@ -3438,7 +3440,8 @@ Return the same feed with fresh credentials on each attempt.
 
 ```ts
 interface StreamPlan {
-  /** Use an absolute HTTP or HTTPS address without a username or password. */
+  /** Give an HTTP or HTTPS address without a username or password. A relative one belongs to
+   * the page. */
   readonly url: string;
   /** Add request headers. The client sets Accept and Last-Event-ID itself. */
   readonly headers?: Readonly<Record<string, string>>;
@@ -4400,7 +4403,7 @@ function useLabel(price: Channel<number>) {
 
 ### `channels`
 
-Join and leave by name. For example, answer `{"join":"quote","key":"NOVA","id":7}` with `{"type":"joined","id":7}` or `{"type":"denied","id":7}`. Send data as usual.
+Join and leave by name. For example, answer `{"join":"quote","key":"NOVA","id":7}` with `{"type":"joined","id":7}` or `{"type":"denied","id":7}`. Control frames have no data. On frames with data, `type` can name the event when `event` is absent, except for `ready`, `joined` and `denied`.
 
 ```ts
 declare const channels: Protocol<Frame>;
@@ -4421,7 +4424,7 @@ const market = webSocket(
 
 ### `webSocket`
 
-Open one socket when the first listener subscribes. By default each JSON message has an event name, an optional key and data for the decoder. Supply a protocol for other formats.
+Open one socket when the first listener subscribes. By default each JSON message has an `event`, an optional `key` and `data` for the decoder. On frames with data, `type` can name the event if `event` is absent, except for `ready`. Supply a protocol for other formats. Relative addresses use the page base and its matching WebSocket scheme. Without a page base, use an absolute address.
 
 ```ts
 declare function webSocket<const E extends InputEvents>(
