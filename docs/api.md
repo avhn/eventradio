@@ -13,13 +13,16 @@ These are the exports of each entry point. The descriptions come from the commen
 - `eventradio/query`: [`refetch`](#refetch), [`QueryKey`](#querykey), [`QueryClient`](#queryclient)
 - `eventradio/react`: [`useEvent`](#useevent), [`useStatus`](#usestatus), [`useValue`](#usevalue)
 - `eventradio/resume`: [`page`](#page), [`native`](#native), [`NativeState`](#nativestate)
+- `eventradio/schema`: [`schema`](#schema)
 - `eventradio/socket-io`: [`socketIO`](#socketio), [`SocketFrame`](#socketframe), [`SocketProtocol`](#socketprotocol), [`Socket`](#socket), [`SocketIOOptions`](#socketiooptions)
 - `eventradio/sse`: [`sse`](#sse), [`StreamFetch`](#streamfetch), [`StreamPlan`](#streamplan), [`StreamOptions`](#streamoptions)
 - `eventradio/store`: [`fromStore`](#fromstore)
+- `eventradio/tabs`: [`tabs`](#tabs)
 - `eventradio/testing`: [`fakeClock`](#fakeclock), [`record`](#record), [`replay`](#replay), [`faults`](#faults), [`testSource`](#testsource), [`FakeClock`](#fakeclock-type), [`RecordedInput`](#recordedinput), [`Recording`](#recording), [`Fault`](#fault), [`FaultPlan`](#faultplan), [`Peer`](#peer), [`TestSource`](#testsource-type)
 - `eventradio/testing/contract`: [`checkAdapter`](#checkadapter), [`Harness`](#harness)
 - `eventradio/trace`: [`createRecorder`](#createrecorder), [`Row`](#row), [`Report`](#report), [`Recorder`](#recorder)
 - `eventradio/websocket`: [`channels`](#channels), [`webSocket`](#websocket), [`Packet`](#packet), [`Protocol`](#protocol), [`Frame`](#frame), [`Wire`](#wire), [`SocketPlan`](#socketplan), [`SocketOptions`](#socketoptions)
+- `eventradio/worker`: [`fromWorker`](#fromworker), [`serveWorker`](#serveworker), [`WorkerOptions`](#workeroptions)
 
 ## `eventradio`
 
@@ -99,7 +102,7 @@ const levels = keyed(Number, (symbol: string, depth: number) => `${symbol}:${dep
 
 ### `latest`
 
-Use this when each event replaces the entire value. A failed check marks it stale.
+Use this when each event replaces the entire value. The decoder rejects invalid input. The optional predicate decides whether a decoded value is complete. A false result still reaches listeners but marks the value stale.
 
 ```ts
 declare function latest<T>(
@@ -113,7 +116,11 @@ Example:
 ```ts
 import { latest } from "eventradio";
 
-const temperature = latest(Number, (n) => Number.isFinite(n));
+const temperature = latest((raw: unknown) => {
+  if (typeof raw !== "number" || !Number.isFinite(raw))
+    throw new TypeError("weather.temperature: Send a finite number.");
+  return raw;
+});
 ```
 
 ### `sampled`
@@ -1936,6 +1943,91 @@ import { native, type NativeState } from "eventradio/resume";
 const lifecycle = (state: NativeState) => native(state);
 ```
 
+## `eventradio/schema`
+
+### `schema`
+
+Turn a synchronous Standard Schema v1 validator into a decoder. Listeners receive its output. A problem omits raw field values and the validator's message. It shows a path when available and may shorten it. Dictionary keys may appear when their values fail validation. Do not put account IDs or other private data in custom issue paths. Asynchronous validation is not supported.
+
+```ts
+type SchemaOutput<S extends StandardSchema<unknown>> =
+  | Extract<
+      S["~standard"]["types"],
+      {
+        readonly output: unknown;
+      }
+    >["output"]
+  | Extract<Awaited<ReturnType<S["~standard"]["validate"]>>, Success>["value"];
+
+type StandardSchema<Result> = {
+  /** The validator exposes its Standard Schema interface here. */
+  readonly "~standard": {
+    /** Only version 1 is supported. */
+    readonly version: 1;
+    /** This is the name of the validation library. */
+    readonly vendor: string;
+    /** Libraries can declare these types without providing them at runtime. */
+    readonly types?:
+      | {
+          /** This is the input before validation. */
+          readonly input: unknown;
+          /** This is the value listeners receive. */
+          readonly output: unknown;
+        }
+      | undefined;
+    /** Check one input and return either the output or the issues. */
+    readonly validate: (raw: unknown) => Result | Promise<Result>;
+  };
+};
+
+type Segment = {
+  /** Only the key identifies the field. */
+  readonly key: PropertyKey;
+};
+
+type Issue = {
+  /** The validator's own message can contain private data. */
+  readonly message: string;
+  /** The path starts at the root of the input. */
+  readonly path?: readonly (PropertyKey | Segment)[] | undefined;
+};
+
+type Success = {
+  /** This is the output after validation and any transforms. */
+  readonly value: unknown;
+  /** A successful check has no issues. */
+  readonly issues?: undefined;
+};
+
+type Validation =
+  | Success
+  | {
+      /** Each issue describes a failed check. */
+      readonly issues: readonly Issue[];
+    };
+
+declare function schema<S extends StandardSchema<Validation>>(
+  definition: S,
+): Decoder<Safe<SchemaOutput<S>>>;
+```
+
+Example:
+
+```ts
+import { latest } from "eventradio";
+import { schema } from "eventradio/schema";
+
+const count = schema({
+  "~standard": {
+    version: 1,
+    vendor: "counter",
+    validate: (raw) =>
+      typeof raw === "number" ? { value: raw } : { issues: [{ message: "Expected a number." }] },
+  },
+});
+const events = { count: latest(count) };
+```
+
 ## `eventradio/socket-io`
 
 ### `socketIO`
@@ -2333,6 +2425,45 @@ const feed = fromStore(
   { getSnapshot: () => 12, on: (name: string, notify: Stop) => () => {} },
   { events: ["change", "status"], current: (n) => n >= 0 },
 );
+```
+
+## `eventradio/tabs`
+
+### `tabs`
+
+Elect one owner for listening tabs on the same site and in the same browser storage partition. Include the source and account in the name. End the client before switching accounts and use a new name. Use a different name if the events or their meanings change. Try the [tabs recipe](recipes.md#sharing-a-connection-between-tabs) on HTTPS or localhost.
+
+Any script on the same origin in that partition can discover the name, read subscriptions and raw events, and send messages. This is not an access control boundary. Never put credentials in the name. Inputs must support structured cloning. Use raw inputs only. Keep local and test emitters in one tab. With fromWorker, each tab checks the raw input itself, even if you selected worker decoding for a dedicated connection.
+
+If either Web Locks or BroadcastChannel is missing, each tab connects directly. When the owner closes, freezes or stops answering, a listening tab can take over and rejoin. The old connection can overlap the new one until it closes. A retained value stays stale until a complete value arrives or ordered recovery proves it current. Repeated relay messages are ignored. The server must number events to recognize repeats across connections.
+
+```ts
+declare function tabs<E extends Events>(
+  feed: Source<E>,
+  options: {
+    /** Use one nonsecret name per source and login. */
+    readonly name: string;
+  },
+): Source<E>;
+```
+
+Example:
+
+```ts
+import { createClient, keyed, latest } from "eventradio";
+import { tabs } from "eventradio/tabs";
+import { webSocket } from "eventradio/websocket";
+
+function price(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isFinite(raw))
+    throw new TypeError("market.quote: Send a finite number as data.");
+  return raw;
+}
+const prices = webSocket("wss://example.org/prices", { quote: keyed(latest(price)) });
+const market = tabs(prices, { name: "prices:account-42" });
+const desk = createClient({ market });
+desk.events.market.quote("NOVA").on(console.log);
+window.addEventListener("pagehide", () => desk.end(), { once: true });
 ```
 
 ## `eventradio/testing`
@@ -3173,4 +3304,76 @@ Example:
 import { type SocketOptions } from "eventradio/websocket";
 
 const options: SocketOptions = { close: (code) => (code === 4403 ? "refused" : "retry") };
+```
+
+## `eventradio/worker`
+
+### `fromWorker`
+
+Start a fresh dedicated worker on demand for each connection attempt. Match the source key in createClient to the key in serveWorker. See the [worker recipe](recipes.md#running-a-source-in-a-worker) for both files and how to serve them.
+
+The page owns subscriptions and listeners and retries owned attempts. A borrowed adapter keeps its owner's connection policy and reconnects in the same worker. By default the worker sends raw input that must support structured cloning. With worker decoding, cloning must preserve the decoder's output instead. Whole ArrayBuffers and full views transfer ownership. Do not reuse transferred buffers.
+
+The worker parses frames and sends samples and control replies in order. The page acknowledges delivery. Even when the server is quiet, the worker must answer within answerTimeoutMs. Keep any state needed across attempts in the page.
+
+```ts
+declare function fromWorker<const E extends Events>(
+  open: () => Worker,
+  events: Checked<E>,
+  options?: WorkerOptions,
+): Source<E>;
+```
+
+Example:
+
+```ts
+import { fromWorker } from "eventradio/worker";
+
+const market = fromWorker(() => new Worker("/market.js", { type: "module" }), { trade: Number });
+```
+
+### `serveWorker`
+
+Install this in a dedicated worker before the first top-level await. Match each key to the corresponding key in createClient on the page. See the [worker recipe](recipes.md#running-a-source-in-a-worker). A factory can ask for the page's token during login. It gets a new promise on the next attempt. Keep projection and key functions in the page. Call the returned function to stop serving.
+
+```ts
+declare function serveWorker(
+  sources: Readonly<
+    Record<string, Source<Events> | ((token: () => Promise<string>) => Source<Events>)>
+  >,
+): Stop;
+```
+
+Example:
+
+```ts
+import { webSocket } from "eventradio/websocket";
+import { serveWorker } from "eventradio/worker";
+
+serveWorker({ market: webSocket("wss://example.org/feed", { trade: Number }) });
+```
+
+### `WorkerOptions`
+
+Set connection policy on the page. The page's limits cover all unacknowledged input on the port, including data waiting for a decoder. A custom clock must use wall milliseconds.
+
+```ts
+interface WorkerOptions extends Policy {
+  /** Decode in the page by default and send raw inputs that support structured cloning.
+   * To decode in the worker, give both files the same event definitions and return values
+   * that structured cloning preserves.
+   * When sharing a connection across tabs, each page checks the raw input instead. */
+  readonly decode?: "page" | "worker";
+  /** Supply one token on request for this attempt. Use signal to cancel the lookup and get
+   * a fresh credential when refresh is true. The worker never receives this function. */
+  readonly token?: (request: Pick<Attempt, "signal" | "refresh">) => string | PromiseLike<string>;
+}
+```
+
+Example:
+
+```ts
+import { type WorkerOptions } from "eventradio/worker";
+
+const options: WorkerOptions = { decode: "worker", connectTimeoutMs: 5000 };
 ```

@@ -5,6 +5,7 @@ Each block is a complete file from the repository. Replace the example addresses
 - Already connected? [Move one listener at a time](moving.md), or [borrow a store](#borrowing-a-store).
 - Match a server's messages with [WebSocket](#your-own-protocol) or [Socket.IO](#socketio-prices-in-rooms).
 - Start with [polling](#from-polling-to-server-sent-events) or [read an HTTP stream](#server-sent-events).
+- [Validate a payload](#validating-with-a-schema), [move a source to a worker](#running-a-source-in-a-worker) or [share a connection across tabs](#sharing-a-connection-between-tabs).
 - [Recover numbered trades](#numbered-trades) with a snapshot or pages of history.
 - [Resume after sleep](#returning-to-the-app), [handle push hints](#push-hints) or [refresh a query](#refreshing-a-tanstack-query-key).
 - [Share a client in React](#sharing-a-client-in-react) and [test it offline](#testing-a-component).
@@ -648,9 +649,175 @@ export function alerts(
 
 The client sets `Accept` and `Last-Event-ID` itself. An empty id clears the previous one. A server can use the id to resume the feed, but the app still needs a way to fetch fresh data after a break. For JSON in `data:`, parse the text in your decoder and check the result before returning it.
 
+## Validating with a schema
+
+Install Zod with `npm install zod` or `bun add zod`. Pass a synchronous Standard Schema v1 validator to `schema`. eventradio also tests Valibot and ArkType. For `{"event":"quote","key":"NOVA","data":{"last":"17.25"}}`, listeners get the validator's output type: `last` is a number and a missing `currency` becomes `"USD"`.
+
+If `last` is `"not-a-price"`, [onError](api.md#options) receives `market.quote reported decode. Check the input at last.` No listener receives the rejected quote. An existing value becomes stale; check `quote.status.getSnapshot().freshness`.
+
+A problem omits raw field values and the validator's message. It shows a field path when available and may shorten it. Dictionary keys may appear when their values fail validation. Do not put account IDs or other private data in custom issue paths. If validation returns a promise, the adapter reports that it needs a synchronous schema.
+
+[examples/recipes/schema.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/schema.ts)
+
+```ts
+import { keyed, latest } from "eventradio";
+import { schema } from "eventradio/schema";
+import { webSocket, type SocketOptions } from "eventradio/websocket";
+import { z } from "zod";
+
+const Price = z.object({
+  last: z
+    .string()
+    .regex(/^\d+(\.\d+)?$/)
+    .transform(Number)
+    .pipe(z.number()),
+  currency: z.string().default("USD"),
+});
+
+/** Read a price sent as text. Each quote replaces the last one for that symbol.
+ * @example
+ * import { createClient } from "eventradio";
+ * const live = createClient({ market: quotes() });
+ * live.events.market.quote("NOVA").on(({ last, currency }) => console.log(last.toFixed(2), currency));
+ * window.addEventListener("pagehide", () => live.end(), { once: true });
+ */
+export function quotes(options: SocketOptions = {}) {
+  return webSocket("wss://prices.example/quotes", { quote: keyed(latest(schema(Price))) }, options);
+}
+```
+
+## Running a source in a worker
+
+Save the files below as `worker.ts` and `market-worker.ts`. Call [fromWorker](api.md#fromworker) in the page and [serveWorker](api.md#serveworker) in a dedicated Web Worker. The `market` key in `createClient` must match the `market` key in `serveWorker`. In the worker, use `webSocket`, `sse`, `poll` or your own adapter.
+
+Vite and webpack build the worker from the `new Worker(new URL(...))` line. Name the source file in it: `./market-worker.ts`.
+
+Without such a bundler, build both files with `bun build worker.ts market-worker.ts --target browser --outdir public` and serve `public/` as static files. The page then loads `/worker.js`, which starts `/market-worker.js`. In a module script, import `watchPrices` from `./worker.js`, call it as `const desk = watchPrices()` and end it with `desk.end()` on logout.
+
+Provide a same-origin `POST /market-token` endpoint that uses the page's login and returns the token as text. When the request body has `{"refresh":true}`, return a fresh token rather than the rejected one. Pass the attempt's `signal` to `fetch` so ending the attempt cancels the lookup. In this example, the WebSocket server uses close code `4401` to request a refresh and `4403` to refuse access. Match the close codes to your server.
+
+After accepting `{"login":"sample"}`, the WebSocket server sends `{"type":"ready"}`. For `{"join":"quote","key":"NOVA","id":7}`, send `{"type":"joined","id":7}` with the actual join id. Then send quotes like `{"event":"quote","key":"NOVA","data":17}`.
+
+The worker opens the connection and parses frames. By default it sends raw inputs that the browser must be able to copy by structured cloning. With `decode: "worker"`, use matching event definitions and return outputs that structured cloning preserves. Do not reuse transferred buffers. The page calls listeners and retries owned attempts. A borrowed adapter keeps its owner's connection policy inside the worker. With [tab sharing](#sharing-a-connection-between-tabs), each tab decodes the raw input even if you selected worker decoding.
+
+Copying messages back to the page costs time. A worker can help with large frames, expensive parsing or decoding, or a busy page. Measure with your own messages before switching.
+
+[examples/recipes/worker.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/worker.ts)
+
+```ts
+import { createClient, keyed, latest } from "eventradio";
+import { fromWorker, type WorkerOptions } from "eventradio/worker";
+
+function price(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isFinite(raw))
+    throw new TypeError("market.quote: Send a finite number as data.");
+  return raw;
+}
+
+const readToken: NonNullable<WorkerOptions["token"]> = async ({ signal, refresh }) => {
+  const response = await fetch("/market-token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh }),
+    signal,
+  });
+  if (!response.ok) throw new Error("market.quote: Check the credential endpoint.");
+  return response.text();
+};
+
+/** Start a page session. Read the current credential only when the worker asks for it.
+ * @example
+ * const desk = watchPrices();
+ * window.addEventListener("pagehide", () => desk.end(), { once: true });
+ */
+export function watchPrices(token = readToken) {
+  const market = fromWorker(
+    () => new Worker(new URL("./market-worker.js", import.meta.url), { type: "module" }),
+    { quote: keyed(latest(price)) },
+    { token, decode: "worker" },
+  );
+  const desk = createClient({ market });
+  desk.events.market.quote("NOVA").on((price) => console.log(price));
+  return desk;
+}
+```
+
+[examples/recipes/market-worker.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/market-worker.ts)
+
+```ts
+import { keyed, latest } from "eventradio";
+import { channels, webSocket } from "eventradio/websocket";
+import { serveWorker } from "eventradio/worker";
+
+function price(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isFinite(raw))
+    throw new TypeError("market.quote: Send a finite number as data.");
+  return raw;
+}
+
+// This server uses 4401 to request fresh credentials and 4403 to refuse access.
+serveWorker({
+  market: (token) =>
+    webSocket(
+      async () => ({
+        url: "wss://example.org/market",
+        login: JSON.stringify({ login: await token() }),
+      }),
+      { quote: keyed(latest(price)) },
+      {
+        protocol: channels,
+        close: (code) => (code === 4401 ? "refresh" : code === 4403 ? "refused" : "retry"),
+      },
+    ),
+});
+```
+
+## Sharing a connection between tabs
+
+Open the same app URL in two tabs in the same browser on HTTPS or localhost. In each tab, wrap the source in `tabs(source, { name })`. Use the same name for the same source and account within that browser storage partition. Use a nonsecret account identifier, not a token. End the old client before switching accounts. Change the name if the events or their meaning change.
+
+The sharing name groups tabs. It does not authenticate the socket. Have your server authenticate the upgrade, for example with your app's session cookie on a same-origin WebSocket. Call `sharedPrices(undefined, account, endpoint)` and subscribe with `desk.events.market.quote("NOVA").on(console.log)` on the returned `desk`. When the server receives `{"join":"quote","key":"NOVA","id":7}`, it replies with `{"type":"joined","id":7}` using the actual join id. A quote is `{"event":"quote","key":"NOVA","data":17}`.
+
+Web Locks choose one owner and BroadcastChannel carries raw input that supports structured cloning. Each tab decodes for its own listeners. Other scripts on the same origin in that partition can read and send messages, so the name is not an access control boundary. Local and test emitters cannot be shared. If either Web Locks or BroadcastChannel is missing, each tab connects directly.
+
+When the owner closes, freezes or stops answering, another listening tab can take over and rejoin. The old connection can overlap the new one until it closes. A retained value stays stale until a complete value arrives or ordered recovery proves it current.
+
+The price decoder rejects malformed input. The optional predicate passed to [latest](api.md#latest) decides whether a decoded value is complete, not whether to deliver it.
+
+[examples/recipes/tabs.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/tabs.ts)
+
+```ts
+import { createClient, keyed, latest, type Session } from "eventradio";
+import { tabs } from "eventradio/tabs";
+import { channels, webSocket } from "eventradio/websocket";
+
+function price(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isFinite(raw))
+    throw new TypeError("market.quote: Send a finite number as data.");
+  return raw;
+}
+
+/** Call this in each tab. End the previous login before sharing a feed for another account.
+ * Use a nonsecret account identifier. Other scripts on the same origin can read the feed.
+ * @example
+ * const first = sharedPrices(undefined, "account-42", "wss://example.org/prices");
+ * first.events.market.quote("NOVA").on(console.log);
+ * const second = sharedPrices(first, "account-81", "wss://example.org/prices");
+ * second.end();
+ */
+export function sharedPrices(previous: Session | undefined, account: string, endpoint: string) {
+  previous?.end();
+  const prices = webSocket(endpoint, { quote: keyed(latest(price)) }, { protocol: channels });
+  const market = tabs(prices, { name: `prices:${account}` });
+  return createClient({ market });
+}
+```
+
 ## React Native
 
 For an Expo app, use `import { fetch } from "expo/fetch"` in the app and pass that function as the first argument of `alerts(fetch, token)` above. [Expo's streaming example](https://docs.expo.dev/versions/latest/sdk/expo/) shows how it reads bytes before the response ends. eventradio uses the same reader. It requires an explicit [streaming fetch](api.md#streamfetch) on React Native. The recipe sets `asciiIds: true` so a non-ASCII id is reported and cleared before the next request.
+
+React Native has no browser Web Workers or Web Locks. Use the adapter directly instead of `fromWorker`. If you use `tabs` in shared code, it returns the original source on React Native.
 
 The tests use a stream in place of the mobile network. We have not tested on a physical phone. Check that your device receives the first event while the server keeps the response open.
 

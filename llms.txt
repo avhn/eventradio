@@ -19,13 +19,16 @@ Receive typed live events in a TypeScript app. Share a client for one login. Eac
 | `eventradio/local` | `local` |
 | `eventradio/react` | `useEvent`, `useValue`, `useStatus` |
 | `eventradio/ordered` | `ordered`, `Order`, `Position`, `Snapshot`, `Recovery`, `Replay` |
+| `eventradio/schema` | `schema` |
+| `eventradio/worker` | `fromWorker`, `serveWorker`, `WorkerOptions` |
+| `eventradio/tabs` | `tabs` |
 | `eventradio/trace` | `createRecorder`, `Recorder`, `Report`, `Row` |
 | `eventradio/devtools` | `mountPanel`, `panelPlugin` |
 | `eventradio/mcp` | `serveTrace` |
 | `eventradio/testing` | `fakeClock`, `testSource`, `record`, `replay`, `faults`, `FaultPlan` |
 | `eventradio/testing/contract` | `checkAdapter`, `Harness` |
 
-Install with `npm install eventradio` or `bun add eventradio`. Import from these entry points. The [API reference](docs/api.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
+Install with `npm install eventradio` or `bun add eventradio`. The schema, worker and tabs entry points need 0.4.0 or newer. The [API reference](docs/api.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
 
 ## Connect and listen
 
@@ -122,6 +125,18 @@ Read credentials in the endpoint function, which runs once per attempt. Use `ref
 ## Poll until the server can stream
 
 Use `poll(request, events, options)` for [one request at a time](docs/recipes.md#from-polling-to-server-sent-events). Read a bounded response with the supplied `signal`. Return a positive `nextMs` and pass the `Retry-After` header as `retryAfter`. Return `status: 304` for no change. A `change` is `{ event, raw }` or a list in delivery order. One cursor covers the source. It can advance past unsubscribed events without decoding them. It does not wait for listeners to finish. Keep a listener for every required event. A decoder failure or a pause during delivery does not commit the answer's cursor. A stream keeps its old cursor, but releasing a covered subscription can clear a conditional ETag. Accept valid repeats and [check operation ids](docs/architecture.md#polling) before applying side effects. With `conditional: true`, only a successful answer with `change` can set or clear the snapshot ETag. A replacement ETag must cover a subscribed value. A 304 keeps the current ETag.
+
+## Validate a payload
+
+Pass `schema(Price)` to an event rule such as `keyed(latest(schema(Price)))`. `Price` must be a synchronous Standard Schema v1 validator. Listeners get its output type. A `decode` problem omits raw field values and the validator's message. For example: `market.quote reported decode. Check the input at last.` A path appears when available and may be shortened. Dictionary keys may appear when their values fail validation. Do not put account IDs or other private data in custom issue paths. Rejected input is not delivered and can leave a retained value stale. See the [schema recipe](docs/recipes.md#validating-with-a-schema).
+
+## Move a connection to a worker
+
+In a browser, pass a fresh worker factory and the event definitions to `fromWorker`. Match the key in `serveWorker` to the source key in `createClient`. The worker opens the connection and parses frames. The page supplies one `token` per attempt when requested. Use `signal` to cancel the lookup and get a fresh token when `refresh` is true. The page calls listeners and retries owned attempts. A borrowed adapter keeps its owner's connection policy in the worker. Decoding stays in the page by default, so raw inputs must support structured cloning. With `decode: "worker"`, use matching event definitions and outputs that cloning preserves. Do not reuse transferred buffers. Measure the cost of copying messages with your own input. See the [worker recipe](docs/recipes.md#running-a-source-in-a-worker).
+
+## Share a connection between tabs
+
+Open the same app in two tabs on HTTPS or localhost. Wrap a network source with `tabs(source, { name })` before passing it to `createClient`. Use a nonsecret source and account name. It groups tabs within a browser storage partition and does not authenticate the connection. End the old client before changing accounts. Web Locks elect one owner and BroadcastChannel carries raw input. Each tab decodes and keeps its own values and listeners, even with a worker source. If either browser API is missing, each tab connects directly. After takeover the replacement rejoins, but a retained value stays stale until a complete value arrives or ordered recovery proves it current. Connections can overlap until the old one closes. Other scripts on the same origin can read or send messages. On React Native, use the adapter directly rather than `fromWorker`. See the [tabs recipe](docs/recipes.md#sharing-a-connection-between-tabs).
 
 ## Refresh a query
 

@@ -28,6 +28,18 @@ An owned link lets eventradio reconnect and check its health. A borrowed link at
 
 A borrowed Socket.IO socket keeps its settings. While it is active the adapter waits for the Manager. If it is inactive, `needsOwner` can tell the app to act. Only a successful connection resets this notice. The adapter can retry attaching its listeners, but never starts or closes the borrowed connection. See [moving an existing app](moving.md).
 
+## A connection in a worker
+
+The [page](recipes.md#running-a-source-in-a-worker) opens a dedicated worker on demand. The worker runs the adapter and parses frames. The page supplies a token if requested and owns subscriptions, channel state and listeners. The page retries owned attempts and starts a fresh worker for each. A borrowed adapter keeps its owner's connection policy inside the worker.
+
+By default the worker sends raw samples for the page to decode. Raw samples must support structured cloning. With `decode: "worker"`, cloning must preserve the decoded output instead. Keys, projections and freshness still belong to the page. Samples and control replies cross the port in order. Copying them costs time, so measure with the frames your app receives.
+
+## A connection shared by tabs
+
+On HTTPS or localhost, open the same app in two tabs in the same browser. For one [source and account](recipes.md#sharing-a-connection-between-tabs) in that storage partition, Web Locks elect one owner. The owner shares upstream joins for the same channel and relays raw input over BroadcastChannel. Every tab, including the owner, decodes its own inputs and keeps its values, channel status, recovery and listeners. This also applies when the shared connection runs in a worker. If either browser API is missing, each tab connects directly.
+
+When the owner closes, freezes or stops answering, another listening tab can take over and rejoin. The old connection can overlap the new one until it closes. A retained value stays stale until a complete value arrives or ordered recovery proves it current.
+
 ## Phase and freshness
 
 The connection phase tells you when the server can take requests. The channel phase tells you whether it has accepted this subscription. Freshness tells you whether the value is complete. Read [Connection](api.md#connection) and [Health](api.md#health) separately.

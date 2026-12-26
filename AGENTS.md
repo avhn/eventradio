@@ -16,6 +16,9 @@ This guide is for changing the repository. For using the package in an app, star
 | `src/resume.ts`, `src/client.ts`                             | Page and native lifecycles, manual pauses and network returns            |
 | `src/push.ts`, `src/hint.ts`, `src/push-worker.ts`           | Login hints, duplicate checks and forwarding from the service worker     |
 | `src/store.ts`, `src/query.ts`                               | Borrowed snapshots and batched query refreshes                           |
+| `src/schema.ts`                                              | Synchronous Standard Schema decoders and bounded field paths             |
+| `src/worker.ts`, `src/remote.ts`, `src/remote-batch.ts`      | Dedicated worker connections and ordered delivery across a port          |
+| `src/tabs.ts`, `src/tabs-upstream.ts`                        | Tab ownership, upstream joins and relay of raw input                     |
 | `src/ordered.ts`, `src/position.ts`                          | Numbered event rules, epochs and links between changes                   |
 | `src/recovery.ts`, `src/replay.ts`                           | Snapshots, page checks and live changes during recovery                  |
 | `src/list.ts`, `src/trace.ts`, `src/decisions.ts`            | Channel numbers, retained decisions and their explanations               |
@@ -37,12 +40,12 @@ This guide is for changing the repository. For using the package in an app, star
 
 ## What must stay true
 
-1. Each source owns its own state. Never let a failure stop a different source. An owned adapter reconnects through the core. A borrowed client keeps its own connection policy and stays open when detached.
+1. Each source owns its own state. Never let a failure stop a different source. An owned adapter reconnects through the core, including when hosted in a worker. A borrowed client keeps its own connection policy and stays open when detached.
 2. Scope all work to the right session, attempt and join. Install cleanup before starting a link. After an `await`, check `attempt.live()` before acting. Keep the sink that belongs to that join. Retire old work before calling user cleanup. Nothing from a previous login can reach the next one.
-3. A source, event and optional key identify a channel. Listeners for the same channel share one upstream join. Stops are safe to repeat. Status alone never subscribes. Creating a client, looking up a key and rendering on a server open nothing.
+3. A source, event and optional key identify a channel. Listeners for the same channel share one join. A tab owner shares an upstream join among interested tabs. Stops are safe to repeat. Status alone never subscribes. Creating a client, looking up a key and rendering on a server open nothing.
 4. Connection phase, channel phase and freshness are separate. A new connection cannot make old data current. Only a rule with evidence of a complete value can do that. For `ordered`, only `dense` and `linked` can prove coverage from a snapshot or replay through all known changes. Mark a break before notifying observers. Count breaks, never guess how many messages were missed.
 5. Read credentials on each attempt. Back off after failures. Respect the server's minimum wait even across pause and resubscription. Refuse permanently only on evidence. A planned reconnect does not add a failure.
-6. Decode synchronously, once per input to a channel with listeners. Commit a value before calling listeners. Keep the same snapshot until a change. Do not copy listener arrays on delivery. A listener can add or remove listeners, send another event, throw or end the session. Test those cases.
+6. Decode synchronously, once per input to each consuming channel. With worker decoding, that check runs away from the page. A shared tab source relays raw inputs for each consuming tab to check. Commit a value before calling listeners. Keep the same snapshot until a change. Do not copy listener arrays on delivery. A listener can add or remove listeners, send another event, throw or end the session. Test those cases.
 7. Limit pending work by count, bytes and age. Report overflow and break coverage. Read time, set timers and draw random delays through the injected clock. Check elapsed wall time before delivery because timers can be late.
 8. Keep ES modules, zero runtime dependencies and separate entry points. Only `eventradio/react` imports React, an optional peer. Imports between source files end in `.js`. Examples use public entry points. Public types are readonly, infer names and payloads and contain no `any`.
 
