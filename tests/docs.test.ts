@@ -40,7 +40,26 @@ test(
     const declarations = blocks(markdown, "docs/api.md").filter((code) => !sources.includes(code));
     expect(declarations).toHaveLength(markdown.match(/^### /gm)!.length);
     expect(sources.length).toBeGreaterThanOrEqual(declarations.length);
-    expect(await compile([`export {};\n${declarations.join("\n")}`, ...sources])).toContain(
+    // Names such as Input and useValue belong to their own framework module.
+    const shared: string[] = [];
+    const separate: string[] = [];
+    for (const section of markdown.split(/^## `/m).slice(1)) {
+      const body = blocks(section, "docs/api.md")
+        .filter((code) => !sources.includes(code))
+        .join("\n");
+      if (!/^eventradio\/(angular|react|solid|svelte|vue)`/.test(section)) {
+        shared.push(body);
+        continue;
+      }
+      const imports = [
+        'import type { Channel, Connection, Health, Stop, Store } from "eventradio";',
+      ];
+      if (section.startsWith("eventradio/angular`"))
+        imports.push('import type { Injector, Signal } from "@angular/core";');
+      if (section.startsWith("eventradio/vue`")) imports.push('import type * as vue from "vue";');
+      separate.push([...imports, body].join("\n"));
+    }
+    expect(await compile([`export {};\n${shared.join("\n")}`, ...separate, ...sources])).toContain(
       "No type errors",
     );
   },
@@ -116,18 +135,25 @@ test(
   "every recipe is an exact copy and compiles with its real imports",
   async () => {
     const text = await read("docs/recipes.md");
-    const links = [...text.matchAll(/^\[([\w./-]+)\]\(([^)]+)\)\n\n```(tsx?)\n([^]*?)^```$/gm)];
-    expect(links).toHaveLength(blocks(text, "docs/recipes.md").length);
+    const links = [
+      ...text.matchAll(/^\[([\w./-]+)\]\(([^)]+)\)\n\n```(tsx?|svelte|vue)\n([^]*?)^```$/gm),
+    ];
+    expect(text.match(/^ *(?:```|~~~)/gm)).toHaveLength(links.length * 2);
+    const html = Bun.markdown.html(text, { headings: true });
+    const rendered = [...html.matchAll(/<pre><code class="language-([^"]+)">/g)];
+    expect(rendered.map((block) => block[1])).toEqual(links.map((link) => link[3]));
     const paths = links.map((link) => link[1]!);
     expect(paths.sort()).toEqual(
-      [...files("examples/recipes/*.{ts,tsx}"), "tests/inbox.test.tsx"].sort(),
+      [...files("examples/recipes/*.{ts,tsx,svelte,vue}"), "tests/inbox.test.tsx"].sort(),
     );
     for (const [, path, url, language, code] of links) {
       expect(url).toBe(github + path);
       expect(path!.endsWith(`.${language}`)).toBe(true);
       expect(code, path).toBe(await read(path!));
     }
-    expect(run(["check", "--no-script", ...paths])).toContain("No type errors");
+    // The Vue and Svelte suites compile and mount the single-file components.
+    const typescript = paths.filter((path) => /\.tsx?$/.test(path));
+    expect(run(["check", "--no-script", ...typescript])).toContain("No type errors");
   },
   patience,
 );

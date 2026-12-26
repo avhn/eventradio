@@ -18,7 +18,7 @@ Other sources keep running when mail drops. For numbered changes, [catch up afte
 
 ## Install
 
-Run `npm install eventradio` or `bun add eventradio`. The package ships ES modules and TypeScript types with no runtime dependencies. Only `eventradio/react` needs React, version 18 or newer.
+Run `npm install eventradio` or `bun add eventradio`. The package ships ES modules and TypeScript types with no runtime dependencies. The [bindings](docs/recipes.md#framework-bindings) for React, Vue, Svelte, Solid and Angular are optional. Installing eventradio does not install a framework.
 
 ## Quick start
 
@@ -73,6 +73,8 @@ export function Badge({ unread }: { unread: Channel<number> }) {
 }
 ```
 
+[Vue, Svelte, Solid and Angular](docs/recipes.md#framework-bindings) have the same three readers under names that fit each framework.
+
 ## Value and status
 
 `unread.on(handle)` sees future events, including equal counts. `unread.value.getSnapshot()` gives you the last value or `undefined` before the first one. `unread.value.subscribe(notify)` calls `notify` when the value changes. Read the snapshot after subscribing and again inside `notify`. Starting a source can call `notify` before `subscribe` returns.
@@ -99,11 +101,11 @@ The default protocol sends nothing and reads JSON like `{"event":"unread","key":
 
 ## Size
 
-Choose the imports you need. Sizes are minified and gzipped, without React. Shared code can appear in several rows. The CLI targets Node.js. The imports target browsers.
+Choose the imports you need. Sizes are minified and gzipped with framework peers excluded. Shared code can appear in several rows. The CLI targets Node.js. The imports target browsers.
 
 | Import                        |        Size | Use it to                                                                                                                                    |
 | ----------------------------- | ----------: | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `eventradio`                  |  7031 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                                         |
+| `eventradio`                  |  7050 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                                         |
 | `eventradio/websocket`        |  2411 bytes | [Listen on a WebSocket](#quick-start) with `webSocket(url, events)`.                                                                         |
 | `eventradio/socket-io`        |  2466 bytes | [Borrow a socket](docs/moving.md) with `socketIO(socket, events)` or pass a factory.                                                         |
 | `eventradio/sse`              |  2850 bytes | [Read an HTTP stream](docs/recipes.md#server-sent-events) with `sse(url, events)`.                                                           |
@@ -113,8 +115,12 @@ Choose the imports you need. Sizes are minified and gzipped, without React. Shar
 | `eventradio/ordered`          |  3590 bytes | [Recover missing changes](docs/ordered.md) with `ordered(options)`.                                                                          |
 | `eventradio/schema`           |   735 bytes | [Use a schema as a decoder](docs/recipes.md#validating-with-a-schema) with `schema(Price)`.                                                  |
 | `eventradio/worker`           |  5152 bytes | [Move the connection off the page](docs/recipes.md#running-a-source-in-a-worker) with `fromWorker(open, events)` and `serveWorker(sources)`. |
-| `eventradio/tabs`             | 12918 bytes | [Share a connection across tabs](docs/recipes.md#sharing-a-connection-between-tabs) with `tabs(source, { name })`.                           |
-| `eventradio/react`            |  1232 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                                          |
+| `eventradio/tabs`             | 12925 bytes | [Share a connection across tabs](docs/recipes.md#sharing-a-connection-between-tabs) with `tabs(source, { name })`.                           |
+| `eventradio/react`            |  1375 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                                          |
+| `eventradio/vue`              |  1692 bytes | [Read a Vue ref](docs/recipes.md#sharing-a-client-in-vue) with `useValue(() => props.unread)`.                                               |
+| `eventradio/svelte`           |  2643 bytes | [Read a Svelte store](docs/recipes.md#sharing-a-client-in-svelte) with `useValue(channel)`.                                                  |
+| `eventradio/solid`            |  1670 bytes | [Read a Solid accessor](docs/recipes.md#sharing-a-client-in-solid) with `createValue(() => props.unread)`.                                   |
+| `eventradio/angular`          |  1702 bytes | [Read an Angular signal](docs/recipes.md#sharing-a-client-in-angular) with `injectValue(channel)`.                                           |
 | `eventradio/resume`           |   909 bytes | [Follow a page or app](docs/recipes.md#returning-to-the-app) with `page` or `native(AppState)`.                                              |
 | `eventradio/push`             |   937 bytes | [Listen for hints](docs/recipes.md#push-hints) with `push(listen, { audience })`.                                                            |
 | `eventradio/push/worker`      |   462 bytes | [Forward a hint](docs/recipes.md#in-the-service-worker) with `handlePush` and `forwardPush`.                                                 |
@@ -123,9 +129,9 @@ Choose the imports you need. Sizes are minified and gzipped, without React. Shar
 | `eventradio/devtools`         |  5271 bytes | [Inspect a timeline](docs/debugging.md#open-the-panel) with `mountPanel(host, recorder)` or `panelPlugin(recorder)`.                         |
 | `eventradio/mcp`              |  4684 bytes | [Serve a report](docs/debugging.md#share-a-report-over-mcp) with `serveTrace(read)`.                                                         |
 | `eventradio/testing`          |  3982 bytes | [Test a reconnect](#testing-without-a-network) or [repeat a failure](docs/recipes.md#repeating-a-failure).                                   |
-| `eventradio/testing/contract` |  8687 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                                                     |
-| CLI                           | 17704 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                                                 |
-| `createClient` + `webSocket`  |  8466 bytes | Build a basic WebSocket client.                                                                                                              |
+| `eventradio/testing/contract` |  8692 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                                                     |
+| CLI                           | 17707 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                                                 |
+| `createClient` + `webSocket`  |  8471 bytes | Build a basic WebSocket client.                                                                                                              |
 
 CI checks these sizes and that unused imports add nothing to the core. See the [API reference](docs/api.md), [recipes](docs/recipes.md) and [delivery benchmarks](docs/benchmarks.md).
 
@@ -169,15 +175,9 @@ Pass `onError` to `createClient` to handle [problems](docs/api.md#problem). Othe
 
 To [trace decisions](docs/debugging.md), make a recorder with `createRecorder()` and pass `{ trace: recorder.trace }` to `createClient`. Read `recorder.read()` or open the panel. Save a report for `npx eventradio mcp report.json`. Without `trace` the client records nothing.
 
-## React
-
-`useEvent` runs a handler for each event. `useValue` reads the latest value. `useStatus` watches a status. Server rendering opens nothing and starts with an empty value and idle status.
-
-To slow down a busy display, use `useValue(channel, n => n, { everyMs: 200 })`. Other listeners still get each event. A slowed value can be older than the newest one, so do not label it `current`. Outside React, use [`sampled`](docs/api.md#sampled). See the [shared inbox](docs/recipes.md#sharing-a-client-in-react).
-
 ## React Native
 
-Use the same hooks. Pass `{ lifecycle: native(AppState) }` to follow the app into the background. For server-sent events, supply a streaming `fetch` as in the [Expo recipe](docs/recipes.md#react-native). We have not tested on a physical phone. Use the adapter directly on React Native, not `fromWorker`. `tabs` falls back to the original source without Web Locks or BroadcastChannel.
+Use the [React hooks](docs/recipes.md#sharing-a-client-in-react). Pass `{ lifecycle: native(AppState) }` to follow the app into the background. For server-sent events, supply a streaming `fetch` as in the [Expo recipe](docs/recipes.md#react-native). We have not tested on a physical phone. Use the adapter directly on React Native, not `fromWorker`. `tabs` falls back to the original source without Web Locks or BroadcastChannel.
 
 ## Testing without a network
 

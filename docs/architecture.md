@@ -73,6 +73,12 @@ The channel publishes value and status before calling event handlers. Store subs
 
 `src/list.ts` walks registrations in place. Removing one takes effect immediately. A listener added during that walk waits for the next publication. A throw or a rejected promise goes to the listener's `onError`, the client's `onError` or the console. A failed call is never retried. The dispatcher does not wait for a listener's promise. If a handler sends another event on the same channel, the new input waits behind this delivery.
 
+## Framework bindings
+
+The [framework entry points](recipes.md#framework-bindings) read the same channel stores and events as a direct consumer. Each framework decides when it is safe to attach and when to release. Equivalent handles for the same source, event and key keep the same registration.
+
+Ending a session clears the displayed value and updates the status even without a final store notification. React, Vue, Svelte and Angular observe the session's abort signal through `src/binding.ts` and remove that observer with the store subscription. Solid uses the same idle status helper but registers a shared session reset job.
+
 ## Ordered delivery
 
 An [ordered rule](ordered.md) belongs to one channel, not one listener. A position is a sequence number in an epoch. Increasing mode remembers the highest accepted position and drops repeats and older events. It gives no evidence that the value is complete.
@@ -167,7 +173,7 @@ The optional [trace hook](debugging.md) gets decisions from the client, not inpu
 
 ## What the tests show
 
-The [model test](https://github.com/avhn/eventradio/blob/main/tests/model.test.ts) compares random sequences of listens, stops, sleeps, drops and late events with a smaller model. Other tests force a late join answer, a thrown listener, a user switch during a token request and an overflow during delivery. React tests cover server rendering, remounts and updates during a render. Loopback tests use real sockets and HTTP on the same machine.
+The [model test](https://github.com/avhn/eventradio/blob/main/tests/model.test.ts) compares random sequences of listens, stops, sleeps, drops and late events with a smaller model. Other tests force a late join answer, a thrown listener, a user switch during a token request and an overflow during delivery. Framework tests cover server rendering, hydration, channel changes and cleanup. Loopback tests use real sockets and HTTP on the same machine.
 
 The [account tests](https://github.com/avhn/eventradio/blob/main/tests/acceptance/accounts.test.ts) drop the account connection while trades, notices, push hints and a borrowed store keep working. Two listeners see 42 then 43 even when 43 arrives first. Other runs switch logins during a snapshot or restore a saved balance after history expires. The tests compare the same runs with and without tracing.
 

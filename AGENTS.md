@@ -29,7 +29,9 @@ This guide is for changing the repository. For using the package in an app, star
 | `src/playback.ts`, `src/faults.ts`                           | Timed playback and repeatable faults                                     |
 | `src/input.ts`, `src/local.ts`, `src/testing.ts`             | Local producers and the controllable test source                         |
 | `src/fake-clock.ts`, `src/contract.ts`                       | The simulated clock and adapter checks                                   |
-| `src/react.ts`, `src/sampled.ts`                             | Hooks and slower readers of the same value                               |
+| `src/binding.ts`, `src/sampled.ts`                           | Shared observation and slower readers of a channel value                 |
+| `src/react.ts`, `src/vue.ts`, `src/svelte.ts`                | Hooks, refs and stores for components                                    |
+| `src/solid.ts`, `src/angular.ts`                             | Accessors and signals for components                                     |
 | `tests/helper.ts`, `tests/wire.ts`, `tests/stream.ts`        | Test sessions, sockets and streaming responses                           |
 | `tests/acceptance/`                                          | Outages, account switches and restarts with several live sources         |
 | `tests/types.ts`, `scripts/consumer.ts`                      | Inference, rejected uses and checks against the packed package           |
@@ -42,12 +44,12 @@ This guide is for changing the repository. For using the package in an app, star
 
 1. Each source owns its own state. Never let a failure stop a different source. An owned adapter reconnects through the core, including when hosted in a worker. A borrowed client keeps its own connection policy and stays open when detached.
 2. Scope all work to the right session, attempt and join. Install cleanup before starting a link. After an `await`, check `attempt.live()` before acting. Keep the sink that belongs to that join. Retire old work before calling user cleanup. Nothing from a previous login can reach the next one.
-3. A source, event and optional key identify a channel. Listeners for the same channel share one join. A tab owner shares an upstream join among interested tabs. Stops are safe to repeat. Status alone never subscribes. Creating a client, looking up a key and rendering on a server open nothing.
+3. A source, event and optional key identify a channel. Listeners for the same channel share one join. A tab owner shares an upstream join among interested tabs. Stops are safe to repeat. Watching only status never joins a channel or opens a connection. It registers a watcher, and a watched keyed channel can count against `maxKeys`. Creating a client, looking up a key and rendering on a server open nothing.
 4. Connection phase, channel phase and freshness are separate. A new connection cannot make old data current. Only a rule with evidence of a complete value can do that. For `ordered`, only `dense` and `linked` can prove coverage from a snapshot or replay through all known changes. Mark a break before notifying observers. Count breaks, never guess how many messages were missed.
 5. Read credentials on each attempt. Back off after failures. Respect the server's minimum wait even across pause and resubscription. Refuse permanently only on evidence. A planned reconnect does not add a failure.
 6. Decode synchronously, once per input to each consuming channel. With worker decoding, that check runs away from the page. A shared tab source relays raw inputs for each consuming tab to check. Commit a value before calling listeners. Keep the same snapshot until a change. Do not copy listener arrays on delivery. A listener can add or remove listeners, send another event, throw or end the session. Test those cases.
 7. Limit pending work by count, bytes and age. Report overflow and break coverage. Read time, set timers and draw random delays through the injected clock. Check elapsed wall time before delivery because timers can be late.
-8. Keep ES modules, zero runtime dependencies and separate entry points. Only `eventradio/react` imports React, an optional peer. Imports between source files end in `.js`. Examples use public entry points. Public types are readonly, infer names and payloads and contain no `any`.
+8. Keep ES modules, zero runtime dependencies and separate entry points. Each framework entry point imports only its own framework. Each framework is an optional peer. Imports between source files end in `.js`. Examples use public entry points. Public types are readonly, infer names and payloads and contain no `any`.
 
 ## Checks
 

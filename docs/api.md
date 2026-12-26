@@ -4,6 +4,7 @@ These are the exports of each entry point. The descriptions come from the commen
 
 - `eventradio`: [`createClient`](#createclient), [`source`](#source), [`keyed`](#keyed), [`latest`](#latest), [`sampled`](#sampled), [`Stop`](#stop), [`Clock`](#clock), [`Limits`](#limits), [`Scope`](#scope), [`Session`](#session), [`Store`](#store), [`Connection`](#connection), [`Health`](#health), [`Channel`](#channel), [`Decoder`](#decoder), [`Safe`](#safe), [`Valid`](#valid), [`Projection`](#projection), [`Rule`](#rule), [`Keyed`](#keyed-type), [`Events`](#events), [`Checked`](#checked), [`Payload`](#payload), [`Source`](#source-type), [`Policy`](#policy), [`Problem`](#problem), [`Lifecycle`](#lifecycle), [`TraceEntry`](#traceentry), [`Trace`](#trace), [`Options`](#options), [`Client`](#client), [`Route`](#route), [`Sink`](#sink), [`Online`](#online), [`Decision`](#decision), [`Failure`](#failure), [`Attempt`](#attempt), [`Link`](#link), [`Adapter`](#adapter)
 - `eventradio/devtools`: [`mountPanel`](#mountpanel), [`panelPlugin`](#panelplugin), [`PanelOptions`](#paneloptions)
+- `eventradio/angular`: [`injectEvent`](#injectevent), [`injectStatus`](#injectstatus), [`injectValue`](#injectvalue)
 - `eventradio/local`: [`local`](#local)
 - `eventradio/mcp`: [`serveTrace`](#servetrace)
 - `eventradio/ordered`: [`ordered`](#ordered), [`Position`](#position), [`Snapshot`](#snapshot), [`Recovery`](#recovery), [`Replay`](#replay-type), [`Order`](#order)
@@ -15,12 +16,15 @@ These are the exports of each entry point. The descriptions come from the commen
 - `eventradio/resume`: [`page`](#page), [`native`](#native), [`NativeState`](#nativestate)
 - `eventradio/schema`: [`schema`](#schema)
 - `eventradio/socket-io`: [`socketIO`](#socketio), [`SocketFrame`](#socketframe), [`SocketProtocol`](#socketprotocol), [`Socket`](#socket), [`SocketIOOptions`](#socketiooptions)
+- `eventradio/solid`: [`createEvent`](#createevent), [`createStatus`](#createstatus), [`createValue`](#createvalue)
 - `eventradio/sse`: [`sse`](#sse), [`StreamFetch`](#streamfetch), [`StreamPlan`](#streamplan), [`StreamOptions`](#streamoptions)
 - `eventradio/store`: [`fromStore`](#fromstore)
 - `eventradio/tabs`: [`tabs`](#tabs)
+- `eventradio/svelte`: [`useEvent`](#useevent-svelte), [`useStatus`](#usestatus-svelte), [`useValue`](#usevalue-svelte), [`Reading`](#reading)
 - `eventradio/testing`: [`fakeClock`](#fakeclock), [`record`](#record), [`replay`](#replay), [`faults`](#faults), [`testSource`](#testsource), [`FakeClock`](#fakeclock-type), [`RecordedInput`](#recordedinput), [`Recording`](#recording), [`Fault`](#fault), [`FaultPlan`](#faultplan), [`Peer`](#peer), [`TestSource`](#testsource-type)
 - `eventradio/testing/contract`: [`checkAdapter`](#checkadapter), [`Harness`](#harness)
 - `eventradio/trace`: [`createRecorder`](#createrecorder), [`Row`](#row), [`Report`](#report), [`Recorder`](#recorder)
+- `eventradio/vue`: [`useEvent`](#useevent-vue), [`useStatus`](#usestatus-vue), [`useValue`](#usevalue-vue)
 - `eventradio/websocket`: [`channels`](#channels), [`webSocket`](#websocket), [`Packet`](#packet), [`Protocol`](#protocol), [`Frame`](#frame), [`Wire`](#wire), [`SocketPlan`](#socketplan), [`SocketOptions`](#socketoptions)
 - `eventradio/worker`: [`fromWorker`](#fromworker), [`serveWorker`](#serveworker), [`WorkerOptions`](#workeroptions)
 
@@ -1037,6 +1041,107 @@ import { fakeClock } from "eventradio/testing";
 const options: PanelOptions = { clock: fakeClock() };
 ```
 
+## `eventradio/angular`
+
+### `injectEvent`
+
+Listen to future events after Angular's next browser render callback. The handler runs synchronously in the same zone that delivers the event. Changing or clearing the channel stops delivery from the previous one. Call this in a component field initializer or constructor, or pass an injector. Angular removes the listener on destruction.
+
+```ts
+type Lifetime = {
+  /** Use this injector's lifetime instead of the current injection context. */
+  readonly injector?: Injector;
+};
+
+type Input<H> = H | null | undefined | Signal<H | null | undefined>;
+
+declare function injectEvent<T, S>(
+  channel: Input<Channel<T, S>>,
+  handle: (event: T) => void,
+  options?: Lifetime,
+): void;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { injectEvent } from "eventradio/angular";
+
+function logPrices(price: Channel<number>) {
+  injectEvent(price, (n) => console.log(n.toFixed(2)));
+}
+```
+
+### `injectStatus`
+
+Watch a connection or a channel without opening it. The server shows an idle status. The browser shows idle until Angular's next browser render callback. An absent store gives undefined until the input signal supplies one. Ending the session updates the signal to its terminal status.
+
+```ts
+declare function injectStatus<T extends Connection | Health>(
+  status: Store<T> | Signal<Store<T>>,
+  options?: Lifetime,
+): Signal<T>;
+declare function injectStatus<T extends Connection | Health>(
+  status: Input<Store<T>>,
+  options?: Lifetime,
+): Signal<T | undefined>;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { injectStatus } from "eventradio/angular";
+
+function watchPrice(price: Channel<number>) {
+  return injectStatus(price.status);
+}
+```
+
+### `injectValue`
+
+Read the latest value as a signal. It starts as undefined and listens after Angular's next browser render callback. Pass a signal to change channels or set it to null or undefined to stop listening. A selector receives undefined when there is no value and can return a fallback. It can read other signals. Angular compares its results with `Object.is`. Sampling slows only this reader. Freshness describes the channel, not an older sample.
+
+```ts
+type ValueOptions = Lifetime & {
+  /** Show the newest value at most once per interval, in milliseconds. */
+  readonly everyMs?: number;
+};
+
+declare function injectValue<T, S>(
+  channel: Input<Channel<T, S>>,
+  options?: ValueOptions,
+): Signal<S | undefined>;
+declare function injectValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+  options?: ValueOptions,
+): Signal<R>;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { injectValue } from "eventradio/angular";
+
+function watchCount(unread: Channel<number>) {
+  return injectValue(unread);
+}
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { injectValue } from "eventradio/angular";
+
+function watchLast(quote: Channel<{ last: number }>) {
+  return injectValue(quote, (value) => value?.last, { everyMs: 200 });
+}
+```
+
 ## `eventradio/local`
 
 ### `local`
@@ -1753,10 +1858,12 @@ const watch = (cache: QueryClient, change: Channel<number>) => refetch(change, c
 
 ### `useEvent`
 
-Listen for each new event without rendering the component again. You can write the handler inline. It sees the latest committed props and state, without subscribing again.
+Listen for each new event without rendering the component again. You can write the handler inline. It sees the latest committed props and state, without subscribing again. An absent channel stops delivery.
 
 ```ts
-declare function useEvent<T, S>(channel: Channel<T, S>, handle: (event: T) => void): void;
+type Input<H> = H | null | undefined;
+
+declare function useEvent<T, S>(channel: Input<Channel<T, S>>, handle: (event: T) => void): void;
 ```
 
 Example:
@@ -1773,9 +1880,11 @@ function Log({ price }: { price: Channel<number> }) {
 
 ### `useStatus`
 
-Watch a connection or a channel without opening it. The server and the first render during hydration show an idle connection or an idle channel with unknown freshness.
+Watch a connection or a channel without opening it. The server and the first render during hydration show an idle connection or an idle channel with unknown freshness. An absent store gives undefined.
 
 ```ts
+declare function useStatus<T extends Connection | Health>(status: Store<T>): T;
+declare function useStatus<T extends Connection | Health>(status: Input<Store<T>>): T | undefined;
 declare function useStatus<T extends Connection | Health>(status: Store<T>): T;
 ```
 
@@ -1792,14 +1901,14 @@ function useFreshness(price: Channel<number>) {
 
 ### `useValue`
 
-Subscribe to the latest value. The channel's value is undefined until its first publication. An ordered channel can publish from a seed or snapshot without delivering an event. On the server and during the first render of hydration, the hook reads undefined instead. If you pass a selector, it receives undefined on those renders and can return a fallback.
+Subscribe to the latest value. The value is undefined while the channel is absent and until its first publication. An ordered channel can publish from a seed or snapshot without delivering an event. On the server and during the first render of hydration, the hook reads undefined instead. If you pass a selector, it receives undefined on those renders and can return a fallback.
 
-Pass a selector to read just the part you need. React compares results with `Object.is`, so return a primitive or an object that keeps its identity. Sampling slows only this reader, not event handlers. Freshness describes the newest value of the channel, and a sampled value can be older. Do not call it current.
+Pass a selector to read just the part you need. React compares results with `Object.is`, so return a primitive or an object that keeps its identity. Sampling slows only this reader, not event handlers. Freshness describes the newest value of the channel, and a sampled value can be older even when freshness is current.
 
 ```ts
-declare function useValue<T, S>(channel: Channel<T, S>): S | undefined;
+declare function useValue<T, S>(channel: Input<Channel<T, S>>): S | undefined;
 declare function useValue<T, S, R>(
-  channel: Channel<T, S>,
+  channel: Input<Channel<T, S>>,
   select: (state: S | undefined) => R,
   options?: {
     /** Space display updates by this many milliseconds while sampling continues.
@@ -2194,6 +2303,96 @@ const options: SocketIOOptions = {
 };
 ```
 
+## `eventradio/solid`
+
+### `createEvent`
+
+Run a handler for each new event. Pass a channel or an accessor that can return null or undefined to stop listening. Solid stops the listener when the owner is disposed.
+
+Events arrive before Solid updates the view. If the handler needs the state for this event, read `channel.value.getSnapshot()` rather than the displayed value.
+
+```ts
+type Input<H> = H | null | undefined | (() => H | null | undefined);
+
+declare function createEvent<T, S>(channel: Input<Channel<T, S>>, handle: (event: T) => void): void;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { createEvent } from "eventradio/solid";
+
+function logPrices(price: Channel<number>) {
+  createEvent(price, (n) => console.log(n.toFixed(2)));
+}
+```
+
+### `createStatus`
+
+Watch a connection or a channel without opening it. The accessor reads idle on the server and before hydration. It returns undefined while the status store is absent.
+
+```ts
+declare function createStatus<T extends Connection | Health>(
+  status: Store<T> | (() => Store<T>),
+): () => T;
+declare function createStatus<T extends Connection | Health>(
+  status: Input<Store<T>>,
+): () => T | undefined;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { createStatus } from "eventradio/solid";
+
+function createFreshness(price: Channel<number>) {
+  const health = createStatus(() => price.status);
+  return () => health().freshness;
+}
+```
+
+### `createValue`
+
+Read the latest value in a Solid component or inside createRoot(). The accessor starts with undefined on the server and during hydration. Pass an accessor to switch channels or return null or undefined to clear the value and stop listening.
+
+A selector tracks Solid signals and notifies readers only when its result changes by `Object.is`. Sampling slows only this reader. The channel's freshness can describe a newer value than the sample. A freshness of current does not mean the sample is the latest value.
+
+```ts
+declare function createValue<T, S>(channel: Input<Channel<T, S>>): () => S | undefined;
+declare function createValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+  options?: {
+    /** Show the newest value at most once per interval, in milliseconds. */
+    readonly everyMs?: number;
+  },
+): () => R;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { createValue } from "eventradio/solid";
+
+function createPrice(price: Channel<number>) {
+  return createValue(price);
+}
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { createValue } from "eventradio/solid";
+
+function createLast(quote: () => Channel<{ last: number }> | undefined) {
+  return createValue(quote, (value) => value?.last, { everyMs: 200 });
+}
+```
+
 ## `eventradio/sse`
 
 ### `sse`
@@ -2464,6 +2663,120 @@ const market = tabs(prices, { name: "prices:account-42" });
 const desk = createClient({ market });
 desk.events.market.quote("NOVA").on(console.log);
 window.addEventListener("pagehide", () => desk.end(), { once: true });
+```
+
+## `eventradio/svelte`
+
+### `useEvent` (svelte)
+
+Listen for every event from mount until the component is destroyed. Pass a getter for a changing channel in Svelte 5, or a store in Svelte 4. An absent channel pauses listening.
+
+```ts
+type Input<T> =
+  | T
+  | (() => T)
+  | {
+      /** Send the current input immediately and each new one until stopped. */
+      readonly subscribe: (run: (input: T) => void) => Stop;
+    };
+
+declare function useEvent<T, S>(
+  channel: Input<Channel<T, S> | null | undefined>,
+  handle: (event: T) => void,
+): void;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useEvent } from "eventradio/svelte";
+
+function log(price: () => Channel<number> | undefined) {
+  useEvent(price, (n) => console.log(n.toFixed(2)));
+}
+```
+
+### `useStatus` (svelte)
+
+Watch a connection or a channel without opening it. A supplied eventradio status store starts idle on the server and on the first hydration render. A Svelte readable containing an eventradio status store starts with undefined and first reads the store on mount. An absent input has no status. Ending the session shows its terminal status.
+
+```ts
+declare function useStatus<T extends Connection | Health>(
+  status: Store<T> | (() => Store<T>),
+): Reading<T>;
+declare function useStatus<T extends Connection | Health>(
+  status: Input<Store<T> | null | undefined>,
+): Reading<T | undefined>;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useStatus } from "eventradio/svelte";
+
+const badge = (price: Channel<number>) => useStatus(price.status);
+```
+
+### `useValue` (svelte)
+
+Read the latest value in a component. For a changing channel, pass a getter in Svelte 5 or a readable store in Svelte 4 or 5. An absent channel, the server and the first hydration render all give the selector undefined. Call this during component initialization, including from a function in a `.svelte.ts` module.
+
+A selector can read reactive state. Svelte receives a new result only if it changes by `Object.is`. Sampling slows only this reader, not handlers. Channel freshness can describe a newer value than the sample.
+
+```ts
+declare function useValue<T, S>(
+  channel: Input<Channel<T, S> | null | undefined>,
+): Reading<S | undefined>;
+declare function useValue<T, S, R>(
+  channel: Input<Channel<T, S> | null | undefined>,
+  select: (state: S | undefined) => R,
+  options?: {
+    /** Show the newest value at most once per interval, in milliseconds. */
+    readonly everyMs?: number;
+  },
+): Reading<R>;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useValue } from "eventradio/svelte";
+
+const price = (quote: Channel<number>) => useValue(quote);
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useValue } from "eventradio/svelte";
+
+const label = (quote: () => Channel<number> | null) =>
+  useValue(quote, (n) => n?.toFixed(2) ?? "?", { everyMs: 200 });
+```
+
+### `Reading`
+
+Read `current` in a Svelte 5 expression or use the store as `$value` in a component.
+
+```ts
+interface Reading<T> {
+  /** This is the latest selection, reactive in Svelte 5. */
+  readonly current: T;
+  /** Send the current selection immediately and then only when it changes. */
+  readonly subscribe: (run: (value: T) => void, invalidate?: Stop) => Stop;
+}
+```
+
+Example:
+
+```ts
+import { type Reading } from "eventradio/svelte";
+
+const read = (value: Reading<number>) => value.current;
 ```
 
 ## `eventradio/testing`
@@ -3051,6 +3364,93 @@ Example:
 import { createRecorder, type Recorder } from "eventradio/trace";
 
 const recorder: Recorder = createRecorder();
+```
+
+## `eventradio/vue`
+
+### `useEvent` (vue)
+
+Listen for each new event after the component mounts. Call this in setup(), or call it in scope.run() to listen until that scope stops. A cached component stops listening when KeepAlive deactivates it and listens again on activation. Pass a channel, a ref or a getter. An absent channel stops the listener.
+
+```ts
+type Input<H> = vue.MaybeRefOrGetter<H | null | undefined>;
+
+declare function useEvent<T, S>(channel: Input<Channel<T, S>>, handle: (event: T) => void): void;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useEvent } from "eventradio/vue";
+
+function useLog(price: Channel<number>) {
+  useEvent(price, (n) => console.log(n.toFixed(2)));
+}
+```
+
+### `useStatus` (vue)
+
+Watch a connection or a channel without opening it. The readonly ref starts idle during server rendering and hydration. If the store is absent, the ref holds undefined.
+
+```ts
+declare function useStatus<T extends Connection | Health>(
+  status: vue.MaybeRefOrGetter<Store<T>>,
+): Readonly<vue.ShallowRef<T>>;
+declare function useStatus<T extends Connection | Health>(
+  status: Input<Store<T>>,
+): Readonly<vue.ShallowRef<T | undefined>>;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useStatus } from "eventradio/vue";
+
+function useHealth(price: Channel<number>) {
+  return useStatus(price.status);
+}
+```
+
+### `useValue` (vue)
+
+Read the latest value in a readonly shallow ref. Pass a channel, a ref or a getter. The value is undefined until the channel publishes a value, while the channel is absent and during server rendering and hydration. A selector receives undefined in those cases and can return a fallback. It can also read reactive state. Sampling slows only this reader. A sampled value can be older than the channel status.
+
+```ts
+declare function useValue<T, S>(
+  channel: Input<Channel<T, S>>,
+): Readonly<vue.ShallowRef<S | undefined>>;
+declare function useValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+  options?: {
+    /** Show the newest value at most once per interval, in milliseconds. */
+    readonly everyMs?: number;
+  },
+): Readonly<vue.ShallowRef<R>>;
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useValue } from "eventradio/vue";
+
+function useLast(price: Channel<number>) {
+  return useValue(price);
+}
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useValue } from "eventradio/vue";
+
+function useLabel(price: Channel<number>) {
+  return useValue(price, (n) => n?.toFixed(2) ?? "?", { everyMs: 100 });
+}
 ```
 
 ## `eventradio/websocket`

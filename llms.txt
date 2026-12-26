@@ -1,6 +1,6 @@
 # eventradio
 
-Receive typed live events in a TypeScript app. Share a client for one login. Each source has its own status and retry policy. The package ships ES modules and types, with no runtime dependencies. React 18 or newer is an optional peer.
+Receive typed live events in a TypeScript app. Share a client for one login. Each source has its own status and retry policy. The package ships ES modules and types, with no runtime dependencies. Each framework is an optional peer.
 
 ## Imports
 
@@ -18,6 +18,10 @@ Receive typed live events in a TypeScript app. Share a client for one login. Eac
 | `eventradio/store` | `fromStore` |
 | `eventradio/local` | `local` |
 | `eventradio/react` | `useEvent`, `useValue`, `useStatus` |
+| `eventradio/vue` | `useEvent`, `useValue`, `useStatus` |
+| `eventradio/svelte` | `useEvent`, `useValue`, `useStatus` |
+| `eventradio/solid` | `createEvent`, `createValue`, `createStatus` |
+| `eventradio/angular` | `injectEvent`, `injectValue`, `injectStatus` |
 | `eventradio/ordered` | `ordered`, `Order`, `Position`, `Snapshot`, `Recovery`, `Replay` |
 | `eventradio/schema` | `schema` |
 | `eventradio/worker` | `fromWorker`, `serveWorker`, `WorkerOptions` |
@@ -28,7 +32,7 @@ Receive typed live events in a TypeScript app. Share a client for one login. Eac
 | `eventradio/testing` | `fakeClock`, `testSource`, `record`, `replay`, `faults`, `FaultPlan` |
 | `eventradio/testing/contract` | `checkAdapter`, `Harness` |
 
-Install with `npm install eventradio` or `bun add eventradio`. The schema, worker and tabs entry points need 0.4.0 or newer. The [API reference](docs/api.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
+Install with `npm install eventradio` or `bun add eventradio`. The Vue, Svelte, Solid and Angular entry points need 0.5.0 or newer. The [API reference](docs/api.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
 
 ## Connect and listen
 
@@ -81,8 +85,7 @@ export function Reading({ temperature }: { temperature: Channel<number> }) {
 
 - `live.status.weather` describes a connection. `pier.status` describes the subscription and the value. Watching status never acquires a channel. `open` and `active` do not prove that a value is current.
 - Use `latest` only for a complete replacement. A plain decoder gives `unknown` freshness on delivery. A break can leave an old value marked `stale`. For unnumbered changes, fetch a fresh copy after a break. Watch the channel's `ready` and `losses` counters.
-- Keep a shared client outside render. Keep private clients separate across server requests. On the server and first render during hydration, values start undefined and statuses idle.
-- For fewer display updates use `useValue(channel, n => n, { everyMs: 200 })` or `sampled(channel, 200)` outside React. The first change shows at once. Resuming can show a pending change immediately. A sampled value can be older than the newest one, so do not label it `current`. Use `on` or `useEvent` for every event.
+- See [framework bindings](docs/recipes.md#framework-bindings) for changing channels, server rendering, cleanup and `everyMs`. If you do not use a framework binding, `sampled(channel, 200)` gives you a sampled store.
 
 ## Recover numbered changes
 

@@ -8,7 +8,7 @@ Each block is a complete file from the repository. Replace the example addresses
 - [Validate a payload](#validating-with-a-schema), [move a source to a worker](#running-a-source-in-a-worker) or [share a connection across tabs](#sharing-a-connection-between-tabs).
 - [Recover numbered trades](#numbered-trades) with a snapshot or pages of history.
 - [Resume after sleep](#returning-to-the-app), [handle push hints](#push-hints) or [refresh a query](#refreshing-a-tanstack-query-key).
-- [Share a client in React](#sharing-a-client-in-react) and [test it offline](#testing-a-component).
+- [Bind an inbox](#framework-bindings) in [React](#sharing-a-client-in-react), [Vue](#sharing-a-client-in-vue), [Svelte](#sharing-a-client-in-svelte), [Solid](#sharing-a-client-in-solid) or [Angular](#sharing-a-client-in-angular). [Test it offline](#testing-a-component).
 - [Trace delivery](#tracing-delivery), [show the panel](#showing-the-panel), [serve a report](#serving-a-trace) or [repeat a failure](#repeating-a-failure).
 
 ## Your own protocol
@@ -932,9 +932,22 @@ export function notify(
 
 `forwardPush` sends only the two identifiers to every window on this origin, including pages the worker does not yet control. The worker needs no list of logins. The page checks the sender and origin. On a first visit without a controller, it checks the active worker registered for that page.
 
-## Sharing a client in React
+## Framework bindings
 
-This WebSocket sends a full unread count in `{"event":"unread","data":3}`. Call `createInbox` once when starting the app or signing in. Pass that client as `live` to `Inbox`. The header and menu both watch the count. Removing one badge keeps the subscription for the other. For server rendering, keep any private client local to its request.
+Use an existing framework app and start the [quick-start server](../README.md#quick-start). The server sends a full count as `{"event":"unread","data":3}`. In your parent, call `createInbox("ws://127.0.0.1:3000")` once per login and pass the client as `live`. Keep any private client local to its server request. The header and menu share one subscription. Removing one reader leaves the other listening.
+
+- The value reader shows the newest value, not a list of events. Use the event binding to receive every delivered event, including equal values. It does not replay the last event when it attaches.
+- Pass `channel.status` or `live.status.mail` to the status reader. Watching status alone never subscribes to events or opens a connection.
+- Pass a different channel to switch subscriptions. Pass `null` or `undefined` to stop listening and read an undefined value. If you supplied a selector, it receives `undefined` and can return a fallback. Pass an absent status store to read no status.
+- Server rendering opens no connection. The value starts as undefined and a supplied eventradio status store starts idle. These placeholders also apply to the first hydration render, except that Angular switches to live reads at its next browser render callback, which need not wait for hydration to finish. A Svelte readable that holds an eventradio status store starts with undefined and supplies its first status on mount.
+- On sign-out, call `oldLive.end()` and remove the inbox from your parent. On account switch, call `oldLive.end()` before passing a new client to the inbox. The examples require a `live` prop. If you keep a badge mounted without a client, pass an optional channel and its optional status store to the bindings directly.
+- To sample only the display, pass a selector and `{ everyMs: 200 }` to the value reader. For example, call `useValue(channel, n => n, { everyMs: 200 })`. Event handlers still receive every event. The status describes the latest channel value. `freshness === "current"` does not mean the displayed sample is the latest value.
+
+### Sharing a client in React
+
+Use React 18 or newer. Import `useEvent`, `useStatus` and `useValue` from `eventradio/react`. Pass the channel or status store for the current render. For example, set `const unread = live?.events.mail.unread` and read it with `useValue(unread)` and `useStatus(unread?.status)`. The hooks also accept `null` and `undefined`. They clear when the login ends.
+
+In your parent, import `Inbox` and `createInbox` from `./inbox` and return `<Inbox live={live} />` when the client is present.
 
 [examples/recipes/inbox.tsx](https://github.com/avhn/eventradio/blob/main/examples/recipes/inbox.tsx)
 
@@ -989,7 +1002,315 @@ export function Inbox({ live }: { live: ReturnType<typeof createInbox> }) {
 }
 ```
 
-For a busy stream, [this component](https://github.com/avhn/eventradio/blob/main/examples/react.tsx) records each reading with `useEvent` while `useValue` updates the displayed temperature at most once per interval during uninterrupted sampling. Resuming can show a pending value immediately. A slowed value can be older than the newest one, so the component calls it the last reading and shows the state of the feed separately.
+For a busy stream, [this component](https://github.com/avhn/eventradio/blob/main/examples/react.tsx) records each reading with `useEvent` and samples the display with `useValue`.
+
+### Sharing a client in Vue
+
+Use Vue 3.3 or newer. Import `useEvent`, `useStatus` and `useValue` from `eventradio/vue`. Call them in `setup()` or `<script setup>`. Pass a channel, a ref or a getter. Both readers return readonly shallow refs. Read `.value` in script. A component listens after mount and stops when `KeepAlive` deactivates it. It listens again on activation. Outside a component, call the bindings in `scope.run()` and call `scope.stop()` to release them.
+
+In your parent's script, use `import Inbox, { createInbox } from "./Inbox.vue"`. In its template, render `<Inbox v-if="live" :live="live" />`.
+
+[examples/recipes/Inbox.vue](https://github.com/avhn/eventradio/blob/main/examples/recipes/Inbox.vue)
+
+```vue
+<script lang="ts">
+import { createClient, latest } from "eventradio";
+import { webSocket } from "eventradio/websocket";
+
+/** Use the same decoder for live messages and tests.
+ * @example
+ * const mail = webSocket("wss://inbox.example/live", inboxEvents);
+ */
+export const inboxEvents = {
+  unread: latest((raw) => {
+    if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0)
+      throw new Error("mail.unread: Send a nonnegative integer.");
+    return raw;
+  }),
+};
+
+/** Create one client per login and pass it to the inbox as the live prop.
+ * @example
+ * const live = createInbox("wss://inbox.example/live");
+ */
+export function createInbox(url: string) {
+  return createClient({ mail: webSocket(url, inboxEvents) });
+}
+</script>
+
+<script setup lang="ts">
+import { computed } from "vue";
+import { useStatus, useValue } from "eventradio/vue";
+
+const props = defineProps<{ live: ReturnType<typeof createInbox> }>();
+
+function useBadge() {
+  const unread = () => props.live.events.mail.unread;
+  const count = useValue(unread);
+  const status = useStatus(() => unread().status);
+  return computed(() => {
+    const { freshness } = status.value;
+    return freshness === "current" ? `${count.value} unread` : freshness;
+  });
+}
+
+const header = useBadge();
+const menu = useBadge();
+</script>
+
+<template>
+  <header>
+    Inbox: <span>{{ header }}</span>
+  </header>
+  <nav>
+    Mail: <span>{{ menu }}</span>
+  </nav>
+</template>
+```
+
+### Sharing a client in Svelte
+
+Use Svelte 4 or Svelte 5.60.2 or newer in Svelte 5. Import `useEvent`, `useStatus` and `useValue` from `eventradio/svelte` and call them during component initialization. Both readers expose `subscribe`, so `$value` works in either version. In Svelte 5, `.current` also works in reactive expressions.
+
+For this Svelte 5 example, import `Inbox` and `createInbox` from `./Inbox.svelte` in the parent's script. Render `<Inbox {live} />` inside an `{#if live}` block. The getters follow the current channel and its eventradio status store.
+
+[examples/recipes/Inbox.svelte](https://github.com/avhn/eventradio/blob/main/examples/recipes/Inbox.svelte)
+
+```svelte
+<script module lang="ts">
+  import { createClient, latest } from "eventradio";
+  import { webSocket } from "eventradio/websocket";
+
+  function count(raw: unknown) {
+    if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0)
+      throw new Error("mail.unread: Send a nonnegative integer.");
+    return raw;
+  }
+
+  /** Use the same decoder for the server's messages and the test source.
+   * @example
+   * const mail = webSocket("wss://inbox.example/live", inboxEvents);
+   */
+  export const inboxEvents = { unread: latest(count) };
+
+  /** Create the client once per login and pass it to the inbox.
+   * @example
+   * const live = createInbox("wss://inbox.example/live");
+   */
+  export function createInbox(url: string) {
+    return createClient({ mail: webSocket(url, inboxEvents) });
+  }
+</script>
+
+<script lang="ts">
+  import { useStatus, useValue } from "eventradio/svelte";
+
+  let { live }: { live: ReturnType<typeof createInbox> } = $props();
+  const unread = () => live.events.mail.unread;
+  const header = useValue(unread);
+  const menu = useValue(unread);
+  const health = useStatus(() => unread().status);
+</script>
+
+{#snippet badge(value: number | undefined)}
+  <span>
+    {value !== undefined && health.current.freshness === "current"
+      ? `${value} unread`
+      : health.current.freshness}
+  </span>
+{/snippet}
+
+<header>Inbox: {@render badge(header.current)}</header>
+<nav>Mail: {@render badge(menu.current)}</nav>
+```
+
+For Svelte 4, put the channel in a Svelte store. In the parent, create the client with the `createInbox` function above in a plain TypeScript module. Import `writable` from `svelte/store` and `Inbox4` from `./Inbox4.svelte`. Create `const unread = writable(live.events.mail.unread)` and render `<Inbox4 {unread} />`. After ending the old login, call `unread.set(newLive.events.mail.unread)` to switch channels. Here the derived Svelte readable holds `channel.status`, the eventradio status store.
+
+[examples/recipes/Inbox4.svelte](https://github.com/avhn/eventradio/blob/main/examples/recipes/Inbox4.svelte)
+
+```svelte
+<script>
+  import { useStatus, useValue } from "eventradio/svelte";
+  import { derived } from "svelte/store";
+
+  /** @type {import('svelte/store').Readable<import('eventradio').Channel<number> | undefined>} */
+  export let unread;
+  const status = useStatus(derived(unread, (channel) => channel?.status));
+  const value = useValue(unread);
+</script>
+
+<p>{$status?.freshness === "current" ? `${$value} unread` : ($status?.freshness ?? "unknown")}</p>
+```
+
+### Sharing a client in Solid
+
+Use Solid 1 or 2. Import `createEvent`, `createStatus` and `createValue` from `eventradio/solid`. Call them in a component or inside `createRoot`. Pass a channel or an accessor. Call the returned accessors to read the value or status.
+
+Use an existing Solid app with the JSX compiler for your Solid version. The JSX import pragma does not compile the template on its own. This Solid 2 example uses `@solidjs/web` as a separate app dependency for JSX and rendering. For Solid 1, use the Solid 1 compiler setup, `solid-js` as the JSX import source and `solid-js/web` for rendering. The eventradio imports stay the same.
+
+In your parent, import `Inbox` and `createInbox` from `./solid-inbox` and render `<Inbox live={live} />` for the current login.
+
+[examples/recipes/solid-inbox.tsx](https://github.com/avhn/eventradio/blob/main/examples/recipes/solid-inbox.tsx)
+
+```tsx
+/** @jsxImportSource @solidjs/web */
+import { createClient, latest, type Channel } from "eventradio";
+import { createStatus, createValue } from "eventradio/solid";
+import { webSocket } from "eventradio/websocket";
+
+function count(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0)
+    throw new Error("mail.unread: Send a nonnegative integer.");
+  return raw;
+}
+
+/** Use the same decoder for the server's messages and for tests.
+ * @example
+ * const mail = webSocket("wss://inbox.example/live", inboxEvents);
+ */
+export const inboxEvents = { unread: latest(count) };
+
+/** Make one client per login. End the old client before switching accounts.
+ * @example
+ * const live = createInbox("wss://inbox.example/live");
+ */
+export function createInbox(url: string) {
+  return createClient({ mail: webSocket(url, inboxEvents) });
+}
+
+function Badge(props: { readonly unread: Channel<number> }) {
+  const value = createValue(() => props.unread);
+  const health = createStatus(() => props.unread.status);
+  return <span>{health().freshness === "current" ? `${value()} unread` : health().freshness}</span>;
+}
+
+/** The header and the menu share a subscription, even when the client changes.
+ * @example
+ * const view = <Inbox live={createInbox("wss://inbox.example/live")} />;
+ */
+export function Inbox(props: { readonly live: ReturnType<typeof createInbox> }) {
+  return (
+    <>
+      <header>
+        Inbox: <Badge unread={props.live.events.mail.unread} />
+      </header>
+      <nav>
+        Mail: <Badge unread={props.live.events.mail.unread} />
+      </nav>
+    </>
+  );
+}
+```
+
+### Sharing a client in Angular
+
+Use Angular 17 or newer. Import `injectEvent`, `injectStatus` and `injectValue` from `eventradio/angular`. Pass a channel or a signal. Call these functions in a component field initializer or constructor, or pass `{ injector }` to release the subscription when that injector is destroyed. The readers return readonly signals. Subscriptions attach at Angular's next browser render callback, not when the component finishes hydration.
+
+The `eventsOf` helper uses RxJS to expose every event as an `Observable`. Keep `rxjs` in your app dependencies if you use this helper. The eventradio bindings do not import RxJS.
+
+[examples/recipes/angular.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/angular.ts)
+
+```ts
+import { ChangeDetectionStrategy, Component, computed, signal } from "@angular/core";
+import { createClient, latest, type Channel } from "eventradio";
+import { injectStatus, injectValue } from "eventradio/angular";
+import { webSocket } from "eventradio/websocket";
+import { Observable } from "rxjs";
+
+function count(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0)
+    throw new Error("mail.unread: Send a nonnegative integer.");
+  return raw;
+}
+
+/** Check the same messages in the app and in tests.
+ * @example
+ * const mail = webSocket("wss://inbox.example/live", inboxEvents);
+ */
+export const inboxEvents = { unread: latest(count) };
+
+/** Make one client for each login. End it when the user signs out.
+ * @example
+ * const live = createInbox("wss://inbox.example/live");
+ */
+export function createInbox(url: string) {
+  return createClient({ mail: webSocket(url, inboxEvents) });
+}
+
+/** Use this stream for every event, including repeated counts. Unsubscribing stops the listener.
+ * @example
+ * const live = createInbox("wss://inbox.example/live");
+ * const log = eventsOf(live.events.mail.unread).subscribe(console.log);
+ * log.unsubscribe();
+ * live.end();
+ */
+export function eventsOf<T, S>(channel: Channel<T, S>) {
+  return new Observable<T>((subscriber) => channel.on((event) => subscriber.next(event)));
+}
+
+@Component({
+  selector: "mail-badge",
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  inputs: [{ name: "unread", required: true }],
+  template: `<span>{{
+    health()?.freshness === "current" ? value() + " unread" : health()?.freshness
+  }}</span>`,
+})
+class Badge {
+  private readonly channel = signal<Channel<number> | undefined>(undefined);
+  readonly value = injectValue(this.channel);
+  readonly health = injectStatus(computed(() => this.channel()?.status));
+
+  set unread(channel: Channel<number>) {
+    this.channel.set(channel);
+  }
+}
+
+/** The header and the menu share one subscription.
+ * @example
+ * const screen = { imports: [Inbox], template: '<mail-inbox [live]="live" />' };
+ */
+@Component({
+  selector: "mail-inbox",
+  standalone: true,
+  imports: [Badge],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  inputs: [{ name: "live", required: true }],
+  template: `
+    <header>Inbox: <mail-badge [unread]="live.events.mail.unread" /></header>
+    <nav>Mail: <mail-badge [unread]="live.events.mail.unread" /></nav>
+  `,
+})
+export class Inbox {
+  /** Supply the client for the current login. */
+  live!: ReturnType<typeof createInbox>;
+}
+```
+
+Use this parent in your app or bootstrap it with `bootstrapApplication(InboxPage)`. It imports the standalone inbox and binds `[live]`.
+
+[examples/recipes/angular-inbox-parent.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/angular-inbox-parent.ts)
+
+```ts
+import { Component } from "@angular/core";
+import { createInbox, Inbox } from "./angular.js";
+
+/** Render the inbox in a parent for the current login.
+ * @example
+ * const screen = { imports: [InboxPage], template: "<inbox-page />" };
+ */
+@Component({
+  selector: "inbox-page",
+  standalone: true,
+  imports: [Inbox],
+  template: `<mail-inbox [live]="live" />`,
+})
+export class InboxPage {
+  /** Use the local feed from the quick start. */
+  readonly live = createInbox("ws://127.0.0.1:3000");
+}
+```
 
 ## Updating a query cache
 
