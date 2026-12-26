@@ -10,11 +10,13 @@ const root = join(import.meta.dir, "..");
 const app = await mkdtemp(join(tmpdir(), "eventradio-consumer-"));
 const tools = [
   "@happy-dom/global-registrator",
+  "@tanstack/query-core",
   "@testing-library/dom",
   "@testing-library/react",
   "happy-dom",
   "@tanstack/query-core",
   "socket.io-client",
+  "zod",
 ] as const;
 
 // Bun checks the same project first. This second pass asks the oldest supported reader to
@@ -82,7 +84,7 @@ try {
     await cp(join(root, file), join(app, file));
   }
   await cp(join(root, "examples"), join(app, "examples"), { recursive: true });
-  await $`bun install --ignore-scripts`.cwd(app);
+  await $`bun install --ignore-scripts --prefer-offline`.cwd(app);
   // Keep the original projection witness in an independent declaration package. A
   // distinct package id prevents the checker from unifying the two private symbols.
   const legacy = `${app}/node_modules/legacy-feed`;

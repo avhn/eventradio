@@ -1,7 +1,7 @@
 {
   "name": "eventradio",
   "version": "0.3.0",
-  "description": "Receive typed live events in web and mobile apps. Share subscriptions, recover gaps in numbered streams and trace delivery.",
+  "description": "Receive typed live events in web and mobile apps. Validate payloads, share connections across tabs and recover gaps in numbered streams.",
   "license": "MIT",
   "author": "Mert Dede",
   "repository": {
@@ -21,6 +21,10 @@
     "polling",
     "web push",
     "service worker",
+    "web worker",
+    "broadcastchannel",
+    "web locks",
+    "standard schema",
     "reconnect",
     "subscriptions",
     "ordered events",
@@ -95,6 +99,10 @@
       "types": "./dist/resume.d.ts",
       "default": "./dist/resume.js"
     },
+    "./schema": {
+      "types": "./dist/schema.d.ts",
+      "default": "./dist/schema.js"
+    },
     "./socket-io": {
       "types": "./dist/socket-io.d.ts",
       "default": "./dist/socket-io.js"
@@ -106,6 +114,10 @@
     "./store": {
       "types": "./dist/store.d.ts",
       "default": "./dist/store.js"
+    },
+    "./tabs": {
+      "types": "./dist/tabs.d.ts",
+      "default": "./dist/tabs.js"
     },
     "./testing": {
       "types": "./dist/testing.d.ts",
@@ -122,6 +134,10 @@
     "./websocket": {
       "types": "./dist/websocket.d.ts",
       "default": "./dist/websocket.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "default": "./dist/worker.js"
     }
   },
   "peerDependencies": {
@@ -143,6 +159,7 @@
     "@types/bun": "1.4.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "arktype": "3.0.6",
     "fast-check": "4.11.0",
     "happy-dom": "21.0.4",
     "playwright-core": "1.65.2",
@@ -150,7 +167,9 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "socket.io": "4.8.4",
-    "socket.io-client": "4.8.4"
+    "socket.io-client": "4.8.4",
+    "valibot": "1.6.0",
+    "zod": "4.6.7"
   },
   "scripts": {
     "verify": "bun scripts/verify.ts",
