@@ -74,6 +74,41 @@ test("the default socket sends nothing and parses and decodes once for all liste
   expect(options.errors).toEqual([]);
 });
 
+test("ending during registration removes the exact listeners without adding more", () => {
+  const time = setup();
+  const { make, sockets } = network();
+  const calls: string[] = [];
+  const feed = webSocket(
+    url,
+    { trade: Number },
+    {
+      make(url) {
+        const socket = make(url);
+        const add = socket.addEventListener.bind(socket);
+        const remove = socket.removeEventListener.bind(socket);
+        socket.addEventListener = function (name, listener) {
+          expect(this).toBe(socket);
+          calls.push(`add ${name}`);
+          if (name === "error") live.end();
+          add(name, listener);
+        };
+        socket.removeEventListener = function (name, listener) {
+          expect(this).toBe(socket);
+          calls.push(`remove ${name}`);
+          remove(name, listener);
+        };
+        return socket;
+      },
+    },
+  );
+  const live = createClient({ feed }, time);
+  live.events.feed.trade.on(() => {});
+  expect(calls).toEqual(["add message", "add error", "remove message", "remove error"]);
+  expect(sockets[0]!.listeners.size).toBe(0);
+  expect(sockets[0]!.closes).toBe(1);
+  expect(time.errors).toEqual([]);
+});
+
 test("a binary message arrives before the next text message without a conversion or copy", () => {
   const bytes = new Uint8Array([8]).buffer;
   const { sockets, log, live } = market({
@@ -136,7 +171,7 @@ for (const data of [
   '{"event":"trade"}',
   '{"event":"trade","key":0,"data":1}',
   '{"type":"joined","id":0}',
-  '{"type":"joined","id":1,"data":true}',
+  '{"type":"joined","id":1,"key":0,"data":true}',
   '{"type":"denied","event":"trade"}',
 ]) {
   test(`channels rejects a malformed frame (${data instanceof ArrayBuffer ? "binary" : String(data)}) before routing`, () => {
@@ -622,3 +657,39 @@ test("values in a list share the size of their frame, and text counts in full", 
     live.end();
   }
 });
+
+for (const codec of [undefined, channels]) {
+  test(`${codec ? "Channels" : "The default socket"} accepts type as a data event name`, () => {
+    const time = setup();
+    const { make, sockets } = network();
+    const live = createClient(
+      {
+        feed: webSocket(
+          url,
+          { quote: keyed(Number), trade: keyed(Number), denied: keyed(Number) },
+          { make, ...(codec && { protocol: { ...codec, waitForReady: true } }) },
+        ),
+      },
+      time,
+    );
+    const { quote, trade, denied } = live.events.feed;
+    const values: number[] = [];
+    quote("A").on((n) => values.push(n));
+    trade("A").on((n) => values.push(n));
+    denied("A").on((n) => values.push(n));
+    const socket = sockets[0]!;
+    socket.open();
+    if (codec) {
+      socket.message('{"type":"ready"}');
+      socket.message('{"type":"joined","id":1}');
+      socket.message('{"type":"joined","id":2}');
+      socket.message('{"type":"denied","id":3}');
+      expect(denied("A").status.getSnapshot().phase).toBe("refused");
+    }
+    socket.message('{"type":"quote","key":"A","data":1}');
+    socket.message('{"event":"trade","type":"ready","key":"A","data":2}');
+    expect(values).toEqual([1, 2]);
+    expect(time.errors.map(({ code }) => code)).toEqual(codec ? ["refused"] : []);
+    live.end();
+  });
+}

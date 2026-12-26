@@ -69,49 +69,51 @@ export interface SocketOptions extends Policy {
   readonly close?: (code: number) => Decision;
 }
 
-function answer(value: { type: unknown }) {
-  return (
-    (value.type === "joined" || value.type === "denied") &&
-    "id" in value &&
-    typeof value.id === "number" &&
-    positive(value.id)
-  );
-}
-
-function packet(value: unknown, confirms?: typeof answer): value is Packet {
-  if (!value || typeof value !== "object") return false;
-  if (!("type" in value))
-    return (
-      "data" in value &&
-      "event" in value &&
-      typeof value.event === "string" &&
-      !!value.event &&
-      (!("key" in value) || typeof value.key === "string")
-    );
-  if ("data" in value) return false;
-  return value.type === "ready" || !!confirms?.(value);
-}
-
-function read(frame: Frame, confirms?: typeof answer): Packet {
+function read(frame: Frame, answers = false): Packet {
   const value: unknown = typeof frame === "string" && JSON.parse(frame);
-  if (packet(value, confirms)) return value;
+  if (value && typeof value === "object") {
+    const type = "type" in value && value.type;
+    const answer = answers && (type === "joined" || type === "denied");
+    const control = answer || type === "ready";
+    if ("data" in value) {
+      const event = "event" in value ? value.event : !control && type;
+      if (
+        typeof event === "string" &&
+        event &&
+        (!("key" in value) || typeof value.key === "string")
+      ) {
+        if (!("type" in value)) return value as Packet;
+        return { event, data: value.data, ...("key" in value && { key: value.key as string }) };
+      }
+    } else if (
+      control &&
+      (!answer || ("id" in value && typeof value.id === "number" && positive(value.id)))
+    ) {
+      return value as Packet;
+    }
+  }
   throw new TypeError("Check the JSON.");
 }
 
 /** Join and leave by name. For example, answer `{"join":"quote","key":"NOVA","id":7}`
- * with `{"type":"joined","id":7}` or `{"type":"denied","id":7}`. Send data as usual.
+ * with `{"type":"joined","id":7}` or `{"type":"denied","id":7}`. Control frames have no data.
+ * On frames with data, `type` can name the event when `event` is absent, except for `ready`,
+ * `joined` and `denied`.
  * @example
  * const market = webSocket("wss://example.org/feed", { quote: keyed(Number) }, { protocol: channels });
  */
 export const channels: Protocol<Frame> = {
-  read: (frame) => read(frame, answer),
+  read: (frame) => read(frame, true),
   join: ({ event, key, id }) => JSON.stringify({ join: event, key, id }),
   leave: ({ event, key, id }) => JSON.stringify({ leave: event, key, id }),
   confirms: true,
 };
 
 /** Open one socket when the first listener subscribes. By default each JSON message has an
- * event name, an optional key and data for the decoder. Supply a protocol for other formats.
+ * `event`, an optional `key` and `data` for the decoder. On frames with data, `type` can
+ * name the event if `event` is absent, except for `ready`. Supply a protocol for other formats.
+ * Relative addresses use the page base and its matching WebSocket scheme. Without a page
+ * base, use an absolute address.
  * @example
  * const market = webSocket("wss://example.org/market", { trade: Number });
  */
@@ -129,7 +131,12 @@ export function webSocket<const E extends InputEvents>(
 ): Source<E> {
   const create: Adapter["create"] = () => (attempt) => {
     return socketLink(attempt, endpoint, options, (write) =>
-      protocol(attempt, options.protocol ?? { read }, write, options.answerTimeoutMs),
+      protocol(
+        attempt,
+        options.protocol ?? { read: (frame) => read(frame) },
+        write,
+        options.answerTimeoutMs,
+      ),
     );
   };
   return source({ owner: "owned", create }, events, options);
