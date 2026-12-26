@@ -1,6 +1,6 @@
 import { input } from "./input.js";
-import { source } from "./rules.js";
-import type { Checked, Limits, Payload, Rule, Source } from "./types.js";
+import { source, type InputRule } from "./rules.js";
+import type { Checked, Limits, Payload, Source } from "./types.js";
 
 /** Make a local input for one session. Attach its source to the client before sending events.
  * @example
@@ -10,7 +10,7 @@ import type { Checked, Limits, Payload, Rule, Source } from "./types.js";
  * bus.emit("count", 3);
  * client.end();
  */
-export function local<const E extends Readonly<Record<string, Rule>>>(
+export function local<const E extends Readonly<Record<string, InputRule>>>(
   events: Checked<E>,
   limits?: Limits,
 ): {

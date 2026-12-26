@@ -1,3 +1,4 @@
+import type { Gate } from "./source.js";
 import type { Delivery } from "./channel.js";
 import { noop } from "./list.js";
 import { positive, size } from "./time.js";
@@ -68,7 +69,8 @@ export interface Protocol<F = string | ArrayBuffer> {
   readonly waitForReady?: boolean;
   /** Ask for one channel. Return nothing if the server sends it without being asked. */
   readonly join?: (route: Route) => F | undefined;
-  /** Give a joined channel back. Without a leave message, the client plans one reconnect. */
+  /** Give a joined channel back. Without a leave message, only an owned link reconnects.
+   * On a borrowed link, the owner must manage any remaining server subscriptions. */
   readonly leave?: (route: Route) => F | undefined;
   /** Wait for a joined or denied packet instead of accepting a join when it is sent. */
   readonly confirms?: boolean;
@@ -97,26 +99,26 @@ export function protocol<F>(
   answerTimeoutMs = 10000,
   owner: Adapter["owner"] = "owned",
 ) {
-  const { live, fail, limits, clock } = attempt;
+  const { live, fail, limits, clock, gate } = attempt as Attempt & { gate: Gate };
   const routes = new Map<string, Map<string | undefined, Sink>>();
   const tickets = new Map<number, Sink>();
   const early: { packet: Data; bytes: number }[] = [];
   const pending: Stop[] = [];
   let interval: Online | undefined,
     opened = false,
+    announced = false,
     ready = false,
     stopped = false;
   let incoming = 0,
     outgoing = 0,
     due = Infinity,
     newest = 0;
-  let expiry: "overflow" | "retry" = "overflow";
   let cancel: Stop | undefined, answer: Stop | undefined;
 
   function active() {
     if (stopped || !live() || interval?.signal.aborted) return false;
     if (due === Infinity || clock.now() < due) return true;
-    fail(expiry);
+    overflow();
     return false;
   }
   function overflow() {
@@ -157,34 +159,27 @@ export function protocol<F>(
     }
     return () => {
       if (keys.get(key) === sink) keys.delete(key);
-      if (!tickets.delete(id) || !active()) return;
+      if (!tickets.delete(id) || stopped || (owner === "owned" && !active())) return;
+      // Detaching revokes delivery first. The owner's socket may still hold this room.
       const leave = codec.leave?.(route);
       if (leave === undefined) attempt.rebuild();
+      else if (!stopped && owner === "borrowed") write(leave);
       else send(leave);
     };
   }
   function heartbeat(online: Online, beat: NonNullable<Protocol<F>["heartbeat"]>) {
     const { everyMs } = beat;
     let next = clock.now() + everyMs;
-    function arm(at: number) {
-      const deadline = at + answerTimeoutMs;
-      if (owner === "owned") online.expect(deadline);
-      else {
-        // The core checks deadlines only on connections it owns. Retry the attachment instead.
-        expiry = "retry";
-        due = deadline;
-      }
-    }
     function schedule() {
       next = Math.max(next, clock.now());
-      arm(next);
+      gate.expect(next + answerTimeoutMs);
       if (active()) cancel = clock.after(Math.max(0, next - clock.now()), tick);
     }
     function tick() {
       if (!active()) return;
       const now = clock.now();
       if (now < next) return schedule();
-      if (now > next) arm(now);
+      if (now > next) gate.expect(now + answerTimeoutMs);
       next = now + everyMs;
       // A pong has no id. Keep only one question outstanding, even with a long timeout.
       const acknowledge = () => {
@@ -192,12 +187,11 @@ export function protocol<F>(
         answer = undefined;
         cancel?.();
         online.beat();
-        schedule();
+        if (active()) schedule();
       };
       answer = acknowledge;
-      if (owner === "borrowed") expire();
       try {
-        send(beat.frame(), acknowledge);
+        send(beat.frame(), beat.confirms ? acknowledge : undefined);
       } catch (cause) {
         fail("retry", cause);
       }
@@ -205,9 +199,14 @@ export function protocol<F>(
     schedule();
   }
   function start() {
-    if (!opened || ready) return fail("decode");
+    if (ready) return fail("decode");
+    // Socket.IO may flush the server's ready packet before the transport reports connect.
+    announced = true;
+    if (!opened) return;
     ready = true;
     interval = attempt.ready(join);
+    // A join can synchronously disconnect the owner before ready returns its handle.
+    if (stopped) return interval.down();
     if (!active()) return;
     // An early handler may replace another subscription. Its new id cannot receive old input.
     const ceiling = newest;
@@ -229,6 +228,7 @@ export function protocol<F>(
     if (packet.type === undefined) {
       if (!ready) {
         if (!early.length) {
+          gate.buffered = true;
           due = clock.now() + limits.ageMs;
           cancel = clock.after(limits.ageMs, expire);
         }
@@ -263,12 +263,14 @@ export function protocol<F>(
     open(login?: F) {
       if (!active() || opened) return;
       opened = true;
+      if (owner === "borrowed" && codec.waitForReady) gate.expect();
       try {
         if (codec.heartbeat && !positive(codec.heartbeat.everyMs))
-          return fail("unsupported", "Set heartbeat.everyMs to a positive integer.");
+          return fail("unsupported", "Check heartbeat.everyMs.");
         if (login !== undefined) send(login);
         if (active() && codec.hello) for (const frame of codec.hello()) send(frame);
-        if (active() && !ready && !(codec.waitForReady ?? login !== undefined)) start();
+        if (active() && !ready && (announced || !(codec.waitForReady ?? login !== undefined)))
+          start();
       } catch (cause) {
         fail("retry", cause);
       }
@@ -295,14 +297,15 @@ export function protocol<F>(
       }
     },
     beat: () => interval?.beat(),
-    stop() {
+    stop(cause?: unknown) {
       stopped = true;
       answer = undefined;
       cancel?.();
       early.length = pending.length = 0;
       routes.clear();
       tickets.clear();
-      interval?.down();
+      if (owner === "borrowed" && !ready && live()) gate.down(cause);
+      else interval?.down();
     },
   };
 }

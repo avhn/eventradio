@@ -9,13 +9,38 @@ const ended: Connection = { ...disconnected, phase: "ended" };
 // Devices correct their clocks by small steps. Only a larger one leaves the elapsed time unknown.
 const slack = 1000;
 
+// Internal capabilities for the built-in transports. A borrowed namespace can have
+// an application deadline even though the owner controls the network connection.
+export interface Gate {
+  buffered?: boolean;
+  expect(at?: number): void;
+  down(cause?: unknown): void;
+  held?: Stop | undefined;
+  update: Stop;
+}
+
+/** Keep a physical request slot until settlement, even if the request ignores abort.
+ * @example
+ * const start = (attempt: Attempt) => hold(attempt);
+ */
+export function hold(attempt: Attempt): Stop {
+  const { gate } = attempt as Attempt & { gate: Gate };
+  function release() {
+    if (gate.held !== release) return;
+    gate.held = undefined;
+    if (attempt.signal.aborted) gate.update();
+  }
+  if (attempt.live()) gate.held = release;
+  return release;
+}
+
 type Phase = Connection["phase"];
 export function entries<T>(map: Readonly<Record<string, T>>): [string, T][] {
   return Reflect.ownKeys(map).map((name) => {
     const field = Object.getOwnPropertyDescriptor(map, name)!;
     if (typeof name !== "string" || !name || !("value" in field))
       throw new TypeError("Use plain values and nonempty names.");
-    return [name, map[name]!];
+    return [name, field.value as T];
   });
 }
 
@@ -31,6 +56,20 @@ export function bind(name: string, spec: Definition, run: Run) {
   const report = reporter(run, name);
   const watchers = list(run, report);
   const slots: Host["slots"] = new Set();
+  const gate: Gate = {
+    update,
+    expect(at = clock.now() + policy.connectTimeoutMs) {
+      explicit = true;
+      if (!Number.isSafeInteger(at) || at <= clock.now()) return fail("timeout");
+      deadline = at;
+      schedule();
+    },
+    down(cause) {
+      const lost = gate.buffered;
+      retire(wanted() ? "offline" : "idle");
+      if (lost) report("loss", undefined, cause);
+    },
+  };
   let factory: ReturnType<Adapter["create"]> | undefined;
   let current: AbortController | undefined,
     interval: AbortController | undefined,
@@ -41,6 +80,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     failures = 0,
     bypass = true,
     refresh = false;
+  let returnFailure: number | undefined;
   let localAt = -Infinity,
     serverAt = -Infinity,
     minimum = 0;
@@ -62,7 +102,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     return closed[snapshot.phase];
   }
   function show(phase: Phase, defer = false) {
-    const retryAt = phase === "waiting" ? Math.max(localAt, serverAt) : null;
+    const retryAt = phase === "waiting" && !gate.held ? Math.max(localAt, serverAt) : null;
     if (
       snapshot.phase === phase &&
       snapshot.ready === ready &&
@@ -81,7 +121,7 @@ export function bind(name: string, spec: Definition, run: Run) {
   function schedule(): void {
     if (joining) return;
     let due = Infinity;
-    if (!run.dead && !run.paused && !terminal()) {
+    if (running() && !terminal()) {
       due = Math.min(deadline, rebuildAt, snapshot.retryAt ?? Infinity, stable);
       let settled = failures && evidence && interval && stable === Infinity;
       for (const slot of slots) {
@@ -103,17 +143,21 @@ export function bind(name: string, spec: Definition, run: Run) {
       const stop = clock.after(Math.max(0, due - clock.now()), () => {
         if (stop !== cancel) return;
         wakeAt = Infinity;
-        update(true);
+        update(false, true);
       });
       cancel = stop;
     }
   }
   function check() {
-    if (!run.dead && !run.paused) {
+    if (running()) {
       const now = clock.now();
+      run.guard?.(now);
       if (now >= deadline || now < last - slack || (!checking && now >= wakeAt)) update();
       else last = Math.max(last, now);
     }
+    return running();
+  }
+  function running() {
     return !run.dead && !run.paused;
   }
   function beat() {
@@ -127,8 +171,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     return settle ? schedule : undefined;
   }
   function rebuild(serial = ready) {
-    if (ready !== serial || !owned || !interval || rebuildAt !== Infinity || run.dead || run.paused)
-      return;
+    if (ready !== serial || !owned || !interval || rebuildAt !== Infinity || !running()) return;
     rebuildAt = clock.now() + policy.keepMs;
     show("rebuilding");
     schedule();
@@ -144,6 +187,8 @@ export function bind(name: string, spec: Definition, run: Run) {
     const old = current,
       online = interval,
       previous = link;
+    lostAll ||= !!gate.buffered;
+    gate.buffered = false;
     interval = join = undefined;
     const detach = phase !== "offline";
     if (detach) current = link = undefined;
@@ -173,13 +218,14 @@ export function bind(name: string, spec: Definition, run: Run) {
     }
   }
   function fail(reason: Parameters<Attempt["fail"]>[0] | "timeout" | "adapter", cause?: unknown) {
-    if (!current || run.dead || run.paused) return;
+    if (!current || !running()) return;
     if (reason === "refused" || reason === "unsupported" || reason === "complete") {
       retire(reason === "refused" ? "refused" : "ended");
       if (reason !== "complete") report(reason, undefined, cause);
       return;
     }
     const now = clock.now();
+    returnFailure = run.returning ? now : undefined;
     refresh = reason === "refresh";
     const credentials = refresh || reason === "now";
     failures++;
@@ -195,7 +241,8 @@ export function bind(name: string, spec: Definition, run: Run) {
     function live() {
       return attempt === current && check() && attempt === current;
     }
-    const request: Attempt = {
+    const request: Attempt & { gate: Gate } = {
+      gate,
       signal: attempt.signal,
       clock,
       limits: policy.limits,
@@ -222,7 +269,7 @@ export function bind(name: string, spec: Definition, run: Run) {
         else {
           interval = next;
           join = acquire;
-          explicit = probing = evidence = false;
+          gate.buffered = explicit = probing = evidence = false;
           ready++;
           deadline = owned ? last + policy.silenceMs : Infinity;
           stable = failures ? last + policy.stableMs : Infinity;
@@ -235,16 +282,12 @@ export function bind(name: string, spec: Definition, run: Run) {
             if (online()) beat()?.();
           },
           expect(at) {
-            if (!owned || !online()) return;
-            explicit = true;
-            if (!Number.isSafeInteger(at) || at <= clock.now()) return fail("timeout");
-            deadline = at;
-            schedule();
+            if (owned && online()) gate.expect(at);
           },
           down() {
             if (!online()) return;
             if (owned) fail("retry");
-            else retire(wanted() ? "offline" : "idle");
+            else gate.down();
           },
         };
       },
@@ -277,7 +320,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     if (now >= deadline && current) {
       const probe = interval && link?.probe;
       if (!probe || explicit || probing || now >= deadline + policy.answerTimeoutMs)
-        return fail("timeout");
+        return fail(!owned && interval ? "retry" : "timeout");
       probing = true;
       deadline += policy.answerTimeoutMs;
       const old = current;
@@ -288,19 +331,24 @@ export function bind(name: string, spec: Definition, run: Run) {
       }
     }
   }
-  function update(timed = false) {
+  function update(wake?: boolean, timed?: boolean) {
     if (run.dead) {
       watchers.clear();
+      gate.held = undefined;
       factory = undefined;
       return retire("ended");
     }
     if (terminal()) return;
+    // A second signal for this return must not waive a failure caused by the first.
+    const now = clock.now();
+    const expedite = wake && !current && wanted() && localAt >= now && returnFailure !== now;
+    if (expedite) localAt = now;
     if (retiring) {
       reconcile = true;
       return;
     }
+    run.guard?.(now);
     if (run.paused) return retire("paused");
-    const now = clock.now();
     // A probe can receive a synchronous reply. Its answer deadline still applies.
     if (checking) return expire(now);
     checking = true;
@@ -309,11 +357,11 @@ export function bind(name: string, spec: Definition, run: Run) {
     if (now >= stable) stable = Infinity;
     if ((timed || policy.keepMs) && now >= rebuildAt) retire(wanted() ? "rebuilding" : "idle");
     checking = false;
-    if (run.dead || run.paused || terminal()) return;
+    if (!running() || terminal()) return;
     if (!wanted()) {
       if (!current || !wanted(true)) return retire("idle");
     } else if (!current) {
-      if (now >= Math.max(localAt, serverAt)) return open(now);
+      if (!expedite && !gate.held && now >= Math.max(localAt, serverAt)) return open(now);
       else if (snapshot.phase === "rebuilding") deadline = serverAt;
       else show("waiting");
     } else {

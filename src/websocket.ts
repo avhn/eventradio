@@ -1,7 +1,7 @@
 import { protocol, type Packet, type Protocol } from "./protocol.js";
-import { source } from "./rules.js";
+import { source, type InputEvents } from "./rules.js";
 import { buffer, positive, size } from "./time.js";
-import type { Adapter, Checked, Decision, Events, Policy, Source, Stop } from "./types.js";
+import type { Adapter, Checked, Decision, Policy, Source, Stop } from "./types.js";
 
 export type { Packet, Protocol } from "./protocol.js";
 
@@ -68,31 +68,33 @@ export interface SocketOptions extends Policy {
   readonly close?: (code: number) => Decision;
 }
 
-function packet(value: unknown, confirms: boolean): value is Packet {
+function answer(value: { type: unknown }) {
+  return (
+    (value.type === "joined" || value.type === "denied") &&
+    "id" in value &&
+    typeof value.id === "number" &&
+    positive(value.id)
+  );
+}
+
+function packet(value: unknown, confirms?: typeof answer): value is Packet {
   if (!value || typeof value !== "object") return false;
   if (!("type" in value))
     return (
       "data" in value &&
       "event" in value &&
       typeof value.event === "string" &&
-      value.event.length > 0 &&
+      !!value.event &&
       (!("key" in value) || typeof value.key === "string")
     );
   if ("data" in value) return false;
-  return (
-    value.type === "ready" ||
-    (confirms &&
-      (value.type === "joined" || value.type === "denied") &&
-      "id" in value &&
-      typeof value.id === "number" &&
-      positive(value.id))
-  );
+  return value.type === "ready" || !!confirms?.(value);
 }
 
-function read(frame: Frame, confirms = false): Packet {
+function read(frame: Frame, confirms?: typeof answer): Packet {
   const value: unknown = typeof frame === "string" && JSON.parse(frame);
   if (packet(value, confirms)) return value;
-  throw new TypeError("Send a JSON event or a supported control message.");
+  throw new TypeError("Check the JSON.");
 }
 
 /** Join and leave by name. For example, answer `{"join":"quote","key":"NOVA","id":7}`
@@ -101,7 +103,7 @@ function read(frame: Frame, confirms = false): Packet {
  * const market = webSocket("wss://example.org/feed", { quote: keyed(Number) }, { protocol: channels });
  */
 export const channels: Protocol<Frame> = {
-  read: (frame) => read(frame, true),
+  read: (frame) => read(frame, answer),
   join: ({ event, key, id }) => JSON.stringify({ join: event, key, id }),
   leave: ({ event, key, id }) => JSON.stringify({ leave: event, key, id }),
   confirms: true,
@@ -112,7 +114,7 @@ export const channels: Protocol<Frame> = {
  * @example
  * const market = webSocket("wss://example.org/market", { trade: Number });
  */
-export function webSocket<const E extends Events>(
+export function webSocket<const E extends InputEvents>(
   endpoint:
     | string
     | ((request: {
@@ -130,7 +132,7 @@ export function webSocket<const E extends Events>(
     let wire: Wire | undefined, login: Frame | undefined, cancel: Stop | undefined;
     const session = protocol(attempt, options.protocol ?? { read }, write, options.answerTimeoutMs);
     function write(frame: Frame) {
-      if (!wire || wire.readyState !== 1) return fail("retry");
+      if (wire?.readyState !== 1) return fail("retry");
       const queued = wire.bufferedAmount ?? 0;
       if (!Number.isSafeInteger(queued) || queued < 0 || queued + size(frame) > limits.bytes)
         return fail("overflow");
@@ -168,11 +170,11 @@ export function webSocket<const E extends Events>(
           typeof endpoint === "string"
             ? { url: endpoint }
             : endpoint({ signal: attempt.signal, refresh: attempt.refresh });
-        const plan = typeof result !== "string" && "then" in result ? await result : result;
+        const plan = result !== "refused" && "then" in result ? await result : result;
         if (!live()) return;
         if (plan === "refused") return fail("refused");
         if (!options.make && typeof WebSocket === "undefined")
-          return fail("unsupported", "Supply a WebSocket with the make option.");
+          return fail("unsupported", "Set make.");
         const protocols = plan.protocols && [...plan.protocols];
         const socket = options.make
           ? options.make(plan.url, protocols)

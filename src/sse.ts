@@ -1,18 +1,9 @@
 import { noop } from "./list.js";
 import { parser } from "./parser.js";
-import { source } from "./rules.js";
+import { source, type InputRule } from "./rules.js";
 import { positive } from "./time.js";
-import type {
-  Attempt,
-  Checked,
-  Decision,
-  Link,
-  Policy,
-  Rule,
-  Sink,
-  Source,
-  Stop,
-} from "./types.js";
+import { retryAfter } from "./retry-after.js";
+import type { Attempt, Checked, Decision, Link, Policy, Sink, Source, Stop } from "./types.js";
 
 /** Return the response as soon as the headers arrive. The body must stream bytes and stop on
  * abort. On React Native, pass the named `fetch` export of `expo/fetch` explicitly.
@@ -86,8 +77,8 @@ export interface StreamOptions extends Policy {
   readonly maxLineBytes?: number;
   /** Limit the UTF-8 ID to 1024 bytes by default, or the event limit if smaller. */
   readonly maxIdBytes?: number;
-  /** Set true for clients that require ASCII headers, such as expo/fetch on Android. A
-   * non-ASCII ID reports a decode error and the next attempt starts without an ID.
+  /** Set true if the host rejects non-ASCII headers. A non-ASCII ID reports a decode error
+   * and the next attempt starts without an ID.
    * By default the client tries UTF-8 but drops a non-ASCII ID if fetch throws a TypeError
    * before returning headers. Set false to keep the ID on network errors instead. */
   readonly asciiIds?: boolean;
@@ -138,24 +129,6 @@ function header(id: string, cap: number, asciiOnly?: boolean) {
   let value = "";
   for (const byte of bytes) value += String.fromCharCode(byte);
   return value;
-}
-
-function retryAfter(value: string, now: number) {
-  if (/^\d+$/.test(value)) return Math.min(Number.MAX_SAFE_INTEGER, Number(value) * 1000);
-  // Convert both obsolete HTTP date forms to GMT before parsing. Date.parse alone also
-  // accepts numbers such as "1.5" and interprets dates without a zone in local time.
-  const old = /^(\w{3})\w+, (\d\d)-(\w{3})-(\d\d) (\d\d:\d\d:\d\d GMT)$/.exec(value);
-  if (old) {
-    const latest = new Date(now).getUTCFullYear() + 50;
-    const year = latest - ((latest - Number(old[4])) % 100);
-    value = `${old[1]}, ${old[2]} ${old[3]} ${year} ${old[5]}`;
-  } else {
-    const ascii = /^(\w{3}) (\w{3}) ([ \d]\d) (\d\d:\d\d:\d\d) (\d{4})$/.exec(value);
-    if (ascii)
-      value = `${ascii[1]}, ${ascii[3]!.trim().padStart(2, "0")} ${ascii[2]} ${ascii[5]} ${ascii[4]} GMT`;
-  }
-  const time = Date.parse(value);
-  return time > now && new Date(time).toUTCString() === value ? time - now : 0;
 }
 
 const streaming =
@@ -317,7 +290,7 @@ function connect(
  *   { classify: status => status === 401 ? "refresh" : "retry" },
  * );
  */
-export function sse<const E extends Readonly<Record<string, Rule>>>(
+export function sse<const E extends Readonly<Record<string, InputRule>>>(
   endpoint:
     | string
     | ((

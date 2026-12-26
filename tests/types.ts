@@ -7,15 +7,37 @@ import {
   type Channel,
   type Checked,
   type Events,
+  type Lifecycle,
   type Projection,
+  type Rule,
   type Source,
 } from "eventradio";
 import { local } from "eventradio/local";
 import { testSource } from "eventradio/testing";
+import { checkAdapter, type Harness } from "eventradio/testing/contract";
 import type { Packet } from "eventradio/websocket";
 
 function price(raw: unknown) {
   return { last: Number(raw) };
+}
+
+export function checkLifecycle(fixture: Harness) {
+  const lifecycle: Lifecycle = ({ pause, resume, wake }) => {
+    pause();
+    resume();
+    wake();
+    return () => {};
+  };
+  const live = createClient({ feed: fixture.source }, { lifecycle });
+  live.events.feed.sample.on((n) => n.toFixed());
+  // @ts-expect-error A lifecycle must return a cleanup function.
+  createClient({}, { lifecycle: ({ pause }) => pause() });
+  checkAdapter((clock) => {
+    clock.advance(0);
+    return fixture;
+  });
+  // @ts-expect-error Conformance samples must decode to numbers.
+  checkAdapter(() => ({ ...fixture, source: local({ sample: String }).source }));
 }
 
 // The checks belong to consumers, not just calls inside the package.
@@ -121,3 +143,17 @@ export function checkTypes(adapter: Adapter, paired: Projection<number, { total:
   // @ts-expect-error The driver charges inputs itself.
   wire.emit("trade", { last: 2 }, 32);
 }
+
+// @ts-expect-error An object with no projection witness is not an event rule.
+local({ count: {} });
+// @ts-expect-error A symbol alone does not supply the projection type pair.
+local({ count: { [Symbol.iterator]: Number } });
+
+// Keep the 0.1.0 consumer's narrowing even when a source accepts another copy's projection.
+export function projectionOrNone(rule: Rule): Projection<unknown, unknown> | undefined {
+  return typeof rule === "function" ? undefined : rule;
+}
+
+// @ts-expect-error Only an input with a projection witness can cross the package boundary.
+const missing: Rule = {};
+void missing;

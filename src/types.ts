@@ -1,3 +1,5 @@
+import type { InputRule, InputEvents } from "./rules.js";
+
 /** Remove one registration. Calling it twice is safe.
  * @example
  * const stop: Stop = () => {};
@@ -56,12 +58,18 @@ export interface Session extends Scope {
 
 /** Read the same snapshot until something changes. Reading starts no work.
  * @example
- * const read = (store: Store<number>) => store.getSnapshot();
+ * function watch(store: Store<number>) {
+ *   const show = () => console.log(store.getSnapshot());
+ *   const stop = store.subscribe(show);
+ *   show();
+ *   return stop;
+ * }
  */
 export interface Store<T> {
   /** Read the last published snapshot. */
   readonly getSnapshot: () => T;
-  /** Watch for changes, then read the snapshot. There is no initial notification. */
+  /** Subscribe, then read the snapshot. There is no automatic replay, but starting a source
+   * can publish a new value and call notify before subscribe returns. */
   readonly subscribe: (notify: Stop) => Stop;
 }
 
@@ -100,7 +108,8 @@ export interface Health {
   readonly freshness: "unknown" | "stale" | "current";
   /** This is the source's ready number at the last successful join. */
   readonly ready: number;
-  /** Count breaks in coverage, not missing messages. */
+  /** Count breaks in coverage, not missing messages. A break means the channel may have
+   * missed an update, even if the connection stayed open. */
   readonly losses: number;
 }
 
@@ -161,7 +170,7 @@ export type Rule = Decoder<unknown> | Projection<unknown, unknown>;
  * @example
  * const quote: Keyed<[string], typeof Number> = keyed(Number);
  */
-export interface Keyed<A extends readonly unknown[], D extends Rule> {
+export interface Keyed<A extends readonly unknown[], D extends InputRule> {
   /** Map the arguments to the name the server uses. */
   readonly key: (...args: A) => string;
   /** Apply this rule to each key separately. */
@@ -180,6 +189,10 @@ export type Events = Readonly<Record<string, Rule | Keyed<never[], Rule>>>;
  */
 export type Checked<E> = E & { readonly [K in keyof E]: Valid<Payload<E[K]>> };
 
+// Another installation has its own unique symbol. Match its type pair, not the
+// symbol identity. Binding still checks the versioned runtime factory.
+type Witness<D> = Extract<D[keyof D & symbol], readonly [unknown, unknown]>;
+
 /** Infer the change a listener receives, which can differ from the stored state.
  * @example
  * type Price = Payload<typeof Number>;
@@ -187,24 +200,22 @@ export type Checked<E> = E & { readonly [K in keyof E]: Valid<Payload<E[K]>> };
 export type Payload<D> =
   D extends Keyed<infer _A, infer R>
     ? Payload<R>
-    : D extends Projection<infer T, unknown>
-      ? Safe<T>
-      : D extends Decoder<unknown>
-        ? Exclude<Safe<ReturnType<D>>, void | PromiseLike<unknown>>
-        : never;
+    : D extends Decoder<unknown>
+      ? Exclude<Safe<ReturnType<D>>, void | PromiseLike<unknown>>
+      : Safe<Witness<D>[0]>;
 
 type Bind<D> =
   D extends Keyed<infer A, infer R>
     ? (...args: A) => Bind<R>
-    : D extends Projection<infer T, infer S>
-      ? Channel<Safe<T>, Safe<S>>
-      : Channel<Payload<D>>;
+    : D extends Decoder<unknown>
+      ? Channel<Payload<D>>
+      : Channel<Payload<D>, Safe<Witness<D>[1]>>;
 
 /** A source describes what to open. It holds no live connection.
  * @example
  * type Prices = Source<{ quote: typeof Number }>;
  */
-export interface Source<E extends Events> {
+export interface Source<E extends InputEvents> {
   /** This field preserves the names and rules across packages. */
   readonly "eventradio.v1.source": E;
 }
@@ -264,13 +275,36 @@ export interface Problem {
   readonly cause: unknown;
 }
 
-/** Configure time and error reporting for a session.
+/** Attach host listeners before the client is returned. Report an initial pause here if
+ * needed. Return a function that removes exactly those listeners when the session ends.
+ * @example
+ * const online: Lifecycle = ({ wake }) => {
+ *   window.addEventListener("online", wake);
+ *   return () => window.removeEventListener("online", wake);
+ * };
+ * const client = createClient({}, { lifecycle: online });
+ * client.end();
+ */
+export type Lifecycle = (controls: {
+  /** Schedule delayed pauses on the same clock as the client. */
+  readonly clock: Clock;
+  /** Block connections while the host is suspended. */
+  readonly pause: Stop;
+  /** Lift this block and try waiting sources now, unless the client is still paused. */
+  readonly resume: Stop;
+  /** On a network return, skip the current local wait without lifting a pause or a server limit. */
+  readonly wake: Stop;
+}) => Stop;
+
+/** Configure time, lifecycle and error reporting for a session.
  * @example
  * const options: Options = { onError: problem => console.warn(problem.code) };
  */
 export interface Options {
   /** Replace the wall clock, timers and random draws together. */
   readonly clock?: Clock;
+  /** Follow the host's lifecycle independently of calls to pause and resume on the client. */
+  readonly lifecycle?: Lifecycle;
   /** Handle problems instead of logging the message and cause to the console. */
   readonly onError?: (problem: Problem) => void;
 }
@@ -279,7 +313,7 @@ export interface Options {
  * @example
  * type Desk = Client<{ market: Source<{ trade: typeof Number }> }>;
  */
-export type Client<M extends Readonly<Record<string, Source<Events>>>> = Session & {
+export type Client<M extends Readonly<Record<string, Source<InputEvents>>>> = Session & {
   /** Choose a source, then an event and its key if it has one. */
   readonly events: {
     readonly [K in keyof M]: {
@@ -331,7 +365,7 @@ export interface Online {
   readonly beat: Stop;
   /** Report a disconnect. Only an owned source will reconnect itself. */
   readonly down: Stop;
-  /** Replace the silence check with an absolute deadline on the clock. */
+  /** Replace the silence check with an absolute deadline. Borrowed links ignore this call. */
   readonly expect: (deadline: number) => void;
 }
 
@@ -356,7 +390,7 @@ export interface Attempt extends Scope {
   readonly limits: Limits;
   /** Refresh credentials before opening this connection. */
   readonly refresh: boolean;
-  /** Plan one replacement if the server cannot unsubscribe. */
+  /** Plan one replacement if the server cannot unsubscribe. Borrowed links ignore this call. */
   readonly rebuild: Stop;
   /** Check after each await and before work that could outlive the connection. */
   readonly live: () => boolean;

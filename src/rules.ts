@@ -1,8 +1,8 @@
+import type { Report } from "./list.js";
 import type {
   Adapter,
   Checked,
   Decoder,
-  Events,
   Health,
   Keyed,
   Limits,
@@ -16,25 +16,38 @@ import type {
   Valid,
 } from "./types.js";
 
+// Only input constraints admit another installation's projection. Checked and
+// Payload require its type pair. The public Rule and Events stay narrow.
+type InputRule =
+  | Rule
+  | (object & {
+      /** A projection from another installation cannot contain a nested rule. */
+      readonly rule?: never;
+      /** A decoder must accept unknown input instead. */
+      readonly call?: never;
+    });
+type InputEvents = Readonly<Record<string, InputRule | Keyed<never[], InputRule>>>;
+export type { InputRule, InputEvents };
+
 // A new writer belongs to one uninterrupted period of demand after a join.
 export interface Writer extends Scope {
   readonly limits: Limits;
   live(): boolean;
   publish(state: unknown, freshness: Health["freshness"], change?: unknown): void;
-  lost: Stop;
+  lost(code?: "adapter" | "decode" | "overflow", cause?: unknown): void;
   reserve(bytes: number): Stop | undefined;
   run(step: Stop): void;
 }
 
 export interface Projector {
   input(value: unknown, writer: Writer): void;
-  joined?(writer: Writer): void;
+  joined?(writer: Writer, invalidate: Stop): void;
   stop?(reason: "interrupt" | "loss" | "release" | "end"): void;
 }
 
 export interface Plan {
   decode: Decoder<unknown>;
-  "eventradio.v1.project": (key?: string) => Projector;
+  "eventradio.v1.project": (key: string | undefined, report: Report) => Projector;
 }
 
 export function projection<T, S>(plan: Plan): Projection<T, S> {
@@ -69,16 +82,16 @@ export function latest<T>(
  * const quotes = keyed(Number);
  * const levels = keyed(Number, (symbol: string, depth: number) => `${symbol}:${depth}`);
  */
-export function keyed<D extends Rule>(rule: D & Valid<Payload<D>>): Keyed<[string], D>;
-export function keyed<D extends Rule, A extends readonly unknown[]>(
+export function keyed<D extends InputRule>(rule: D & Valid<Payload<D>>): Keyed<[string], D>;
+export function keyed<D extends InputRule, A extends readonly unknown[]>(
   rule: D & Valid<Payload<D>>,
   key: (...args: A) => string,
 ): NoInfer<Keyed<A, D>>;
-export function keyed(rule: Rule, key: (...args: never[]) => string = (name: string) => name) {
+export function keyed(rule: InputRule, key: (...args: never[]) => string = (name: string) => name) {
   return { rule, key };
 }
 
-export interface Definition extends Source<Events> {
+export interface Definition extends Source<InputEvents> {
   "eventradio.v1.adapter": Adapter;
   policy: Policy;
   claim?: (scope: Scope, label: string) => void;
@@ -88,7 +101,7 @@ export interface Definition extends Source<Events> {
  * @example
  * const meter = (adapter: Adapter) => source(adapter, { level: Number });
  */
-export function source<const E extends Events>(
+export function source<const E extends InputEvents>(
   adapter: Adapter,
   events: Checked<E>,
   policy: Policy = {},

@@ -3,8 +3,9 @@ import { list, noop } from "./list.js";
 import { positive } from "./time.js";
 import type { Channel, Stop, Store } from "./types.js";
 
-/** Follow the newest value at most once per interval, in milliseconds. The first change shows at
- * once and the last one is never left out. Event listeners still see every change.
+/** Show the first change at once, then the newest value at most once per interval in milliseconds
+ * while sampling continues. Pausing cancels the timer. Resuming can show a pending value
+ * immediately. Event listeners still see every change.
  * @example
  * const forDisplay = (price: Channel<number>) => sampled(price, 100);
  */
@@ -14,10 +15,7 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
   if (!positive(everyMs)) throw new RangeError(`${label}: Set everyMs above zero.`);
   const { getSnapshot, subscribe } = channel.value;
   const listeners = list(run, report, event);
-  let count = 0,
-    value: S | undefined,
-    timer: Stop | undefined,
-    release: Stop | undefined;
+  let value: S | undefined, timer: Stop | undefined, release: Stop | undefined;
   function update() {
     if (run.dead) clear();
     else if (run.paused) cancel();
@@ -33,8 +31,7 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
     run.jobs.delete(update);
     const stop = release;
     release = undefined;
-    if (count) listeners.clear();
-    count = 0;
+    listeners.clear();
     stop?.();
   }
   // Show a change at once. Hold any later ones until the interval has passed.
@@ -57,7 +54,7 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
       if (run.dead) return noop;
       const remove = listeners.add(notify);
       // A waiting notification can add another reader before subscribe returns.
-      if (++count === 1) {
+      if (listeners.size() === 1) {
         run.jobs.add(update);
         try {
           release = subscribe(changed);
@@ -67,7 +64,7 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
         }
       }
       return () => {
-        if (remove() && !--count) clear();
+        if (remove() && !listeners.size()) clear();
       };
     },
   };

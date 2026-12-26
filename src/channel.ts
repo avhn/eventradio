@@ -69,45 +69,44 @@ export function handles(host: Host, event: string, rule: Decoder<unknown> | Plan
   const label = `${host.name}.${event}`;
   function handle(key?: string): Channel<unknown> {
     if (keyed && typeof key !== "string") throw new TypeError(`${label}: Use a string key.`);
-    const meta = { "eventradio.v1.channel": { host, label, event, key } };
-    function listen(
-      kind: "status" | "value" | "on",
-      fn: Handle,
-      options?: Pick<Options, "onError">,
-    ) {
-      if (kind !== "status") host.check();
-      if (run.dead || host.terminal()) return noop;
-      let slot = slots.get(key);
-      if (!slot && keyed && host.keys >= host.policy.maxKeys) {
-        host.report("overflow", event);
-        throw new RangeError(`${label}: Raise maxKeys or release a key.`);
-      }
-      if (kind !== "status") host.claim?.(scope, label);
-      if (!slot) {
-        slot = channel(host, event, key, rule, () => {
-          if (slots.delete(key) && keyed) host.keys--;
-        });
-        if (keyed) host.keys++;
-        slots.set(key, slot);
-        host.slots.add(slot);
-      }
-      return slot.listen(kind, fn, options?.onError);
+    const meta = { host, label, event, key };
+    function register(kind: "status" | "value" | "on") {
+      return (fn: Handle, options?: Pick<Options, "onError">) => {
+        if (kind !== "status") host.check();
+        if (run.dead || host.terminal()) return noop;
+        let slot = slots.get(key);
+        if (!slot && keyed && host.keys >= host.policy.maxKeys) {
+          host.report("overflow", event);
+          throw new RangeError(`${label}: Raise maxKeys or release a key.`);
+        }
+        if (kind !== "status") host.claim?.(scope, label);
+        if (!slot) {
+          slot = channel(host, event, key, rule, () => {
+            if (slots.delete(key) && keyed) host.keys--;
+          });
+          if (keyed) host.keys++;
+          slots.set(key, slot);
+          host.slots.add(slot);
+        }
+        return slot.listen(kind, fn, options?.onError);
+      };
     }
-    return {
-      ...meta,
+    const result = {
+      "eventradio.v1.channel": meta,
       scope,
       status: {
-        ...meta,
+        "eventradio.v1.channel": meta,
         getSnapshot: () =>
           run.dead ? closed.ended! : (slots.get(key)?.health() ?? host.terminal() ?? idle),
-        subscribe: (notify: Stop) => listen("status", notify),
+        subscribe: register("status"),
       },
-      on: (fn: Handle, options?: Pick<Options, "onError">) => listen("on", fn, options),
+      on: register("on"),
       value: {
         getSnapshot: () => (run.dead ? undefined : slots.get(key)?.value()),
-        subscribe: (notify: Stop) => listen("value", notify),
+        subscribe: register("value"),
       },
     };
+    return result;
   }
   return handle;
 }
@@ -121,7 +120,7 @@ function channel(
 ) {
   const { run, policy, report } = host;
   const { clock } = run;
-  const plan = typeof rule === "function" ? undefined : rule["eventradio.v1.project"](key);
+  const plan = typeof rule === "function" ? undefined : rule["eventradio.v1.project"](key, report);
   const decode = typeof rule === "function" ? rule : rule.decode;
   const listeners = {
     on: list(run, report, event),
@@ -132,7 +131,6 @@ function channel(
   let health = idle,
     value: unknown;
   let demand = 0,
-    watches = 0,
     failures = 0;
   let hold = Infinity,
     joining = Infinity,
@@ -169,7 +167,11 @@ function channel(
   function drop() {
     if (
       run.dead ||
-      (key !== undefined && !watches && !demand && health.phase === "idle" && !plan?.stop)
+      (key !== undefined &&
+        !listeners.status.size() &&
+        !demand &&
+        health.phase === "idle" &&
+        !plan?.stop)
     ) {
       host.slots.delete(slot);
       remove();
@@ -220,14 +222,21 @@ function channel(
         set("active", freshness);
         notify(change);
       },
-      (code, cause) => {
+      (code = "loss", cause) => {
         if (work === next) fault(code, cause);
       },
       host.schedule,
       () => publishing,
     );
     work = next;
-    plan?.joined?.(next.writer);
+    // A store can still change during keepMs. Only this lease may withdraw its proof.
+    const joined = lease;
+    plan?.joined?.(next.writer, () => {
+      if (lease === joined && health.freshness === "current") {
+        set(health.phase, "stale");
+        notify();
+      }
+    });
   }
   function interrupt() {
     if (skipped) return;
@@ -335,8 +344,7 @@ function channel(
     listen(kind: keyof typeof listeners, fn: Handle, error?: Options["onError"]) {
       if (closed[health.phase]) return noop;
       const removeSlot = listeners[kind].add(fn, error);
-      if (kind === "status") watches++;
-      else if (++demand === 1) {
+      if (kind !== "status" && ++demand === 1) {
         hold = Infinity;
         skipped = false;
         if (health.phase === "idle") {
@@ -347,10 +355,8 @@ function channel(
       }
       return () => {
         if (!removeSlot()) return;
-        if (kind === "status") {
-          watches--;
-          drop();
-        } else if (!--demand && !closed[health.phase]) {
+        if (kind === "status") drop();
+        else if (!--demand && !closed[health.phase]) {
           const old = work;
           work = undefined;
           hold = host.connected() ? clock.now() + policy.keepMs : -Infinity;

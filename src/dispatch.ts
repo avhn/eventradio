@@ -3,7 +3,7 @@ import type { Plan, Projector, Writer } from "./rules.js";
 import { positive, size } from "./time.js";
 import type { Limits, Problem, Stop } from "./types.js";
 
-type Fault = (code: Problem["code"], cause?: unknown) => void;
+type Fault = (code?: Problem["code"], cause?: unknown) => void;
 // Only true skips decoding. A function resumes projection work instead of delivering input.
 type Action = boolean | Stop | undefined;
 type Item = [raw: unknown, bytes: number, action: Action, until: number, expire: Stop];
@@ -60,7 +60,7 @@ export function dispatch(
     clock,
     limits,
     live,
-    lost: () => fault("loss"),
+    lost: fault,
     reserve,
     publish(state, freshness, change) {
       if (!live()) return;
@@ -93,6 +93,11 @@ export function dispatch(
     due = clock.now();
     schedule();
   }
+  function take() {
+    const item = queue![head]!;
+    queue![head++] = undefined;
+    return item;
+  }
   function drain(raw: unknown, bytes: number, action: Action, until: number, expire: Stop) {
     run.depth++;
     try {
@@ -119,8 +124,7 @@ export function dispatch(
         release(bytes);
         if (!queue || head === queue.length) break;
         if (i === 128) return defer();
-        [raw, bytes, action, until, expire] = queue[head]!;
-        queue[head++] = undefined;
+        [raw, bytes, action, until, expire] = take();
       }
       queue = undefined;
       steps = head = 0;
@@ -138,9 +142,7 @@ export function dispatch(
       if (now >= expires) return overflow();
       if (now < due || !queue || publishing()) return;
       due = Infinity;
-      const item = queue[head]!;
-      queue[head++] = undefined;
-      drain(...item);
+      drain(...take());
     },
     stop() {
       queue = undefined;

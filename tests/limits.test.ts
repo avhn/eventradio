@@ -211,6 +211,57 @@ test("a projection can hold an input, replace state without an event, and lose a
   live.end();
 });
 
+test("a projection can withdraw proof during a hold without replaying a change or losing its value", () => {
+  const time = setup();
+  let invalidate: () => void;
+  let current: Writer;
+  const reading = projection<number, number>({
+    decode: Number,
+    "eventradio.v1.project"() {
+      return {
+        joined(writer, stale) {
+          current = writer;
+          invalidate = stale;
+        },
+        input(value, writer) {
+          writer.publish(value, "current", value);
+        },
+      };
+    },
+  });
+  const input = local({ reading });
+  const live = createClient({ input: input.source }, time);
+  const channel = live.events.input.reading;
+  const events: number[] = [];
+  const stop = channel.on((n) => events.push(n));
+  input.emit("reading", 1);
+  stop();
+  const old = current!;
+  const changes: string[] = [];
+  channel.status.subscribe(() => changes.push(channel.status.getSnapshot().freshness));
+  invalidate!();
+  invalidate!();
+  expect(changes).toEqual(["stale"]);
+  expect(channel.status.getSnapshot().losses).toBe(0);
+  expect(channel.value.getSnapshot()).toBe(1);
+  channel.on((n) => events.push(n));
+  old.lost("overflow");
+  current!.publish(1, "current");
+  expect(events).toEqual([1]);
+  expect(changes).toEqual(["stale", "current"]);
+  const retired = invalidate!;
+  const error = new Error("Sample too large.");
+  current!.lost("overflow", error);
+  expect(time.errors).toMatchObject([{ code: "overflow", event: "reading", cause: error }]);
+  expect(channel.status.getSnapshot().losses).toBe(1);
+  time.clock.advance(125);
+  input.emit("reading", 2);
+  retired();
+  expect(channel.status.getSnapshot().freshness).toBe("current");
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
 test("configuration rejects invalid ranges, accessors and incompatible descriptors before opening", () => {
   const adapter: Adapter = { owner: "owned", create: () => () => ({ start() {}, stop() {} }) };
   for (const policy of [

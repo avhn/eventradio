@@ -95,7 +95,8 @@ export function useValue<T, S, R>(
   channel: Channel<T, S>,
   select: (state: S | undefined) => R,
   options?: {
-    /** Show the newest value at most once per interval, in milliseconds. */
+    /** Space display updates by this many milliseconds while sampling continues.
+     * Resuming can show a pending value immediately. */
     readonly everyMs?: number;
   },
 ): R;

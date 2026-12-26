@@ -268,9 +268,10 @@ test("pausing cancels a sampled publication and resuming picks up the last accep
   bus.emit("price", 2);
   live.pause();
   expect(options.clock.pending()).toBe(0);
-  options.clock.advance(100);
+  options.clock.advance(5);
   expect(seen).toEqual([1]);
   live.resume();
+  expect(seen).toEqual([1, 2]);
   options.clock.advance(20);
   expect(seen).toEqual([1, 2]);
   live.end();

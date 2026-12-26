@@ -254,6 +254,19 @@ test("a pong keeps the next heartbeat on schedule, but one at its deadline is to
   expect(clock.pending()).toBe(0);
 });
 
+test("a borrowed disconnect during the first join still retires the interval", () => {
+  const { sockets, a, status, clock, live } = tuples(pulse, "borrowed");
+  const socket = sockets[0]!;
+  a.status.subscribe(() => {
+    if (a.status.getSnapshot().phase === "active") socket.stop();
+  });
+  socket.open();
+  expect(status().phase).toBe("offline");
+  expect(a.status.getSnapshot()).toMatchObject({ phase: "waiting", losses: 1 });
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
 test("a borrowed socket retries only the attachment when its heartbeat goes unanswered", () => {
   const { sockets, clock, answers, errors, live } = tuples(pulse, "borrowed");
   const socket = sockets[0]!;

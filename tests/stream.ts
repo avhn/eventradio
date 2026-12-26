@@ -7,9 +7,11 @@ type Reply = Awaited<ReturnType<StreamFetch>>;
 type Part = { done: boolean; value?: Uint8Array };
 const encode = new TextEncoder();
 
-// Cancellation is observable but deliberately does not settle a pending promise. Tests
-// can still deliver a late response or chunk after the next connection has opened.
-function request(url: string, init: Parameters<StreamFetch>[1]) {
+/** Keep a cancelled request available for late responses and chunks.
+ * @example
+ * const load: StreamFetch = (url, init) => request(url, init).response.promise;
+ */
+export function request(url: string, init: Parameters<StreamFetch>[1]) {
   const response = Promise.withResolvers<Reply>();
   let next = Promise.withResolvers<Part>();
   const reader = {
