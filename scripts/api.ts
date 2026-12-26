@@ -23,7 +23,9 @@ async function entriesOf(file: string): Promise<Entry[]> {
   const declarations = await Bun.file(file).text();
   const entries: Entry[] = [];
   const blocks = declarations.trim().split(/\n(?=\/\*\*|\w)/);
-  const aliases = blocks.filter((block) => block.startsWith("type "));
+  const aliases = blocks.filter((block) =>
+    /^(?:type |declare const \w+: unique symbol;)/.test(block),
+  );
   let comment = "";
   for (const block of blocks) {
     if (block.startsWith("/**")) {
@@ -62,7 +64,7 @@ async function entriesOf(file: string): Promise<Entry[]> {
     const [text = "", ...examples] = doc.split(/\s+@example\s+/);
     // Keep local names such as the key tuple in a signature understandable without an import.
     const helpers = aliases.filter((alias) => {
-      const local = /^type (\w+)/.exec(alias)![1];
+      const local = /^(?:type|declare const) (\w+)/.exec(alias)![1];
       return new RegExp(`\\b${local}\\b`).test(code);
     });
     entries.push({

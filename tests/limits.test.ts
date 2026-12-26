@@ -240,6 +240,7 @@ test("configuration rejects invalid ranges, accessors and incompatible descripto
   const fake: Source<Events> = { "eventradio.v1.source": { n: Number } };
   expect(() => createClient({ fake })).toThrow(/compatible/);
   expect(() =>
+    // @ts-expect-error An object with a made-up tuple is not a projection.
     createClient({ feed: source(adapter, { n: { "eventradio.v1.projection": [1, 1] } }) }),
   ).toThrow(/compatible/);
   expect(() => createClient({ "": source(adapter, { n: Number }) })).toThrow();

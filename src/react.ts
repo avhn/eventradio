@@ -79,7 +79,8 @@ function reader<S, R>(select: (state: S | undefined) => R) {
  *
  * Pass a selector to read just the part you need. React compares results with `Object.is`, so
  * return a primitive or an object that keeps its identity. Sampling slows only this reader,
- * not event handlers.
+ * not event handlers. Freshness describes the newest value of the channel, and a sampled value
+ * can be older. Do not call it current.
  * @example
  * function usePrice(price: Channel<number>) {
  *   return useValue(price);

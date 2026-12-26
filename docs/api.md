@@ -95,7 +95,7 @@ const temperature = latest(Number, (n) => Number.isFinite(n));
 
 ### `sampled`
 
-Follow the newest value at most once per interval, in milliseconds. Event listeners still see every change.
+Follow the newest value at most once per interval, in milliseconds. The first change shows at once and the last one is never left out. Event listeners still see every change.
 
 ```ts
 declare function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S | undefined>;
@@ -376,9 +376,11 @@ type Check = Valid<number>;
 A projection receives changes of type T and publishes state of type S.
 
 ```ts
+declare const projectionTypes: unique symbol;
+
 interface Projection<T, S> {
-  /** This field carries the two types. Use a projection factory to create the rule. */
-  readonly "eventradio.v1.projection": readonly [T, S];
+  /** Only the factory supplies this type information. */
+  readonly [projectionTypes]: readonly [T, S];
 }
 ```
 
@@ -527,7 +529,7 @@ interface Policy {
   readonly retryMaxMs?: number;
   /** By default each queue allows 256 items, 256 KiB and 5000 milliseconds. */
   readonly limits?: Limits;
-  /** Limit the number of distinct keys kept by this source. The default is 4096. */
+  /** Limit the event name and key pairs kept by this source. The default is 4096. */
   readonly maxKeys?: number;
 }
 ```
@@ -898,7 +900,7 @@ function useFreshness(price: Channel<number>) {
 
 Subscribe to the latest value. The value is undefined before the first event, on the server and during the first render of hydration.
 
-Pass a selector to read just the part you need. React compares results with `Object.is`, so return a primitive or an object that keeps its identity. Sampling slows only this reader, not event handlers.
+Pass a selector to read just the part you need. React compares results with `Object.is`, so return a primitive or an object that keeps its identity. Sampling slows only this reader, not event handlers. Freshness describes the newest value of the channel, and a sampled value can be older. Do not call it current.
 
 ```ts
 declare function useValue<T, S>(channel: Channel<T, S>): S | undefined;
@@ -1055,7 +1057,7 @@ const plan: StreamPlan = { url: "https://example.org/news", credentials: "includ
 
 ### `StreamOptions`
 
-The source limits bound the whole event in bytes, lines and milliseconds from its first byte. Line endings count towards the event. A CR reserves two bytes in case an LF follows.
+The source limits bound the whole event in bytes, lines and milliseconds from its first byte. Line endings count towards the event. A CR reserves two bytes in case an LF follows. Delivery charges the larger of that byte count and twice the length of the decoded data string. Exceeding the byte limit during delivery retries just that channel.
 
 ```ts
 interface StreamOptions extends Policy {
@@ -1206,7 +1208,8 @@ interface TestSource<E extends Events> {
       [K in keyof E & (string | number)]: [`${K}`, ...Args<E[K], Payload<E[K]>>];
     }[keyof E & (string | number)]
   ) => void;
-  /** Send input through the decoder instead. */
+  /** Send input through the decoder. For a keyed event, put the arguments you would
+   * pass to the channel, such as quote("NOVA"), in an array before the value. */
   readonly raw: (
     ...args: {
       [K in keyof E & (string | number)]: [`${K}`, ...Args<E[K], unknown>];
@@ -1221,6 +1224,20 @@ Example:
 import { testSource, type TestSource } from "eventradio/testing";
 
 const wire: TestSource<{ line: typeof String }> = testSource({ line: String });
+```
+
+Example:
+
+```ts
+import { createClient, keyed } from "eventradio";
+import { testSource } from "eventradio/testing";
+
+const prices = testSource({ quote: keyed(Number) });
+const live = createClient({ prices: prices.source });
+live.events.prices.quote("NOVA").on(console.log);
+prices.at(0).open();
+prices.raw("quote", ["NOVA"], 13);
+live.end();
 ```
 
 ## `eventradio/websocket`

@@ -31,6 +31,24 @@ test("one request covers all wanted names, including a later join, without repla
   void live.events.feed.price;
 });
 
+test("decoded text can exceed the delivery limit while the stream stays open", async () => {
+  const { first, message, note, log, errors, requests, clock, status, end } = stream();
+  note.on((text) => log.push(text));
+  await first.reply();
+  const limit = "a".repeat(131072);
+  await first.push(`data: ${limit}\n\n`);
+  expect(log).toEqual([limit]);
+  await first.push(`data: ${limit}a\n\nevent: note\ndata: ok\n\n`);
+  expect(errors).toMatchObject([{ code: "overflow", event: "message" }]);
+  expect(message.status.getSnapshot()).toMatchObject({ freshness: "stale", losses: 1 });
+  expect(status().phase).toBe("open");
+  clock.advance(125);
+  await first.push("data: back\n\n");
+  expect(log).toEqual([limit, "ok", "back"]);
+  expect(requests).toHaveLength(1);
+  end();
+});
+
 test("each GET has fresh headers and the shared ID, never caller overrides or an old login's ID", async () => {
   let token = "one";
   const supplied = { aCCePt: "ignored", "last-EVENT-id": "ignored" };

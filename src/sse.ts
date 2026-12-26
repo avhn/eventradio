@@ -72,6 +72,8 @@ export interface StreamPlan {
 
 /** The source limits bound the whole event in bytes, lines and milliseconds from its first byte.
  * Line endings count towards the event. A CR reserves two bytes in case an LF follows.
+ * Delivery charges the larger of that byte count and twice the length of the decoded data
+ * string. Exceeding the byte limit during delivery retries just that channel.
  * @example
  * const options: StreamOptions = {
  *   classify: status => status === 403 ? "refused" : status === 401 ? "refresh" : "retry",

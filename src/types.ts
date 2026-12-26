@@ -140,13 +140,15 @@ export type Safe<T> = 0 extends 1 & T ? unknown : T;
  */
 export type Valid<T> = [Safe<T>] extends [void | PromiseLike<unknown>] ? never : unknown;
 
+declare const projectionTypes: unique symbol;
+
 /** A projection receives changes of type T and publishes state of type S.
  * @example
  * const reading: Projection<number, number> = latest(Number);
  */
 export interface Projection<T, S> {
-  /** This field carries the two types. Use a projection factory to create the rule. */
-  readonly "eventradio.v1.projection": readonly [T, S];
+  /** Only the factory supplies this type information. */
+  readonly [projectionTypes]: readonly [T, S];
 }
 
 /** Describe one event with a decoder or a projection.
@@ -230,7 +232,7 @@ export interface Policy {
   readonly retryMaxMs?: number;
   /** By default each queue allows 256 items, 256 KiB and 5000 milliseconds. */
   readonly limits?: Limits;
-  /** Limit the number of distinct keys kept by this source. The default is 4096. */
+  /** Limit the event name and key pairs kept by this source. The default is 4096. */
   readonly maxKeys?: number;
 }
 

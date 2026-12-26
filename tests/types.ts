@@ -35,6 +35,8 @@ export function checkTypes(adapter: Adapter, paired: Projection<number, { total:
   latest(() => Promise.resolve(1));
   // @ts-expect-error The same restriction holds for keyed decoders.
   keyed(() => Promise.resolve(1));
+  // @ts-expect-error Projection types do not supply a tuple at runtime.
+  void latest(Number)["eventradio.v1.projection"];
   const rules = {
     trade: price,
     quote: keyed(latest(price)),

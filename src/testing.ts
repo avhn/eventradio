@@ -100,6 +100,13 @@ type Args<D, V> = D extends Keyed<infer A, Rule> ? [keys: Readonly<A>, value: V]
 /** Drive a single source without starting a server.
  * @example
  * const wire: TestSource<{ line: typeof String }> = testSource({ line: String });
+ * @example
+ * const prices = testSource({ quote: keyed(Number) });
+ * const live = createClient({ prices: prices.source });
+ * live.events.prices.quote("NOVA").on(console.log);
+ * prices.at(0).open();
+ * prices.raw("quote", ["NOVA"], 13);
+ * live.end();
  */
 export interface TestSource<E extends Events> {
   /** Pass this source to one client. */
@@ -114,7 +121,8 @@ export interface TestSource<E extends Events> {
       [K in keyof E & (string | number)]: [`${K}`, ...Args<E[K], Payload<E[K]>>];
     }[keyof E & (string | number)]
   ) => void;
-  /** Send input through the decoder instead. */
+  /** Send input through the decoder. For a keyed event, put the arguments you would
+   * pass to the channel, such as quote("NOVA"), in an array before the value. */
   readonly raw: (
     ...args: { [K in keyof E & (string | number)]: [`${K}`, ...Args<E[K], unknown>] }[keyof E &
       (string | number)]
