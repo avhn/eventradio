@@ -39,7 +39,9 @@ type Change<N extends string> = {
 /** Return one answer after reading the response. Omit the change when nothing changed.
  * One cursor covers the whole source. Changes for unsubscribed names can be skipped.
  * The cursor advances after the subscribed channels accept their inputs, without waiting
- * for listeners to finish. A decoder failure or a pause midway keeps the old cursor.
+ * for listeners to finish. A decoder failure or a pause midway does not commit the
+ * answer's cursor. A stream keeps its old cursor, but releasing a covered subscription
+ * can clear a conditional ETag.
  * Accept valid repeats on retry. Check operation ids in the listener before applying side
  * effects. See [Polling](architecture.md#polling).
  * @example
@@ -64,7 +66,8 @@ export type Answer<N extends string> = {
       /** A 304 skips the change. Other responses outside the 2xx range trigger a retry. */
       readonly status?: number;
       /** Omit this field to keep the cursor or send null to clear it. In conditional mode,
-       * only an accepted response with change can set or clear the ETag. A 304 ignores change. */
+       * a 304 or an answer without change keeps the ETag. A replacement ETag must cover
+       * at least one subscribed event. */
       readonly cursor?: string | null;
       /** Send one change or a list in order to channels with listeners. Limit the list to limits.count items. */
       readonly change?: Change<N> | readonly Change<N>[];
@@ -173,7 +176,7 @@ function connect<N extends string>(
         return false;
       }
       previous?.set(event, raw);
-    }
+    } else if (!sink.signal.aborted) sink.trace?.("duplicate");
     return !sink.signal.aborted;
   }
 
@@ -223,11 +226,11 @@ function connect<N extends string>(
       changes.every(({ event, raw, bytes }) => deliver(event, raw, bytes, ceiling));
     if (!live()) return;
     if (accepted && cursor !== undefined && (!conditional || change)) {
-      resume.cursor = cursor ?? undefined;
       if (conditional)
         resume.events = new Set(
           changes.map((item) => item.event).filter((name) => routes.has(name)),
         );
+      resume.cursor = !conditional || resume.events?.size ? (cursor ?? undefined) : undefined;
     }
     schedule(at);
   }

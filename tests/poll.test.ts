@@ -654,3 +654,26 @@ test("a conditional cursor covers only the events it was delivered to", async ()
   expect(calls[3]!.cursor).toBe("b");
   end();
 });
+
+for (const [name, changes] of [
+  ["empty", []],
+  ["unwatched", [{ event: "note", raw: "hi" }]],
+] as const) {
+  test(`a fresh conditional subscription omits the ETag from an ${name} answer`, async () => {
+    const { count, listen, calls, clock, end } = polling({ conditional: true, keepMs: 100 });
+    const stop = listen();
+    await calls[0]!.reply({ nextMs: 200, change, cursor: "first" });
+    clock.advance(200);
+    expect(calls[1]!.cursor).toBe("first");
+    await calls[1]!.reply({ nextMs: 200, change: changes, cursor: "second" });
+    stop();
+    clock.advance(100);
+    expect(count.value.getSnapshot()).toBeUndefined();
+    listen();
+    clock.advance(100);
+    expect(calls[2]!.cursor).toBeUndefined();
+    await calls[2]!.reply({ nextMs: 200, change, cursor: "third" });
+    expect(count.value.getSnapshot()).toBe(4);
+    end();
+  });
+}
