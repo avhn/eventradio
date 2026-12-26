@@ -1,14 +1,15 @@
+import { version } from "./version.js";
 import { protocolVersion, validId } from "./mcp-meta.js";
 import { badReport, checkedReport, object, query, tools } from "./mcp-report.js";
 import { defaults } from "./time.js";
 import type { Report } from "./trace.js";
 import type { Clock, Stop } from "./types.js";
 
-const version = "2026-07-28";
+const protocol = "2026-07-28";
 const uri = "eventradio://local/trace";
 const mimeType = "application/json";
 const fresh = { ttlMs: 0, cacheScope: "private" };
-const identity = { "io.modelcontextprotocol/serverInfo": { name: "eventradio", version: "0.3.0" } };
+const identity = { "io.modelcontextprotocol/serverInfo": { name: "eventradio", version } };
 type Id = number | string;
 
 function error(code: number, message: string, data?: object) {
@@ -34,13 +35,13 @@ const busy = "The trace read limit was reached. Wait a second before trying agai
 
 async function respond(method: string, params: unknown, load: () => Promise<Report | undefined>) {
   if (method === "initialize")
-    return error(-32601, `Use MCP ${version} metadata on each request instead of initialize.`);
+    return error(-32601, `Use MCP ${protocol} metadata on each request instead of initialize.`);
   if (!object(params)) return parameters;
   const requested = protocolVersion(params._meta);
   if (requested === undefined) return parameters;
-  if (requested !== version)
-    return error(-32022, `Use MCP ${version} for the trace server.`, {
-      supported: [version],
+  if (requested !== protocol)
+    return error(-32022, `Use MCP ${protocol} for the trace server.`, {
+      supported: [protocol],
       requested,
     });
   if (method.endsWith("/list") && params.cursor !== undefined) return parameters;
@@ -50,7 +51,7 @@ async function respond(method: string, params: unknown, load: () => Promise<Repo
     case "server/discover":
       return complete({
         ...fresh,
-        supportedVersions: [version],
+        supportedVersions: [protocol],
         capabilities: { resources: {}, tools: {} },
       });
     case "resources/list":
