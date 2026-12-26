@@ -179,9 +179,15 @@ export function list(run: Run, report: Report, event?: string) {
   function add(handle: (value: unknown) => unknown, error?: Options["onError"]) {
     if (run.dead) return () => false;
     // A retained stop closes over the number only, not the listener or its reporter.
-    const id = ++serial;
+    // It still counts once after a terminal channel has released its listeners.
+    let id = ++serial;
     slots.set(id, { id, handle, error });
-    return () => !run.dead && slots.delete(id);
+    return () => {
+      const first = id > 0 && !run.dead;
+      slots.delete(id);
+      id = 0;
+      return first;
+    };
   }
   function mark() {
     pending = slots.size && serial;

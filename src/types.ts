@@ -241,7 +241,7 @@ export interface Policy {
   readonly retryMinMs?: number;
   /** Stop doubling the retry delay here. The default is 30000. */
   readonly retryMaxMs?: number;
-  /** By default each queue allows 256 items, 256 KiB and 5000 milliseconds. */
+  /** By default each queue allows 4096 items, 256 KiB and 5000 milliseconds. */
   readonly limits?: Limits;
   /** Limit the event name and key pairs kept by this source. The default is 4096. */
   readonly maxKeys?: number;

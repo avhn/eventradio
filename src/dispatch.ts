@@ -1,11 +1,12 @@
-import { asynchronous, asyncResult, type Run } from "./list.js";
+import { asynchronous, asyncResult, noop, type Run } from "./list.js";
 import type { Plan, Projector, Writer } from "./rules.js";
 import { positive, size } from "./time.js";
 import type { Limits, Problem, Stop } from "./types.js";
 
 type Fault = (code?: Problem["code"], cause?: unknown) => void;
 // Only true skips decoding. A function resumes projection work instead of delivering input.
-type Action = boolean | Stop | undefined;
+// A partial result reports a coverage break and may still contain data to decode.
+type Action = boolean | Stop | { problem: () => boolean | Stop | undefined } | undefined;
 type Item = [raw: unknown, bytes: number, action: Action, until: number, expire: Stop];
 
 // There is no queue on an ordinary delivery. Reentry puts the raw input behind
@@ -61,7 +62,7 @@ export function dispatch(
   function enter(
     raw: unknown,
     bytes = size(raw),
-    action: Action,
+    action?: Action,
     until = clock.now() + limits.ageMs,
     expire: Stop = overflow,
   ) {
@@ -99,6 +100,14 @@ export function dispatch(
         // Expiring a buffered snapshot breaks the entire opening, not just one route.
         expired = expire;
         if (clock.now() >= deadline) return expired();
+        if (typeof action === "object") {
+          // Stopping during the notification must not record this same break twice.
+          committed = true;
+          action = action.problem() || (raw == null ? noop : false);
+          committed = false;
+          if (!live()) return;
+          if (clock.now() >= deadline) return expired();
+        }
         if (typeof action === "function") action();
         else {
           const value = action ? raw : decode(raw);
@@ -117,6 +126,7 @@ export function dispatch(
         if (!queue || head === queue.length) project?.drained?.(writer);
         deadline = Infinity;
         if (!queue || head === queue.length) break;
+        if (!live()) return;
         if (i === 128) return defer();
         [raw, bytes, action, until, expire] = take();
       }

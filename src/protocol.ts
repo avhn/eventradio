@@ -1,7 +1,7 @@
 import type { Gate } from "./source.js";
 import type { Delivery } from "./channel.js";
 import { keysFor, noop, type Probe } from "./list.js";
-import { positive, size } from "./time.js";
+import { buffer, positive, size } from "./time.js";
 import type { Adapter, Attempt, Decision, Online, Route, Sink, Stop } from "./types.js";
 
 /** Return data for one channel or an answer from the server. An answer by name applies to
@@ -94,14 +94,18 @@ type Data = Extract<Packet, { data: unknown }>;
  */
 export function protocol<F>(
   attempt: Attempt,
-  codec: Protocol<F>,
+  codec: Omit<Protocol<F>, "read"> & {
+    // Internal codecs can interleave actions, such as ending one stream, with ordinary events.
+    read(frame: F): Packet | readonly (Packet | Stop)[] | undefined;
+  },
   write: (frame: F, acknowledge?: Stop) => void,
-  answerTimeoutMs = 10000,
+  // A one-way keepalive has no answer deadline. It must not renew incoming activity.
+  answerTimeoutMs: number | null = 10000,
   owner: Adapter["owner"] = "owned",
 ) {
   const { live, fail, limits, clock, gate } = attempt as Attempt & { gate: Gate };
   const routes = new Map<string, Map<string | undefined, Sink>>();
-  const tickets = new Map<number, Sink>();
+  const tickets = new Map<number, Delivery>();
   const early: { packet: Data; bytes: number }[] = [];
   const pending: Stop[] = [];
   let interval: Online | undefined,
@@ -136,8 +140,11 @@ export function protocol<F>(
     }
   }
   function join(sink: Sink): Stop {
+    const member = sink as Delivery;
     const { id, event, key } = sink;
     const route = key === undefined ? { id, event } : { id, event, key };
+    // A failure building the request leaves no uncertain membership on the server.
+    member.preparing = true;
     const frame = codec.join?.(route);
     if (!active() || sink.signal.aborted) return noop;
     const keys = keysFor(routes, event);
@@ -146,8 +153,9 @@ export function protocol<F>(
     if (frame === undefined) sink.joined();
     else {
       const ask = () => {
-        if (!(sink as Delivery).needed()) return;
-        tickets.set(id, sink);
+        if (!member.needed(!codec.confirms)) return;
+        member.preparing = false;
+        tickets.set(id, member);
         send(frame);
         if (!codec.confirms) sink.joined();
       };
@@ -169,16 +177,19 @@ export function protocol<F>(
   function heartbeat(online: Online, beat: NonNullable<Protocol<F>["heartbeat"]>) {
     const { everyMs } = beat;
     let next = clock.now() + everyMs;
+    function arm(at: number) {
+      if (answerTimeoutMs !== null) gate.expect(at + answerTimeoutMs);
+    }
     function schedule() {
       next = Math.max(next, clock.now());
-      gate.expect(next + answerTimeoutMs);
+      arm(next);
       if (active()) cancel = clock.after(Math.max(0, next - clock.now()), tick);
     }
     function tick() {
       if (!active()) return;
       const now = clock.now();
       if (now < next) return schedule();
-      if (now > next) gate.expect(now + answerTimeoutMs);
+      if (now > next) arm(now);
       next = now + everyMs;
       // A pong has no id. Keep only one question outstanding, even with a long timeout.
       const acknowledge = () => {
@@ -188,8 +199,12 @@ export function protocol<F>(
         online.beat();
         if (active()) schedule();
       };
-      answer = acknowledge;
       try {
+        if (answerTimeoutMs === null) {
+          send(beat.frame());
+          return schedule();
+        }
+        answer = acknowledge;
         send(beat.frame(), beat.confirms ? acknowledge : undefined);
       } catch (cause) {
         fail("retry", cause);
@@ -261,6 +276,13 @@ export function protocol<F>(
     }
   }
   return {
+    // Remove an id-only subscription from named broadcasts before sending its request.
+    routes,
+    // A server can address results by join id alone. Delete its ticket before remote completion
+    // so that releasing the channel does not send a second leave.
+    tickets,
+    // A reply sent while reading a message can fail independently of decoding it.
+    send,
     open(login?: F) {
       if (!active() || opened) return;
       opened = true;
@@ -289,9 +311,20 @@ export function protocol<F>(
         if ("data" in packets || "type" in packets) return dispatch(packets, bytes, ceiling);
         if (!packets.length) return interval?.beat();
         if (packets.length > limits.count) return overflow();
+        // Values share the size of their frame. Text and binary data count in full, so a large
+        // value cannot hide behind small ones.
+        const share = Math.ceil(bytes / packets.filter((packet) => "data" in packet).length);
         for (const packet of packets) {
           if (!active()) return;
-          ceiling = dispatch(packet, bytes, ceiling) ?? ceiling;
+          if (typeof packet === "function") {
+            interval?.beat();
+            if (active()) packet();
+          } else {
+            const data = "data" in packet ? packet.data : undefined;
+            const known = typeof data === "string" || ArrayBuffer.isView(data) || buffer(data);
+            ceiling =
+              dispatch(packet, known ? Math.max(share, size(data)) : share, ceiling) ?? ceiling;
+          }
         }
       } catch (cause) {
         fail("decode", cause);

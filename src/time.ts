@@ -23,7 +23,7 @@ export function settings(name: string, options: Policy) {
     retryMinMs: 250,
     retryMaxMs: 30000,
     maxKeys: 4096,
-    limits: { count: 256, bytes: 262144, ageMs: 5000 },
+    limits: { count: 4096, bytes: 262144, ageMs: 5000 },
     ...options,
     silenceMs: options.silenceMs ?? Infinity,
   };

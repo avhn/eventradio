@@ -28,6 +28,18 @@ export interface Host {
   scope: Scope;
   run: Run;
   policy: ReturnType<typeof settings>;
+  gate: {
+    /** Use the arrival of a batch, not the start of each handler. */
+    received?: number;
+    /** Preserve the current frame's age even when a listener receives another frame. */
+    until?: number | undefined;
+    /** Keep a confirmed terminal answer while earlier records are delivered. */
+    closing?: ["complete" | "refused" | "retry", unknown];
+    /** A shared subscription outlives individual leases, including during decoder backoff. */
+    track?: (slot: Slot, host: Host) => Stop;
+    /** Send shared requests after registering every wanted route. */
+    flush?: Stop;
+  };
   report: Report;
   keys: number;
   slots: Set<Slot>;
@@ -54,9 +66,38 @@ export interface Delivery extends Sink {
     deadline?: number,
     expire?: Stop,
   ): void;
-  needed(): boolean;
   demand?: (active: boolean) => void;
   skipped?: (loss: boolean) => void;
+  /** Before an unconfirmed join, hold synchronous replies until its write succeeds. */
+  needed(holdReplies?: boolean): boolean;
+  /** A shared join can expire every member together with one retry deadline. */
+  timeout?: Stop;
+  /** A timeout before this join reaches the wire needs only a local retry. */
+  preparing?: boolean;
+  /** Retire other leases that depend on this one before reporting its failure. */
+  recover?: (retryAt: number) => void;
+  /** Commit the group before running pending callbacks. Share the first retry time with the rest. */
+  commit(
+    pending: Stop[],
+    answer: "active" | "loss" | "decode" | "retry",
+    cause?: unknown,
+    retryAt?: number,
+  ): number | undefined;
+  /** Apply a terminal answer even if the last listener interrupts the delivery queue. */
+  finishing?: Stop;
+  /** Refuse the join now. Discard anything that arrived before this answer. */
+  refuse(cause?: unknown): void;
+  /** End just this subscription, either cleanly or with the server's refusal. */
+  finish(cause?: unknown): void;
+  /** Report a problem and deliver any usable data as one result. */
+  problem(
+    cause: unknown,
+    data?: unknown,
+    bytes?: number,
+    decoded?: boolean | Stop,
+    deadline?: number,
+    expire?: Stop,
+  ): void;
 }
 
 interface Identity {
@@ -163,10 +204,10 @@ function channel(
     failures = 0;
   let hold = Infinity,
     joining = Infinity,
-    retry = -Infinity,
     skipped = false;
-  let member: Delivery | undefined,
-    lease: AbortController | undefined,
+  let untrack: Stop | undefined;
+  let lease: AbortController | undefined,
+    membership: Delivery | undefined,
     release: Stop | undefined,
     work: ReturnType<typeof dispatch> | undefined;
   function set(phase: Phase, freshness = health.freshness, loss = false) {
@@ -198,6 +239,7 @@ function channel(
     while (listeners.value.flush() || listeners.status.flush()) {
       // Either walk can change the other cell.
     }
+    if (closed[health.phase]) listeners.on.clear();
     publishing = false;
   }
   function drop() {
@@ -206,19 +248,24 @@ function channel(
       (key !== undefined &&
         !listeners.status.size() &&
         !demand &&
-        health.phase === "idle" &&
-        !plan?.retain)
+        (health.phase === "ended" || (health.phase === "idle" && !plan?.retain)))
     ) {
       host.slots.delete(slot);
+      untrack?.();
       remove();
     }
   }
   // Commit losses for all the affected channels before the first abort, leave or notification.
-  function retire(phase: Phase, loss = false, invalid = false) {
+  function retire(
+    phase: Phase,
+    loss = false,
+    invalid = false,
+    notice?: Parameters<Delivery["deliver"]>,
+  ) {
     const old = lease,
       stop = release,
       previous = work;
-    member = lease = release = work = undefined;
+    lease = membership = release = work = undefined;
     if (invalid) plan?.invalid?.();
     joining = hold = Infinity;
     const erase = phase !== "waiting";
@@ -226,6 +273,13 @@ function channel(
     set(phase, erase ? "unknown" : loss ? "stale" : health.freshness, loss);
     drop();
     return () => {
+      // A final diagnostic still goes through the decoder, but cannot restore erased state.
+      if (notice && previous && demand && !run.dead) {
+        const last = prepare(true);
+        last.enter(...notice);
+        last.stop();
+        work = undefined;
+      }
       if (old) trace?.("leave");
       if (loss) trace?.("loss");
       previous?.stop();
@@ -237,27 +291,45 @@ function channel(
       } else notify();
     };
   }
-  function fault(code: Problem["code"], cause?: unknown) {
-    if (!lease || run.dead || run.paused) return;
+  function fault(
+    code: Problem["code"] | "retry",
+    cause?: unknown,
+    pending?: Stop[],
+    retryAt?: number,
+  ) {
+    if (!membership || run.dead || run.paused) return;
+    if (code === "timeout" && membership.timeout) return membership.timeout();
+    const { recover } = membership;
     const denied = code === "refused";
-    const uncertain = joining !== Infinity && !denied && host.ready();
-    if (!denied) retry = clock.now() + delay(policy, ++failures, clock);
-    retire(denied ? "refused" : demand ? "waiting" : "idle", !denied, true)();
-    if (!denied) trace?.("retry");
-    report(code, event, cause);
-    if (uncertain) host.rebuild(uncertain);
-    host.update();
+    const uncertain = joining !== Infinity && !membership.preparing && !denied && host.ready();
+    if (!denied) {
+      failures++;
+      slot.retry = retryAt ?? clock.now() + delay(policy, failures, clock);
+    }
+    const cleanup = retire(denied ? "refused" : demand ? "waiting" : "idle", !denied, true);
+    function finish() {
+      cleanup();
+      if (!denied) trace?.("retry");
+      // A shared failure is reported by the member that detected it.
+      if (code !== "retry") report(code, event, cause);
+      if (uncertain) host.rebuild(uncertain);
+      host.update();
+    }
+    if (pending) pending.push(finish);
+    else {
+      recover?.(slot.retry);
+      finish();
+    }
   }
   // Ordered joins initialize their projection inside the gate. Wait for that barrier
   // before calling a hook that can immediately deliver another packet.
-  let pending: Probe | undefined;
+  let unconfirmed: Probe | undefined;
   function confirm() {
-    const ack = pending;
-    pending = undefined;
+    const ack = unconfirmed;
+    unconfirmed = undefined;
     ack?.("joined");
   }
-  function start() {
-    if (!demand || work || !lease || joining !== Infinity) return;
+  function prepare(final = false) {
     const next: ReturnType<typeof dispatch> = dispatch(
       run,
       limits,
@@ -265,6 +337,7 @@ function channel(
       plan,
       () => work === next && host.check() && work === next,
       (state, freshness, change) => {
+        if (final) return notify(change);
         failures = 0;
         const recovering = health.phase === "recovering";
         assign(state);
@@ -273,27 +346,42 @@ function channel(
         if (recovering && current) host.schedule();
       },
       (code = "loss", cause) => {
-        if (work === next) fault(code, cause);
+        if (work !== next) return;
+        if (final) return report(code, event, cause);
+        // A failed decoder can interrupt the queue, but cannot undo a terminal answer.
+        if (membership?.finishing && joining === Infinity) {
+          membership.finishing();
+          report(code, event, cause);
+        } else fault(code, cause);
       },
       host.schedule,
-      () => publishing,
+      () => publishing || joining !== Infinity,
       trace,
     );
     work = next;
-    if (!plan?.drained) confirm();
-    if (work !== next) return;
+    return next;
+  }
+  function start(pending?: Stop[]) {
+    if (!demand || !lease || joining !== Infinity) return;
+    const next = work ?? prepare();
     // A store can still change during keepMs. Only this lease may withdraw its proof.
     const joined = lease;
-    plan?.joined?.(
-      next.writer,
-      () => {
-        if (lease === joined && health.freshness === "current") {
-          set(health.phase, "stale");
-          notify();
-        }
-      },
-      health.freshness === "current",
-    );
+    function attach() {
+      if (!plan?.drained) confirm();
+      if (work !== next) return;
+      plan?.joined?.(
+        next.writer,
+        () => {
+          if (lease === joined && health.freshness === "current") {
+            set(health.phase, "stale");
+            notify();
+          }
+        },
+        health.freshness === "current",
+      );
+    }
+    if (pending) pending.push(attach);
+    else attach();
   }
   function interrupt(loss = true) {
     if (skipped && loss && health.freshness === "stale") return;
@@ -303,12 +391,15 @@ function channel(
     notify();
   }
   function acquire(join: Join) {
+    // A status watcher can predate the first attempt and its room registry.
+    untrack ??= host.gate.track?.(slot, host);
     if (lease || !slot.eligible()) return;
     const now = clock.now();
-    retry = -Infinity;
+    slot.retry = -Infinity;
     const ready = host.ready();
     const current = (lease = new AbortController());
     joining = now + policy.joinTimeoutMs;
+    let holding = false;
     function live() {
       if (lease !== current || !host.check() || lease !== current) return false;
       if (joining !== Infinity && clock.now() >= joining) fault("timeout");
@@ -323,10 +414,13 @@ function channel(
     ) {
       if (!live()) return;
       const settle = host.beat();
-      if (joining !== Infinity) fault("loss");
+      // A listener can stop and return while the join is still waiting for its answer.
+      if (holding && demand && joining !== Infinity) work ?? prepare();
+      if (joining !== Infinity && !work && !holding) fault("loss");
       else if (!demand) interrupt();
       else {
         // Both limits run from first receipt, including time spent waiting for readiness.
+        deadline ??= host.gate.until;
         if (deadline !== undefined && earlier > 0) {
           deadline -= earlier;
           expire = undefined;
@@ -334,6 +428,22 @@ function channel(
         work?.enter(raw, bytes, decoded, deadline, expire);
       }
       settle?.();
+    }
+    function activate(pending?: Stop[]) {
+      if (joining === Infinity) return;
+      const buffered = work;
+      joining = Infinity;
+      set("active");
+      unconfirmed = trace;
+      start(pending);
+      function announce() {
+        confirm();
+        notify();
+        if (buffered && run.depth < 32) buffered.tick(clock.now());
+        host.schedule();
+      }
+      if (pending) pending.push(announce);
+      else announce();
     }
     const sink: Delivery = {
       id: ++run.ticket,
@@ -344,30 +454,69 @@ function channel(
       deliver,
       skipped: interrupt,
       receive: (raw, bytes) => deliver(raw, bytes),
-      needed() {
+      needed(holdReplies) {
         if (!live()) return false;
-        if (demand) return true;
+        if (demand) {
+          if (holdReplies && joining !== Infinity) prepare();
+          holding = !!holdReplies;
+          return true;
+        }
         retire("idle")();
         host.update();
         return false;
       },
+      finish(cause) {
+        if (!live() || sink.finishing) return;
+        function complete() {
+          if (!live()) return;
+          delete sink.finishing;
+          if (cause !== undefined) return fault("refused", cause);
+          retire("ended")();
+          host.update();
+        }
+        // A listener can receive the final item and its completion before it returns.
+        sink.finishing = complete;
+        if (work) work.writer.run(complete);
+        else complete();
+      },
+      problem(cause, data, bytes = 1, decoded, deadline = host.gate.until, expire) {
+        if (!live()) return;
+        const settle = host.beat();
+        function problem() {
+          if (!demand) interrupt();
+          else {
+            set(health.phase, "stale", true);
+            trace?.("loss");
+            notify();
+          }
+          report("decode", event, cause);
+          return decoded;
+        }
+        if (work) work.enter(data, bytes, { problem }, deadline, expire);
+        else problem();
+        settle?.();
+      },
+      commit(pending, answer, cause, retryAt) {
+        // The caller checked the whole group at ingress. Do not run timers between members.
+        if (lease !== current) return;
+        if (answer === "active") activate(pending);
+        else {
+          joining = Infinity;
+          fault(answer, cause, pending, retryAt);
+          return slot.retry;
+        }
+      },
       joined() {
-        if (!live() || joining === Infinity) return;
-        joining = Infinity;
-        set("active");
-        pending = trace;
-        start();
-        confirm();
-        notify();
-        host.schedule();
+        if (live()) activate();
       },
       lost() {
         if (live()) fault("loss");
       },
-      refuse() {
-        if (live()) fault("refused");
+      refuse(cause) {
+        if (live()) fault("refused", cause);
       },
     };
+    membership = sink;
     set("joining");
     trace?.("join");
     notify();
@@ -384,7 +533,6 @@ function channel(
       }
       if (lease === current) {
         release = leave;
-        member = sink;
         // The last listener can stop in the joining notification, before join runs.
         if (!demand) sink.demand?.(false);
       } else leave();
@@ -395,17 +543,17 @@ function channel(
   const slot = {
     event,
     key,
+    retry: -Infinity,
     health: () => health,
     value: () => value,
     wants: (held = false) => (demand > 0 || (held && hold !== Infinity)) && !closed[health.phase],
-    eligible: (): boolean => slot.wants() && clock.now() >= retry,
+    eligible: (): boolean => slot.wants() && clock.now() >= slot.retry,
     retire,
     due(canJoin: boolean) {
       return Math.min(
         hold,
-        joining,
-        work?.due() ?? Infinity,
-        canJoin && retry !== -Infinity && slot.wants() ? retry : Infinity,
+        joining === Infinity ? (work?.due() ?? Infinity) : joining,
+        canJoin && slot.retry !== -Infinity && slot.wants() ? slot.retry : Infinity,
       );
     },
     tick(now: number) {
@@ -414,16 +562,17 @@ function channel(
       else work?.tick(now);
     },
     rebase(delta: number) {
-      retry += delta;
+      slot.retry += delta;
     },
     join: acquire,
     listen(kind: keyof typeof listeners, fn: Handle, error?: Options["onError"]) {
-      if (closed[health.phase]) return noop;
+      untrack ??= host.gate.track?.(slot, host);
+      if (closed[health.phase] && !(health.phase === "ended" && kind === "status")) return noop;
       const removeSlot = listeners[kind].add(fn, error);
       if (kind !== "status" && ++demand === 1) {
         hold = Infinity;
         skipped = false;
-        member?.demand?.(true);
+        membership?.demand?.(true);
         if (health.phase === "idle") {
           set("waiting");
           notify();
@@ -433,11 +582,14 @@ function channel(
       return () => {
         if (!removeSlot()) return;
         if (kind === "status") drop();
-        else if (!--demand && !closed[health.phase]) {
+        else if (!--demand) {
+          if (closed[health.phase]) return drop();
+          if (membership?.finishing && joining === Infinity) return membership.finishing();
           const old = work;
           work = undefined;
-          hold = host.connected() ? clock.now() + policy.keepMs : -Infinity;
-          member?.demand?.(false);
+          hold =
+            !membership?.finishing && host.connected() ? clock.now() + policy.keepMs : -Infinity;
+          membership?.demand?.(false);
           if (old?.stop() || health.phase === "recovering") interrupt();
           plan?.stop?.("interrupt");
           host.update();

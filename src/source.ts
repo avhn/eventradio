@@ -11,7 +11,7 @@ const slack = 1000;
 
 // Internal capabilities for the built-in transports. A borrowed namespace can have
 // an application deadline even though the owner controls the network connection.
-export interface Gate {
+export type Gate = Host["gate"] & {
   buffered?: boolean;
   expect(at?: number): void;
   down(cause?: unknown): void;
@@ -22,7 +22,7 @@ export interface Gate {
   slots: Host["slots"];
   prepare?: Stop | undefined;
   borrow: Stop;
-}
+};
 
 /** Read the binding shared by the attempts of a built-in adapter.
  * @example
@@ -80,7 +80,8 @@ export function bind(name: string, spec: Definition, run: Run) {
       explicit = true;
       if (!Number.isSafeInteger(at) || at <= clock.now()) return fail("timeout");
       deadline = at;
-      schedule();
+      // A wake that is already earlier will recheck the latest deadline.
+      if (at < wakeAt) schedule();
     },
     down(cause) {
       const lost = gate.buffered;
@@ -186,10 +187,13 @@ export function bind(name: string, spec: Definition, run: Run) {
     }
     return running();
   }
+  function silence() {
+    return (gate.received ?? last) + policy.silenceMs;
+  }
   function beat() {
     if (deadline !== Infinity && !explicit) {
       probing = false;
-      deadline = last + policy.silenceMs;
+      deadline = silence();
     }
     // Settle the first receipt after it enters the channel gate. A watcher can send another.
     const settle = deadline < wakeAt || (!evidence && failures && stable === Infinity);
@@ -219,6 +223,9 @@ export function bind(name: string, spec: Definition, run: Run) {
     interval = join = undefined;
     const detach = phase !== "offline";
     if (detach) current = link = undefined;
+    delete gate.received;
+    delete gate.until;
+    delete gate.closing;
     deadline = stable = rebuildAt = Infinity;
     const before = show(phase, false);
     // Abort and leave callbacks may request another attempt before the old link has stopped.
@@ -255,8 +262,9 @@ export function bind(name: string, spec: Definition, run: Run) {
       update();
     }
   }
-  function fail(reason: Failure, cause?: unknown) {
+  function fail(failure: Failure, detail?: unknown) {
     if (!current || !running()) return;
+    const [reason, cause] = gate.closing ?? [failure, detail];
     if (reason === "refused" || reason === "unsupported" || reason === "complete") {
       retire(reason === "refused" ? "refused" : "ended", reason);
       if (reason !== "complete") report(reason, undefined, cause);
@@ -307,7 +315,7 @@ export function bind(name: string, spec: Definition, run: Run) {
           join = acquire;
           gate.buffered = explicit = probing = evidence = false;
           ready++;
-          deadline = owned ? last + policy.silenceMs : Infinity;
+          deadline = owned ? silence() : Infinity;
           stable = failures ? last + policy.stableMs : Infinity;
           show("open", "open");
           if (online()) update();
@@ -398,7 +406,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     checking = false;
     if (!running() || terminal()) return;
     if (!wanted()) {
-      if (!current || !wanted(true)) return retire("idle");
+      if (!current || (!gate.closing && !wanted(true))) return retire("idle");
     } else if (!current) {
       if (!expedite && !gate.held && now >= Math.max(localAt, serverAt)) return open(now);
       else if (snapshot.phase === "rebuilding") deadline = serverAt;
@@ -415,12 +423,14 @@ export function bind(name: string, spec: Definition, run: Run) {
       joining--;
     }
     schedule();
+    if (!joining) gate.flush?.();
   }
   const host: Host = {
     name,
     scope: { signal: run.signal, clock },
     run,
     policy,
+    gate,
     report,
     slots,
     keys: 0,

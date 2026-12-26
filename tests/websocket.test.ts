@@ -584,3 +584,41 @@ test("a table held before ready counts its bytes once, not once per symbol", () 
   expect(errors).toEqual([]);
   live.end();
 });
+
+test("values in a list share the size of their frame, and text counts in full", () => {
+  for (const { value, bytes, kept } of [
+    // Forty small values in one frame fit. Forty times the whole frame would not.
+    { value: 1, bytes: 1000, kept: 41 },
+    // A large text cannot hide behind the small values and answers in its frame.
+    { value: "x".repeat(300), bytes: 1000, kept: 1 },
+  ]) {
+    const options = setup();
+    const { sockets, make } = network();
+    const feed = webSocket(
+      "wss://example.org/list",
+      { price: (raw: unknown) => raw },
+      {
+        make,
+        limits: { bytes, count: 64, ageMs: 100 },
+        protocol: {
+          read: (data) => {
+            if (data === "open") return { event: "price", data: 0 };
+            const small = Array.from({ length: 39 }, () => ({ event: "price", data: 1 }));
+            return [{ event: "price", data: value }, ...small, { type: "pong" }];
+          },
+        },
+      },
+    );
+    const live = createClient({ feed }, options);
+    let seen = 0;
+    live.events.feed.price.on(() => {
+      if (!seen++) sockets[0]!.message("y".repeat(100));
+    });
+    sockets[0]!.open();
+    sockets[0]!.message("open");
+    options.clock.advance(0);
+    expect(seen).toBe(kept);
+    expect(options.errors.map(({ code }) => code)).toEqual(kept === 1 ? ["overflow"] : []);
+    live.end();
+  }
+});

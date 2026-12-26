@@ -1,6 +1,7 @@
 import { protocol, type Packet, type Protocol } from "./protocol.js";
 import { source, type InputEvents } from "./rules.js";
-import { buffer, positive, size } from "./time.js";
+import { socketLink } from "./socket-link.js";
+import { positive } from "./time.js";
 import type { Adapter, Checked, Decision, Policy, Source, Stop } from "./types.js";
 
 export type { Packet, Protocol } from "./protocol.js";
@@ -127,91 +128,9 @@ export function webSocket<const E extends InputEvents>(
   options: SocketOptions = {},
 ): Source<E> {
   const create: Adapter["create"] = () => (attempt) => {
-    const { live, fail, limits, clock } = attempt;
-    const { ping } = options;
-    let wire: Wire | undefined, login: Frame | undefined, cancel: Stop | undefined;
-    const session = protocol(attempt, options.protocol ?? { read }, write, options.answerTimeoutMs);
-    function write(frame: Frame) {
-      if (wire?.readyState !== 1) return fail("retry");
-      const queued = wire.bufferedAmount ?? 0;
-      if (!Number.isSafeInteger(queued) || queued < 0 || queued + size(frame) > limits.bytes)
-        return fail("overflow");
-      wire.send(frame);
-    }
-    function open() {
-      session.open(login);
-      login = undefined;
-    }
-    function message({ data }: { data?: unknown }) {
-      if (typeof data === "string" || buffer(data)) session.receive(data);
-      else fail("decode");
-    }
-    function error() {
-      // A close code can explain an error. Some hosts only fire the error.
-      if (live()) cancel ??= clock.after(1000, () => fail("retry"));
-    }
-    function close({ code }: { code?: number | undefined }) {
-      if (!live()) return;
-      try {
-        fail(code === undefined || code === 1006 ? "retry" : (options.close?.(code) ?? "retry"));
-      } catch (cause) {
-        fail("retry", cause);
-      }
-    }
-    function listen(socket: Wire, method: "addEventListener" | "removeEventListener") {
-      socket[method]("open", open);
-      socket[method]("message", message);
-      socket[method]("error", error);
-      socket[method]("close", close);
-    }
-    async function connect() {
-      try {
-        const result =
-          typeof endpoint === "string"
-            ? { url: endpoint }
-            : endpoint({ signal: attempt.signal, refresh: attempt.refresh });
-        const plan = result !== "refused" && "then" in result ? await result : result;
-        if (!live()) return;
-        if (plan === "refused") return fail("refused");
-        if (!options.make && typeof WebSocket === "undefined")
-          return fail("unsupported", "Set make.");
-        const protocols = plan.protocols && [...plan.protocols];
-        const socket = options.make
-          ? options.make(plan.url, protocols)
-          : new WebSocket(plan.url, protocols);
-        if (!live()) return socket.close();
-        wire = socket;
-        login = plan.login;
-        socket.binaryType = "arraybuffer";
-        listen(socket, "addEventListener");
-        if (socket.readyState === 1) open();
-        else if (socket.readyState !== 0) fail("retry");
-      } catch (cause) {
-        fail("retry", cause);
-      }
-    }
-    return {
-      start: () => void connect(),
-      ...(ping && {
-        probe: () => {
-          const frame = ping();
-          if (live()) write(frame);
-        },
-      }),
-      stop() {
-        session.stop();
-        cancel?.();
-        login = undefined;
-        const socket = wire;
-        wire = undefined;
-        if (!socket) return;
-        try {
-          listen(socket, "removeEventListener");
-        } finally {
-          if (socket.readyState < 2) socket.close();
-        }
-      },
-    };
+    return socketLink(attempt, endpoint, options, (write) =>
+      protocol(attempt, options.protocol ?? { read }, write, options.answerTimeoutMs),
+    );
   };
   return source({ owner: "owned", create }, events, options);
 }
