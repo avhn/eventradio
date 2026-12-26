@@ -1,0 +1,308 @@
+import type { Delivery } from "./channel.js";
+import { noop } from "./list.js";
+import { positive, size } from "./time.js";
+import type { Adapter, Attempt, Decision, Online, Route, Sink, Stop } from "./types.js";
+
+/** Return data for one channel or an answer from the server. An answer by name applies to
+ * the newest join for that name and key. For ordered channels, always use the join id.
+ * @example
+ * const answer: Packet = { type: "joined", id: 7 };
+ * const price: Packet = { event: "quote", key: "NOVA", data: 24 };
+ */
+export type Packet =
+  | {
+      /** Only control packets have a type. */
+      readonly type?: never;
+      /** Use the event name from the source. */
+      readonly event: string;
+      /** Include the key only for a keyed event. */
+      readonly key?: string;
+      /** The channel's decoder checks this value. */
+      readonly data: unknown;
+    }
+  | ({
+      /** Send data in a separate event packet. */
+      readonly data?: never;
+    } & (
+      | {
+          /** Confirm or refuse just this subscription. */
+          readonly type: "joined" | "denied";
+          /** Echo the id that came with the join. */
+          readonly id: number;
+        }
+      | {
+          /** Answer the most recent join by name when the server cannot echo an id. */
+          readonly type: "joined" | "denied";
+          /** Name the event that was requested. */
+          readonly event: string;
+          /** Match the key from the request. */
+          readonly key?: string;
+        }
+      | {
+          /** Allow subscriptions to start or answer a heartbeat. */
+          readonly type: "ready" | "pong";
+        }
+      | {
+          /** End this connection. */
+          readonly type: "fail";
+          /** Choose how the client should reconnect. */
+          readonly how: Decision;
+        }
+    ));
+
+/** Describe the messages a server sends and understands. A frame may carry several packets.
+ * @example
+ * const lines: Protocol = {
+ *   waitForReady: true,
+ *   read: frame => frame === "start" ? { type: "ready" } : { event: "line", data: frame },
+ * };
+ */
+export interface Protocol<F = string | ArrayBuffer> {
+  /** Check a frame once. Return packets in order or nothing to ignore it. Limit any expansion
+   * yourself. Early input counts once per frame in bytes and once per packet in items. */
+  readonly read: (frame: F) => Packet | readonly Packet[] | undefined;
+  /** Send these frames on opening, before asking for channels. */
+  readonly hello?: () => readonly F[];
+  /** Hold early events until ready. A route without confirmations can receive a snapshot
+   * before its join is sent. Other routes require the join answer first. */
+  readonly waitForReady?: boolean;
+  /** Ask for one channel. Return nothing if the server sends it without being asked. */
+  readonly join?: (route: Route) => F | undefined;
+  /** Give a joined channel back. Without a leave message, the client plans one reconnect. */
+  readonly leave?: (route: Route) => F | undefined;
+  /** Wait for a joined or denied packet instead of accepting a join when it is sent. */
+  readonly confirms?: boolean;
+  /** Check the connection at regular intervals. Set answerTimeoutMs on the source. */
+  readonly heartbeat?: {
+    /** Send a heartbeat this often in milliseconds. */
+    readonly everyMs: number;
+    /** Make a fresh message for each heartbeat. */
+    readonly frame: () => F;
+    /** Require a pong or a transport acknowledgement. Otherwise any incoming message counts. */
+    readonly confirms?: boolean;
+  };
+}
+
+type Data = Extract<Packet, { data: unknown }>;
+
+/** Give each connected interval its own callbacks, even on a borrowed socket.
+ * @example
+ * const lines = (attempt: Attempt, send: (text: string) => void) =>
+ *   protocol<string>(attempt, { read: data => ({ event: "line", data }) }, send);
+ */
+export function protocol<F>(
+  attempt: Attempt,
+  codec: Protocol<F>,
+  write: (frame: F, acknowledge?: Stop) => void,
+  answerTimeoutMs = 10000,
+  owner: Adapter["owner"] = "owned",
+) {
+  const { live, fail, limits, clock } = attempt;
+  const routes = new Map<string, Map<string | undefined, Sink>>();
+  const tickets = new Map<number, Sink>();
+  const early: { packet: Data; bytes: number }[] = [];
+  const pending: Stop[] = [];
+  let interval: Online | undefined,
+    opened = false,
+    ready = false,
+    stopped = false;
+  let incoming = 0,
+    outgoing = 0,
+    due = Infinity,
+    newest = 0;
+  let expiry: "overflow" | "retry" = "overflow";
+  let cancel: Stop | undefined, answer: Stop | undefined;
+
+  function active() {
+    if (stopped || !live() || interval?.signal.aborted) return false;
+    if (due === Infinity || clock.now() < due) return true;
+    fail(expiry);
+    return false;
+  }
+  function overflow() {
+    fail("overflow");
+  }
+  function expire() {
+    if (active() && due !== Infinity) cancel = clock.after(due - clock.now(), expire);
+  }
+  function send(frame: F, acknowledge?: Stop) {
+    if (!active()) return;
+    try {
+      write(frame, acknowledge);
+    } catch (cause) {
+      fail("retry", cause);
+    }
+  }
+  function join(sink: Sink): Stop {
+    const { id, event, key } = sink;
+    const route = key === undefined ? { id, event } : { id, event, key };
+    const frame = codec.join?.(route);
+    if (!active() || sink.signal.aborted) return noop;
+    let keys = routes.get(event);
+    if (!keys) routes.set(event, (keys = new Map<string | undefined, Sink>()));
+    keys.set(key, sink);
+    newest = Math.max(newest, id);
+    if (frame === undefined) sink.joined();
+    else {
+      const ask = () => {
+        if (!(sink as Delivery).needed()) return;
+        tickets.set(id, sink);
+        send(frame);
+        if (!codec.confirms) sink.joined();
+      };
+      if (!early.length) ask();
+      else if (pending.length >= limits.count || (outgoing += size(frame)) > limits.bytes)
+        overflow();
+      else pending.push(ask);
+    }
+    return () => {
+      if (keys.get(key) === sink) keys.delete(key);
+      if (!tickets.delete(id) || !active()) return;
+      const leave = codec.leave?.(route);
+      if (leave === undefined) attempt.rebuild();
+      else send(leave);
+    };
+  }
+  function heartbeat(online: Online, beat: NonNullable<Protocol<F>["heartbeat"]>) {
+    const { everyMs } = beat;
+    let next = clock.now() + everyMs;
+    function arm(at: number) {
+      const deadline = at + answerTimeoutMs;
+      if (owner === "owned") online.expect(deadline);
+      else {
+        // The core checks deadlines only on connections it owns. Retry the attachment instead.
+        expiry = "retry";
+        due = deadline;
+      }
+    }
+    function schedule() {
+      next = Math.max(next, clock.now());
+      arm(next);
+      if (active()) cancel = clock.after(Math.max(0, next - clock.now()), tick);
+    }
+    function tick() {
+      if (!active()) return;
+      const now = clock.now();
+      if (now < next) return schedule();
+      if (now > next) arm(now);
+      next = now + everyMs;
+      // A pong has no id. Keep only one question outstanding, even with a long timeout.
+      const acknowledge = () => {
+        if (answer !== acknowledge || !active()) return;
+        answer = undefined;
+        cancel?.();
+        online.beat();
+        schedule();
+      };
+      answer = acknowledge;
+      if (owner === "borrowed") expire();
+      try {
+        send(beat.frame(), acknowledge);
+      } catch (cause) {
+        fail("retry", cause);
+      }
+    }
+    schedule();
+  }
+  function start() {
+    if (!opened || ready) return fail("decode");
+    ready = true;
+    interval = attempt.ready(join);
+    if (!active()) return;
+    // An early handler may replace another subscription. Its new id cannot receive old input.
+    const ceiling = newest;
+    for (const { packet, bytes } of early) {
+      if (!active()) return;
+      dispatch(packet, bytes, ceiling, due);
+    }
+    for (const ask of pending) {
+      if (!active()) return;
+      ask();
+    }
+    early.length = pending.length = 0;
+    due = Infinity;
+    cancel?.();
+    if (codec.heartbeat && active()) heartbeat(interval, codec.heartbeat);
+    return ceiling;
+  }
+  function dispatch(packet: Packet, bytes: number, ceiling: number, deadline?: number) {
+    if (packet.type === undefined) {
+      if (!ready) {
+        if (!early.length) {
+          due = clock.now() + limits.ageMs;
+          cancel = clock.after(limits.ageMs, expire);
+        }
+        if (early.length >= limits.count || incoming > limits.bytes) return overflow();
+        early.push({ packet, bytes });
+        return;
+      }
+      const sink = routes.get(packet.event)?.get(packet.key);
+      if (!sink || sink.id > ceiling) return interval?.beat();
+      if (deadline === undefined) return sink.receive(packet.data, bytes);
+      if (!codec.confirms) sink.joined();
+      (sink as Delivery).deliver(packet.data, bytes, false, deadline, overflow);
+      return;
+    }
+    if (packet.type === "fail") return fail(packet.how);
+    if (packet.type === "ready") return start();
+    if (!ready) return fail("decode");
+    interval?.beat();
+    if (packet.type === "pong") answer?.();
+    else if ("id" in packet || "event" in packet) {
+      const sink =
+        "id" in packet ? tickets.get(packet.id) : routes.get(packet.event)?.get(packet.key);
+      if (!sink || sink.id > ceiling || !tickets.has(sink.id)) return;
+      if (packet.type === "joined") sink.joined();
+      else {
+        tickets.delete(sink.id);
+        sink.refuse();
+      }
+    }
+  }
+  return {
+    open(login?: F) {
+      if (!active() || opened) return;
+      opened = true;
+      try {
+        if (codec.heartbeat && !positive(codec.heartbeat.everyMs))
+          return fail("unsupported", "Set heartbeat.everyMs to a positive integer.");
+        if (login !== undefined) send(login);
+        if (active() && codec.hello) for (const frame of codec.hello()) send(frame);
+        if (active() && !ready && !(codec.waitForReady ?? login !== undefined)) start();
+      } catch (cause) {
+        fail("retry", cause);
+      }
+    },
+    receive(frame: F, bytes = size(frame)) {
+      if (!active()) return;
+      if (!positive(bytes) || bytes > limits.bytes) return overflow();
+      try {
+        let ceiling = newest;
+        const packets = codec.read(frame);
+        if (!active()) return;
+        if (answer && !codec.heartbeat?.confirms) answer();
+        if (packets === undefined) return interval?.beat();
+        if (!ready) incoming += bytes;
+        if ("data" in packets || "type" in packets) return dispatch(packets, bytes, ceiling);
+        if (!packets.length) return interval?.beat();
+        if (packets.length > limits.count) return overflow();
+        for (const packet of packets) {
+          if (!active()) return;
+          ceiling = dispatch(packet, bytes, ceiling) ?? ceiling;
+        }
+      } catch (cause) {
+        fail("decode", cause);
+      }
+    },
+    beat: () => interval?.beat(),
+    stop() {
+      stopped = true;
+      answer = undefined;
+      cancel?.();
+      early.length = pending.length = 0;
+      routes.clear();
+      tickets.clear();
+      interval?.down();
+    },
+  };
+}
