@@ -68,6 +68,22 @@ test("fields are literal, split at the first colon and drop just one space", asy
   end();
 });
 
+test("heartbeats and retry lines keep the ID through streams that drop", async () => {
+  const { first, retry, end } = stream();
+  await first.reply();
+  await first.push("id: 7\ndata: one\n\n");
+  await first.eof();
+  for (const quiet of ["retry: 20\n\n", ": ping\n\n", "\n"]) {
+    const next = retry();
+    expect(next.headers["Last-Event-ID"]).toBe("7");
+    await next.reply();
+    await next.push(quiet);
+    await next.eof();
+  }
+  expect(retry().headers["Last-Event-ID"]).toBe("7");
+  end();
+});
+
 test("an ID commits only on a blank line, including blocks without data", async () => {
   const { first, retry, log, end } = stream();
   await first.reply();
@@ -84,7 +100,7 @@ test("an ID commits only on a blank line, including blocks without data", async 
   await third.push("data: new stream\n\n");
   await third.eof();
   const fourth = retry();
-  expect(fourth.headers).not.toHaveProperty("Last-Event-ID");
+  expect(fourth.headers["Last-Event-ID"]).toBe("2");
   await fourth.reply();
   await fourth.push("id: 3\n\nid\n\n");
   await fourth.eof();

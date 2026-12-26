@@ -21,8 +21,9 @@ export function parser(
   let first = true,
     afterCR = false,
     name = "";
-  // The first blank line commits even an empty ID. Later blocks inherit it until it changes.
-  let id: string | undefined = "";
+  // An ID stays until the server sends another one, also an empty one. A stream that opens with
+  // a heartbeat or a retry line and drops must not lose the place the last stream reached.
+  let id: string | undefined;
 
   function clear() {
     timer?.();
