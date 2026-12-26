@@ -1,6 +1,6 @@
 {
   "name": "eventradio",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Typed live events for web and mobile apps, whatever carries them",
   "license": "MIT",
   "author": "Mert Dede",
