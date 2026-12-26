@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Channel, Connection, Store } from "eventradio";
 import { useStatus, useValue } from "eventradio/react";
+import { Push, Refetch } from "./examples.js";
 import { listen } from "./listen.js";
 import { Price } from "./price.js";
 import { session, type Desk } from "./session.js";
@@ -125,7 +126,17 @@ function Phase({ connection }: { connection: Connection }) {
   return <span data-state={phase}>{seconds ? `retry in ${seconds}s` : phase}</span>;
 }
 
-function Link({ name, count, status }: { name: string; count: number; status: Connection }) {
+function Link({
+  name,
+  count,
+  status,
+  resume,
+}: {
+  name: string;
+  count: number;
+  status: Connection;
+  resume: boolean;
+}) {
   return (
     <div className="link">
       <div>
@@ -135,12 +146,23 @@ function Link({ name, count, status }: { name: string; count: number; status: Co
       <div>
         <b>{name}</b>
         <Phase key={status.retryAt} connection={status} />
+        {resume && <small>Opens: {status.ready}</small>}
       </div>
     </div>
   );
 }
 
-function Radio({ desk, prices, inbox }: { desk: Desk; prices: Connection; inbox: Connection }) {
+function Radio({
+  desk,
+  prices,
+  inbox,
+  resume,
+}: {
+  desk: Desk;
+  prices: Connection;
+  inbox: Connection;
+  resume: boolean;
+}) {
   const quotes = useStore(desk.priceCount);
   const messages = useStore(desk.inboxCount);
   const open = Number(prices.phase === "open") + Number(inbox.phase === "open");
@@ -149,8 +171,8 @@ function Radio({ desk, prices, inbox }: { desk: Desk; prices: Connection; inbox:
       <h2>
         {quotes + messages} listeners, {open} open {open === 1 ? "connection" : "connections"}
       </h2>
-      <Link name="WebSocket" count={quotes} status={prices} />
-      <Link name="SSE" count={messages} status={inbox} />
+      <Link name="WebSocket" count={quotes} status={prices} resume={resume} />
+      <Link name="SSE" count={messages} status={inbox} resume={resume} />
       <p>The server runs in this tab. No data leaves the page.</p>
     </section>
   );
@@ -169,84 +191,144 @@ function Log({ desk }: { desk: Desk }) {
   );
 }
 
-export function Demo() {
-  const [desk, change] = useState(() => session("Ada"));
+function Market({
+  desk,
+  resume,
+  switchUser,
+}: {
+  desk: Desk;
+  resume: boolean;
+  switchUser: () => void;
+}) {
   const [pinned, pin] = useState(false);
   const { live, peer, write } = desk;
   const prices = useStatus(live.status.prices);
   const inbox = useStatus(live.status.inbox);
   const paused = prices.phase === "paused";
   const ready = prices.phase === "open";
+  const toggle = paused ? live.resume : live.pause;
+  return (
+    <>
+      {resume ? (
+        <div className="resume">
+          <button className="primary" onClick={toggle}>
+            {paused ? "Return to page" : "Send to background"}
+          </button>
+          <p>
+            {paused ? (
+              "Both feeds are paused. Return to see each one open again with the same listeners."
+            ) : (
+              <>
+                Switch to another tab and back, or simulate it here. This desk{" "}
+                <a href="./api.html#page">pauses when hidden</a>.
+              </>
+            )}
+          </p>
+        </div>
+      ) : (
+        <div className="controls" role="group" aria-label="Try a change">
+          <button
+            className="primary"
+            aria-disabled={!ready}
+            onClick={() => {
+              if (!ready) return;
+              peer.drop();
+              write("Lost the WebSocket. Prices are stale.");
+            }}
+          >
+            Drop WebSocket
+          </button>
+          <button
+            aria-disabled={!ready || inbox.phase !== "open"}
+            onClick={() => {
+              if (!ready || inbox.phase !== "open") return;
+              peer.restart();
+              write("Both feeds stopped. Each retries on its own.");
+            }}
+          >
+            Restart server
+          </button>
+          <button
+            aria-disabled={!ready}
+            onClick={() => {
+              if (!ready) return;
+              peer.expire();
+              write("The token expired. The app needs a new one.");
+            }}
+          >
+            Expire token
+          </button>
+          <button onClick={toggle}>{paused ? "Resume tab" : "Pause tab"}</button>
+          <button onClick={switchUser}>Switch user</button>
+          <button
+            onClick={() => {
+              pin(!pinned);
+              write(
+                pinned
+                  ? "Removed the extra NOVA price."
+                  : "Another component shares the NOVA price.",
+              );
+            }}
+          >
+            {pinned ? "Remove component" : "Add component"}
+          </button>
+        </div>
+      )}
+      <div className="panels">
+        <App key={desk.user} desk={desk} pinned={pinned} />
+        <Radio desk={desk} prices={prices} inbox={inbox} resume={resume} />
+      </div>
+      <Log desk={desk} />
+    </>
+  );
+}
+
+const choices = ["Connections", "Resume", "Push", "Refetch"] as const;
+type Example = (typeof choices)[number];
+
+/** Keep the desk open between the two examples that use it.
+ * @example
+ * const demo = <Demo initial={session("Ada")} />;
+ */
+export function Demo({ initial }: { initial: Desk }) {
+  const [example, choose] = useState<Example>("Connections");
+  const [desk, change] = useState<Desk | null>(initial);
+
+  function show(next: Example) {
+    if (next === "Connections" || next === "Resume") {
+      if (!desk) change(session("Ada"));
+    } else if (desk) {
+      desk.live.end();
+      change(null);
+    }
+    choose(next);
+  }
   function switchUser() {
-    peer.late();
-    live.end();
+    if (!desk) return;
+    desk.peer.late();
+    desk.live.end();
     const next = session(desk.user === "Ada" ? "Bo" : "Ada");
     next.write(`Cleared the old session. Signed in as ${next.user}.`);
     change(next);
   }
   return (
     <>
-      <div className="controls" role="group" aria-label="Try a change">
-        <button
-          aria-disabled={!ready}
-          onClick={() => {
-            if (!ready) return;
-            peer.drop();
-            write("Lost the WebSocket. Prices are stale.");
-          }}
-        >
-          Drop WebSocket
-        </button>
-        <button
-          aria-disabled={!ready || inbox.phase !== "open"}
-          onClick={() => {
-            if (!ready || inbox.phase !== "open") return;
-            peer.restart();
-            write("Both feeds stopped. Each retries on its own.");
-          }}
-        >
-          Restart server
-        </button>
-        <button
-          aria-disabled={!ready}
-          onClick={() => {
-            if (!ready) return;
-            peer.expire();
-            write("The token expired. The app needs a new one.");
-          }}
-        >
-          Expire token
-        </button>
-        <button
-          onClick={() => {
-            if (paused) {
-              write("Resumed the tab with the same listeners.");
-              live.resume();
-            } else {
-              live.pause();
-              write("Paused the tab. Both connections closed.");
-            }
-          }}
-        >
-          {paused ? "Resume tab" : "Pause tab"}
-        </button>
-        <button onClick={switchUser}>Switch user</button>
-        <button
-          onClick={() => {
-            pin(!pinned);
-            write(
-              pinned ? "Removed the extra NOVA price." : "Another component shares the NOVA price.",
-            );
-          }}
-        >
-          {pinned ? "Remove component" : "Add component"}
-        </button>
+      <div className="choices" role="radiogroup" aria-label="Live examples">
+        {choices.map((name) => (
+          <label key={name}>
+            <input
+              type="radio"
+              name="example"
+              checked={name === example}
+              onChange={() => show(name)}
+            />
+            <span>{name}</span>
+          </label>
+        ))}
       </div>
-      <div className="panels">
-        <App key={desk.user} desk={desk} pinned={pinned} />
-        <Radio desk={desk} prices={prices} inbox={inbox} />
-      </div>
-      <Log desk={desk} />
+      {desk && <Market desk={desk} resume={example === "Resume"} switchUser={switchUser} />}
+      {example === "Push" && <Push />}
+      {example === "Refetch" && <Refetch />}
     </>
   );
 }

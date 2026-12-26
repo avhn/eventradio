@@ -113,6 +113,10 @@ async function demo(browser: Browser) {
   await page.clock.install({ time: start });
   await page.clock.pauseAt(start + 10000);
   await page.goto(site.url);
+  check(
+    /revision [a-f0-9]{7,40}\b/.test(await page.locator("#numbers").innerText()),
+    "The delivery time needs the revision that was measured.",
+  );
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const heading = page.locator(".radio h2");
   const log = page.getByRole("status");
@@ -158,6 +162,13 @@ async function demo(browser: Browser) {
 
   const before = await prices();
   await page.locator("#install a").focus();
+  await page.keyboard.press("Tab");
+  check(
+    await page
+      .getByRole("radio", { name: "Connections" })
+      .evaluate((item) => item === document.activeElement),
+    "The example chooser was not reachable by keyboard.",
+  );
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await counts(9, 1);
@@ -264,16 +275,119 @@ async function demo(browser: Browser) {
     !/Bo\b|new token/.test(await page.locator("#demo").innerText()),
     "An old token request survived the switch.",
   );
+  const links = await examples(page);
   await code(page);
   await page.close();
+  return links;
 }
 
-async function documents(browser: Browser) {
+async function examples(page: Page) {
+  let scripts = 0;
+  page.on("response", (response) => {
+    if (response.url().endsWith(".js")) scripts++;
+  });
+  const select = (name: string) => page.getByRole("radio", { name });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  async function opens(expected: number) {
+    const totals = await page.locator(".link small").allTextContents();
+    check(
+      totals.length === 2 && totals.every((text) => text === `Opens: ${expected}`),
+      `Expected ${expected} opens for both feeds, got ${totals.join(", ")}.`,
+    );
+  }
+  const links: string[] = [];
+  async function layout() {
+    await fits(page, [320, 390, 741, 1280, 1920, 390]);
+    const href = await page.locator("#demo a").getAttribute("href");
+    check(href, "The example is missing its documentation link.");
+    links.push(href);
+  }
+  await select("Connections").focus();
+  await page.keyboard.press("ArrowRight");
+  check(await select("Resume").isChecked(), "The arrow key did not select Resume.");
+  await layout();
+  await opens(1);
+  await button("Send to background").click();
+  await page.locator('.radio [data-state="paused"]').nth(1).waitFor();
+  await page.clock.runFor(12000);
+  check(
+    (await page.locator('.app [data-state="stale"]').count()) === 5,
+    "The background page kept live values.",
+  );
+  await button("Return to page").press("Space");
+  await page.locator('.app [data-state="current"]').nth(4).waitFor();
+  await opens(2);
+
+  // Exercise the actual page lifecycle too, independently of the simulator buttons.
+  const visibility = (value: "hidden" | "visible") =>
+    page.evaluate((state) => {
+      Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+  await visibility("hidden");
+  await page.locator('.radio [data-state="paused"]').nth(1).waitFor();
+  await visibility("visible");
+  await page.locator('.app [data-state="current"]').nth(4).waitFor();
+  await opens(3);
+  check(
+    (await page.locator(".radio h2").innerText()).includes("9 listeners"),
+    "Resume lost listeners.",
+  );
+
+  async function results(...expected: string[]) {
+    const actual = await page.locator(".result dd").allTextContents();
+    check(
+      actual.join() === expected.join(),
+      `Expected ${expected.join(", ")}, got ${actual.join(", ")}.`,
+    );
+  }
+  await select("Push").check();
+  await button("Send push twice").click();
+  await results("2", "1");
+  await page.getByRole("status").filter({ hasText: "D1" }).waitFor();
+  await page.locator('.result [data-state="unknown"]').waitFor();
+  await layout();
+  await button("Send push twice").click();
+  await results("4", "2");
+  await page.getByRole("status").filter({ hasText: "D2" }).waitFor();
+
+  const before = scripts;
+  await select("Refetch").check();
+  await page.getByRole("status").filter({ hasText: "first read" }).waitFor();
+  check(scripts > before, "The refetch example was not loaded on demand.");
+  await page.clock.runFor(1000);
+  await results("0", "0");
+  await button("Send 10 events").click();
+  await results("10", "0");
+  await page.clock.runFor(499);
+  await results("10", "0");
+  await page.clock.runFor(1);
+  await results("10", "1");
+  await page.getByRole("status").filter({ hasText: "10 orders" }).waitFor();
+  await layout();
+  await button("Send 10 events").click();
+  await page.clock.runFor(300);
+  await button("Send 10 events").click();
+  await page.clock.runFor(200);
+  await results("30", "2");
+  await page.getByRole("status").filter({ hasText: "30 orders" }).waitFor();
+  await button("Send 10 events").click();
+  await select("Connections").check();
+  await page.clock.runFor(1000);
+  await page.locator('.app [data-state="current"]').nth(4).waitFor();
+  check(
+    (await page.locator(".radio h2").innerText()) === "9 listeners, 2 open connections",
+    "Switching examples left extra subscriptions.",
+  );
+  return links;
+}
+
+async function documents(browser: Browser, examples: string[]) {
   const page = await open(browser, "dark", 1280);
   const built = await readdir(join(root, "site/dist"));
   const files = built.filter((file) => file.endsWith(".html"));
   const targets = new Map<string, Set<string>>();
-  const links: { from: string; href: string }[] = [];
+  const links = examples.map((href) => ({ from: "index.html", href }));
   for (const file of files) {
     await page.goto(site.url + file);
     await fits(page, [320, 390, 820, 1280, 2560]);
@@ -323,8 +437,8 @@ async function documents(browser: Browser) {
 try {
   const browser = await (engine ? engine.launch() : chromium.launch({ channel: "chrome" }));
   try {
-    await demo(browser);
-    await documents(browser);
+    const links = await demo(browser);
+    await documents(browser, links);
     check(errors.length === 0, errors.join("\n"));
     console.log(
       `${engine?.name() ?? "Chrome"}: demo, keyboard, themes, layout and requests passed.`,

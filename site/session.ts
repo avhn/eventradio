@@ -1,4 +1,5 @@
 import { createClient, latest, type Channel, type Stop } from "eventradio";
+import { page } from "eventradio/resume";
 import { sse } from "eventradio/sse";
 import { prices as priceFeed } from "./connect.js";
 import { server } from "./server.js";
@@ -44,6 +45,11 @@ function counter() {
   return { total, track };
 }
 
+/** Open a desk for one login. End it before opening the next one.
+ * @example
+ * const desk = session("Ada");
+ * desk.live.end();
+ */
 export function session(user: string) {
   const log = store<string[]>([]);
   const write = (message: string) => log.set([message, ...log.getSnapshot().slice(0, 1)]);
@@ -61,12 +67,23 @@ export function session(user: string) {
       ),
     },
     {
+      lifecycle: page({ pauseAfterMs: 0 }),
       onError(problem) {
         // Disconnects are expected. The controls and the two connection states explain them.
         if (problem.code !== "transport") console.error(problem.message, problem.cause);
       },
     },
   );
+  // A tab switch and the controls below the example chooser can both pause the desk.
+  let paused = false;
+  live.status.prices.subscribe(() => {
+    const next = live.status.prices.getSnapshot().phase === "paused";
+    if (paused === next) return;
+    paused = next;
+    write(
+      paused ? "Paused the desk. Both feeds stopped." : "Resumed the desk with the same listeners.",
+    );
+  });
   const quotes = ["NOVA", "LIME", "REEF"].map((name) => ({
     name,
     quote: prices.track(live.events.prices.quote(name)),
@@ -99,4 +116,9 @@ export function session(user: string) {
   };
 }
 
+/** The feeds and controls for one signed-in user belong together.
+ * @example
+ * const desk: Desk = session("Ada");
+ * desk.live.end();
+ */
 export type Desk = ReturnType<typeof session>;

@@ -1,6 +1,8 @@
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { Demo } from "./demo.js";
+import { session } from "./session.js";
 
 const root = document.getElementById("demo")!;
-if (root.hasChildNodes()) hydrateRoot(root, <Demo />);
-else createRoot(root).render(<Demo />);
+const demo = <Demo initial={session("Ada")} />;
+if (root.hasChildNodes()) hydrateRoot(root, demo);
+else createRoot(root).render(demo);

@@ -5,6 +5,7 @@ import { join, posix } from "node:path";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { Demo } from "../site/demo.js";
+import { session } from "../site/session.js";
 import { homepage } from "../package.json";
 
 const root = join(import.meta.dir, "..");
@@ -88,12 +89,13 @@ async function numbers() {
   const report = await read("docs/benchmarks.md");
   const ns = /^\| WebSocket JSON\s*\|\s*([\d.]+) \|/m.exec(report)?.[1];
   const [, chip, bun] = /\ban? (Apple [^,]+),[^\n]*\bBun (\d+\.\d+\.\d+)/.exec(report) ?? [];
-  if (!ns || !chip || !bun)
-    throw new Error("docs/benchmarks.md: Name the time, chip and Bun version.");
-  console.log(`Core: ${kb} kB gzip. WebSocket JSON, one listener: ${ns} ns.`);
+  const revision = /from revision `([a-f0-9]{7,40})`/.exec(report)?.[1];
+  if (!ns || !chip || !bun || !revision)
+    throw new Error("docs/benchmarks.md: Name the revision, time, chip and Bun version.");
+  console.log(`Core: ${kb} kB gzip. WebSocket JSON at ${revision}, one listener: ${ns} ns.`);
   return `<div class="row"><span><b>${kb} kB</b>Core after gzip</span>
     <span><b>${ns} ns</b>Per JSON message</span></div>
-    <p>The time is the median to parse one WebSocket message and call one listener, without the network, on an ${chip} with Bun ${bun}. <a href="./benchmarks.html">How to measure it</a>.</p>`;
+    <p>At revision ${revision}, we measured the median time to parse one WebSocket message and call one listener without the network. We used an ${chip} with Bun ${bun}. <a href="./benchmarks.html">How to measure it</a>.</p>`;
 }
 
 function link(href: string, source: string) {
@@ -152,6 +154,8 @@ const bundle = await Bun.build({
   entrypoints: ["main.tsx", "controls.ts", "site.css"].map((file) => join(site, file)),
   outdir: dist,
   target: "browser",
+  splitting: true,
+  metafile: true,
   external: ["*.woff2"],
   minify: true,
   define: { "process.env.NODE_ENV": '"production"' },
@@ -166,7 +170,7 @@ const set = (key: string, value: string) => ({
   element: (element: HTMLRewriterTypes.Element) => void element.setAttribute(key, value),
 });
 const home = new HTMLRewriter()
-  .on("#demo", replace(renderToString(createElement(Demo))))
+  .on("#demo", replace(renderToString(createElement(Demo, { initial: session("Ada") }))))
   .on(".example", replace(await tabs()))
   .on("#numbers", replace(await numbers()))
   .transform(template.replace("./main.tsx", "./main.js"));
@@ -219,15 +223,17 @@ await write(
     (_, href: string) => `](${new URL(link(href, "llms.txt"), homepage).href})`,
   ),
 );
+// Include shared chunks once, but not the query example loaded on demand.
+const initial = new Set(["./main.js", "./controls.js", "./site.css"]);
+for (const file of initial) {
+  const output = bundle.metafile!.outputs[file];
+  if (!output) throw new Error(`The site build did not report the imports of ${file}.`);
+  for (const { kind, path } of output.imports) {
+    if (kind === "import-statement") initial.add(path);
+  }
+}
 let total = 0;
-for (const file of [
-  "index.html",
-  "main.js",
-  "controls.js",
-  "site.css",
-  "favicon.svg",
-  "onest-latin-600.woff2",
-]) {
+for (const file of ["index.html", ...initial, "favicon.svg", "onest-latin-600.woff2"]) {
   const data = new Uint8Array(await Bun.file(join(dist, file)).arrayBuffer());
   total += file.endsWith("woff2") ? data.byteLength : (Bun.gzipSync(data) as Uint8Array).byteLength;
 }
