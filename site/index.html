@@ -75,11 +75,40 @@
           <div class="command row">
             <code>npm install eventradio</code><button data-copy=".command code">Copy</button>
           </div>
-          <p>React is optional. <a href="./guide.html">Read the guide</a></p>
+          <p>React is optional. <a href="./guide.html">Read the guide</a>.</p>
         </div>
       </div>
       <div id="demo"></div>
       <noscript>Turn on JavaScript to try the demo.</noscript>
+      <details id="sharing">
+        <summary>Share a connection across tabs</summary>
+        <p>
+          Add a second viewer and send an update to both. The second viewer runs in a frame on this
+          page. Both use the same source and account name to share one simulated connection. If
+          either Web Locks or BroadcastChannel is missing, each opens its own.
+          <a href="./api.html#eventradiotabs">Read about tabs</a>.
+        </p>
+        <div class="sharing-demo">
+          <dl aria-live="polite" aria-atomic="true">
+            <div>
+              <dt>Open connections</dt>
+              <dd data-sharing="connections">0</dd>
+            </div>
+            <div>
+              <dt>First viewer</dt>
+              <dd data-sharing="first">Waiting</dd>
+            </div>
+            <div>
+              <dt>Second viewer</dt>
+              <dd data-sharing="second">Not open</dd>
+            </div>
+          </dl>
+          <div class="sharing-actions">
+            <button type="button" data-sharing="peer" disabled>Add second viewer</button>
+            <button type="button" data-sharing="send" disabled>Send update</button>
+          </div>
+        </div>
+      </details>
       <div class="details">
         <section id="code">
           <h2>Code from the demo</h2>
@@ -93,15 +122,23 @@
         <section id="features">
           <h2>What eventradio handles</h2>
           <ul>
-            <li>Checks incoming data with your decoder.</li>
+            <li>
+              Checks incoming data with your decoder or a synchronous
+              <a href="./api.html#eventradioschema">Standard Schema v1 validator</a>.
+            </li>
             <li>Shares a subscription until the last listener leaves.</li>
-            <li>Retries each failed connection separately.</li>
+            <li>Reconnects one source without touching the others.</li>
             <li>Tracks which values are still current.</li>
             <li>Clears values and listeners when you end a session.</li>
           </ul>
           <p>
             You can also listen to Socket.IO, poll an endpoint or subscribe to a store.
             <a href="./recipes.html">See the recipes</a>.
+          </p>
+          <p>
+            Move the connection and frame parsing to a
+            <a href="./api.html#eventradioworker">Web Worker</a> while keeping listeners in the
+            page.
           </p>
           <div id="numbers"></div>
         </section>

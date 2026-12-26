@@ -452,6 +452,64 @@ async function examples(page: Page) {
   return links;
 }
 
+async function sharing(browser: Browser, missing?: "locks" | "BroadcastChannel") {
+  const page = await open(browser, "light", 320);
+  if (missing) {
+    await page.addInitScript((feature) => {
+      const host = feature === "locks" ? navigator : globalThis;
+      Object.defineProperty(host, feature, { value: undefined });
+    }, missing);
+  }
+  await page.goto(site.url);
+  const section = page.locator("#sharing");
+  const button = (name: string) => section.getByRole("button", { name, exact: true });
+  const value = async (field: string, text: string) => {
+    await page.waitForFunction(
+      ([key, expected]) =>
+        document.querySelector(`[data-sharing="${key}"]`)?.textContent === expected,
+      [field, text],
+    );
+  };
+  check(
+    (await page.getByRole("radio").count()) === 5,
+    "The live examples no longer fit five choices.",
+  );
+  await value("connections", "0");
+  await section.locator("summary").press("Enter");
+  await value("connections", "1");
+  await value("first", "Ready");
+  await button("Add second viewer").click();
+  await value("second", "Ready");
+  const openConnections = await section.locator('[data-sharing="connections"]').textContent();
+  const expected = missing ? "2" : "1";
+  check(
+    openConnections === expected,
+    `Two viewers opened ${openConnections} connections, expected ${expected} (${missing ?? "both APIs available"}).`,
+  );
+  await button("Send update").click();
+  await value("first", "1");
+  await value("second", "1");
+  await fits(page, [320, 390, 1280, 1920]);
+  await button("Remove second viewer").click();
+  await value("second", "Not open");
+  await value("connections", "1");
+  await button("Send update").click();
+  await value("first", "2");
+  await value("second", "Not open");
+  await button("Add second viewer").click();
+  await value("second", "Ready");
+  await value("connections", expected);
+  await section.locator("summary").click();
+  await value("connections", "0");
+  await section.locator("summary").click();
+  await value("first", "Ready");
+  await value("second", "Not open");
+  await value("connections", "1");
+  await button("Send update").click();
+  await value("first", "1");
+  await page.close();
+}
+
 async function documents(browser: Browser, examples: string[]) {
   const page = await open(browser, "dark", 1280);
   const built = await readdir(join(root, "site/dist"));
@@ -529,6 +587,9 @@ async function documents(browser: Browser, examples: string[]) {
 try {
   const browser = await (engine ? engine.launch() : chromium.launch({ channel: "chrome" }));
   try {
+    await sharing(browser);
+    await sharing(browser, "locks");
+    await sharing(browser, "BroadcastChannel");
     const links = await demo(browser);
     await documents(browser, links);
     check(errors.length === 0, errors.join("\n"));
