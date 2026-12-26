@@ -1,31 +1,35 @@
 // Measure the built ESM as an app would, after tree shaking, without the React peer.
 import { resolve } from "node:path";
-import { exports } from "../package.json";
+import { bin, exports } from "../package.json";
 
 const budgets = [
-  ["eventradio", exports["."], 6300],
+  ["eventradio", exports["."], 6950],
+  ["eventradio/trace", exports["./trace"], 1200],
+  ["eventradio/devtools", exports["./devtools"], 5300],
+  ["eventradio/mcp", exports["./mcp"], 4800],
   ["eventradio/local", exports["./local"], 500],
-  ["eventradio/websocket", exports["./websocket"], 2400],
+  ["eventradio/ordered", exports["./ordered"], 3600],
+  ["eventradio/websocket", exports["./websocket"], 2450],
   ["eventradio/socket-io", exports["./socket-io"], 2500],
   ["eventradio/sse", exports["./sse"], 2900],
-  ["eventradio/poll", exports["./poll"], 1700],
-  ["eventradio/query", exports["./query"], 2200],
+  ["eventradio/poll", exports["./poll"], 1750],
+  ["eventradio/query", exports["./query"], 2250],
   ["eventradio/store", exports["./store"], 1000],
   ["eventradio/react", exports["./react"], 1400],
   ["eventradio/resume", exports["./resume"], 950],
   ["eventradio/push", exports["./push"], 950],
   ["eventradio/push/worker", exports["./push/worker"], 500],
-  ["eventradio/testing", exports["./testing"], 1400],
-  ["eventradio/testing/contract", exports["./testing/contract"], 8500],
+  ["eventradio/testing", exports["./testing"], 4200],
+  ["eventradio/testing/contract", exports["./testing/contract"], 8600],
 ] as const;
 const combined = "createClient + webSocket";
 const app = resolve(import.meta.dir, "../consumer.js");
 
-async function measure(code: string) {
+async function measure(code: string, cli = false) {
   const build = await Bun.build({
-    entrypoints: [app],
+    entrypoints: [cli ? resolve(import.meta.dir, "..", bin.eventradio) : app],
     files: { [app]: code },
-    target: "browser",
+    target: cli ? "node" : "browser",
     format: "esm",
     minify: true,
     external: ["react"],
@@ -68,7 +72,7 @@ function compare(name: string, bytes: number) {
 }
 
 async function check(name: string, code: string, budget: number) {
-  const size = await measure(code);
+  const size = await measure(code, name === "CLI");
   console.log(`${name}: ${size.minified} bytes minified, ${size.gzip} of ${budget} bytes gzip`);
   if (name === "eventradio" && size.gzip > 5000)
     console.log("The core is above the 5000 byte target.");
@@ -89,9 +93,16 @@ for (const [name, entry, budget] of budgets) {
   if (shaken.minified !== size.minified)
     throw new Error("Unused entry points changed the core bundle. Check for side effects.");
 }
+// The executable runs at the top level, so measure it directly instead of re-exporting it.
+await check("CLI", bin.eventradio, 17600);
+const helpers = await measure(
+  `export { fakeClock, testSource } from "${exports["./testing"].default}";`,
+);
+console.log(`fakeClock + testSource: ${helpers.gzip} of 1400 bytes gzip`);
+if (helpers.gzip > 1400) throw new Error("Keep the adapter suite out of the test helpers.");
 await check(
   combined,
   `export { createClient } from "${exports["."].default}";
 export { webSocket } from "${exports["./websocket"].default}";`,
-  7700,
+  8400,
 );

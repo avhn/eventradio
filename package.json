@@ -1,7 +1,7 @@
 {
   "name": "eventradio",
-  "version": "0.2.0",
-  "description": "Receive typed events from WebSockets, Socket.IO, server-sent events, polling, push and stores in one client for web and mobile apps.",
+  "version": "0.1.0",
+  "description": "Receive typed live events in web and mobile apps. Share subscriptions, recover gaps in numbered streams and trace delivery.",
   "license": "MIT",
   "author": "Mert Dede",
   "repository": {
@@ -23,6 +23,13 @@
     "service worker",
     "reconnect",
     "subscriptions",
+    "ordered events",
+    "gap detection",
+    "replay",
+    "snapshots",
+    "tracing",
+    "devtools",
+    "mcp",
     "external store",
     "react",
     "react native",
@@ -40,14 +47,29 @@
     "llms.txt"
   ],
   "types": "./dist/index.d.ts",
+  "bin": {
+    "eventradio": "dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./devtools": {
+      "types": "./dist/devtools.d.ts",
+      "default": "./dist/devtools.js"
+    },
     "./local": {
       "types": "./dist/local.d.ts",
       "default": "./dist/local.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
+    },
+    "./ordered": {
+      "types": "./dist/ordered.d.ts",
+      "default": "./dist/ordered.js"
     },
     "./poll": {
       "types": "./dist/poll.d.ts",
@@ -93,6 +115,10 @@
       "types": "./dist/contract.d.ts",
       "default": "./dist/contract.js"
     },
+    "./trace": {
+      "types": "./dist/trace.d.ts",
+      "default": "./dist/trace.js"
+    },
     "./websocket": {
       "types": "./dist/websocket.d.ts",
       "default": "./dist/websocket.js"
@@ -109,6 +135,8 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@happy-dom/global-registrator": "21.0.4",
+    "@modelcontextprotocol/client": "2.5.0",
+    "@tanstack/devtools": "0.17.0",
     "@tanstack/query-core": "5.108.7",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",

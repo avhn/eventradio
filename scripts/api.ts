@@ -127,14 +127,31 @@ async function load() {
       const symbols = names.map((name) => {
         const overloads = entries.filter((entry) => entry.name === name);
         const type = overloads[0]!.type;
-        // GitHub folds heading case. Distinguish Source from source, for instance.
-        const suffix =
-          type && names.includes(name[0]!.toLowerCase() + name.slice(1)) ? " type" : "";
-        return { name, type, suffix, overloads };
+        return { name, type, overloads };
       });
       sections.push({ path, symbols });
     }
-    return sections;
+    // Heading IDs are shared by the whole page and fold case.
+    const values = new Set(
+      sections.flatMap(({ symbols }) =>
+        symbols.filter(({ type }) => !type).map(({ name }) => name.toLowerCase()),
+      ),
+    );
+    const used = new Set(sections.map(({ path }) => path.toLowerCase().replaceAll("/", "")));
+    used.add("api-reference");
+    return sections.map(({ path, symbols }) => ({
+      path,
+      symbols: symbols.map((symbol) => {
+        const name = symbol.name.toLowerCase();
+        const kind = symbol.type && values.has(name) ? " type" : "";
+        const slug = (suffix: string) => name + suffix.replaceAll(" ", "-");
+        let suffix = kind;
+        for (let n = 2; used.has(slug(suffix)); n++) suffix = `${kind} ${n}`;
+        const anchor = slug(suffix);
+        used.add(anchor);
+        return { ...symbol, suffix, anchor };
+      }),
+    }));
   } finally {
     await rm(directory, { recursive: true });
   }
@@ -159,10 +176,7 @@ export async function reference() {
     return fence(`${imports.join("\n")}\n\n${code}`);
   }
   const index = sections.map(({ path, symbols }) => {
-    const links = symbols.map(({ name, suffix }) => {
-      const anchor = (name + suffix).toLowerCase().replace(" ", "-");
-      return `[\`${name}\`](#${anchor})`;
-    });
+    const links = symbols.map(({ name, anchor }) => `[\`${name}\`](#${anchor})`);
     return `- \`${path}\`: ${links.join(", ")}`;
   });
   const body = sections.flatMap(({ path, symbols }) => [
