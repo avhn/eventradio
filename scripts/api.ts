@@ -19,7 +19,7 @@ interface Entry {
 
 // Bun writes each declaration at the left margin and indents its members. Follow re-exports
 // rather than documenting every helper that happens to live next to a public function.
-async function entriesOf(file: string): Promise<Entry[]> {
+async function entriesOf(file: string, names?: string[]): Promise<Entry[]> {
   const declarations = await Bun.file(file).text();
   const entries: Entry[] = [];
   const blocks = declarations.trim().split(/\n(?=\/\*\*|\w)/);
@@ -38,13 +38,21 @@ async function entriesOf(file: string): Promise<Entry[]> {
     const doc = comment;
     comment = "";
     if (!block.startsWith("export ") || block === "export {};") continue;
+    // A local type export can share a private constraint between entry points.
+    if (/^export type \{[^}]*\};$/.test(block)) continue;
     const reexport = /^export (?:type )?(\*|\{.*\}) from "(.*)\.js";$/s.exec(block);
     if (reexport) {
-      const all = await entriesOf(join(dirname(file), `${reexport[2]}.d.ts`));
-      if (reexport[1] === "*") entries.push(...all);
+      const selected =
+        reexport[1] === "*"
+          ? undefined
+          : reexport[1]!
+              .slice(1, -1)
+              .split(",")
+              .map((item) => item.trim().replace(/^type /, ""));
+      const all = await entriesOf(join(dirname(file), `${reexport[2]}.d.ts`), selected);
+      if (!selected) entries.push(...all);
       else {
-        for (const item of reexport[1]!.slice(1, -1).split(",")) {
-          const name = item.trim().replace(/^type /, "");
+        for (const name of selected) {
           const found = all.filter((candidate) => candidate.name === name);
           if (!found.length) throw new Error(`Cannot find the declaration of ${name} in ${file}.`);
           entries.push(...found);
@@ -55,6 +63,7 @@ async function entriesOf(file: string): Promise<Entry[]> {
     const declaration = /^export (?:declare )?(interface|type|function|const) (\w+)/.exec(block);
     if (!declaration) throw new Error(`Cannot document this export in ${file}: ${block}`);
     const [, kind, name] = declaration;
+    if (names && !names.includes(name!)) continue;
     const code = block.slice("export ".length);
     const last = entries.at(-1);
     if (last && last.name === name && kind === "function" && !doc) {
@@ -62,18 +71,26 @@ async function entriesOf(file: string): Promise<Entry[]> {
       continue;
     }
     const [text = "", ...examples] = doc.split(/\s+@example\s+/);
-    // Keep local names such as the key tuple in a signature understandable without an import.
-    const helpers = aliases.filter((alias) => {
-      const local = /^(?:type|declare const) (\w+)/.exec(alias)![1];
-      return new RegExp(`\\b${local}\\b`).test(code);
-    });
     entries.push({
       name: name!,
       type: kind === "type" || kind === "interface",
-      code: [...helpers, code].join("\n\n"),
+      code,
       text: text.replace(/(?<=\S)\n(?!\n|- ) */g, " "),
       examples,
     });
+  }
+  // Include helpers from all overloads, including those used by another helper.
+  const used = new Set<string>();
+  for (const entry of entries) {
+    for (;;) {
+      const helper = aliases.find((alias) => {
+        const local = /^(?:type|declare const) (\w+)/.exec(alias)![1];
+        return !used.has(alias) && new RegExp(`\\b${local}\\b`).test(entry.code);
+      });
+      if (!helper) break;
+      used.add(helper);
+      entry.code = `${helper}\n\n${entry.code}`;
+    }
   }
   return entries;
 }
@@ -135,7 +152,7 @@ export async function reference() {
     const imports: string[] = [];
     for (const { path, symbols } of sections) {
       const names = symbols
-        .filter(({ name }) => new RegExp(`(?<![.\\w])${name}\\b`).test(code))
+        .filter(({ name }) => new RegExp(`(?<![.\\w])${name}\\b(?!\\s*:)`).test(code))
         .map(({ type, name }) => (type ? `type ${name}` : name));
       if (names.length) imports.push(`import { ${names.join(", ")} } from "${path}";`);
     }

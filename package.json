@@ -1,7 +1,7 @@
 {
   "name": "eventradio",
   "version": "0.1.0",
-  "description": "Typed live events for web and mobile apps, whatever carries them",
+  "description": "Receive typed events from WebSockets, Socket.IO, server-sent events, polling, push and stores in one client for web and mobile apps.",
   "license": "MIT",
   "author": "Mert Dede",
   "repository": {
@@ -14,13 +14,19 @@
     "realtime",
     "live",
     "websocket",
+    "socket.io",
     "sse",
     "server-sent events",
     "eventsource",
+    "polling",
+    "web push",
+    "service worker",
     "reconnect",
     "subscriptions",
+    "external store",
     "react",
     "react native",
+    "tanstack query",
     "hooks",
     "typescript"
   ],
@@ -43,17 +49,49 @@
       "types": "./dist/local.d.ts",
       "default": "./dist/local.js"
     },
+    "./poll": {
+      "types": "./dist/poll.d.ts",
+      "default": "./dist/poll.js"
+    },
+    "./push": {
+      "types": "./dist/push.d.ts",
+      "default": "./dist/push.js"
+    },
+    "./push/worker": {
+      "types": "./dist/push-worker.d.ts",
+      "default": "./dist/push-worker.js"
+    },
+    "./query": {
+      "types": "./dist/query.d.ts",
+      "default": "./dist/query.js"
+    },
     "./react": {
       "types": "./dist/react.d.ts",
       "default": "./dist/react.js"
+    },
+    "./resume": {
+      "types": "./dist/resume.d.ts",
+      "default": "./dist/resume.js"
+    },
+    "./socket-io": {
+      "types": "./dist/socket-io.d.ts",
+      "default": "./dist/socket-io.js"
     },
     "./sse": {
       "types": "./dist/sse.d.ts",
       "default": "./dist/sse.js"
     },
+    "./store": {
+      "types": "./dist/store.d.ts",
+      "default": "./dist/store.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "default": "./dist/testing.js"
+    },
+    "./testing/contract": {
+      "types": "./dist/contract.d.ts",
+      "default": "./dist/contract.js"
     },
     "./websocket": {
       "types": "./dist/websocket.d.ts",
@@ -71,6 +109,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@happy-dom/global-registrator": "21.0.4",
+    "@tanstack/query-core": "5.108.7",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/bun": "1.4.5",
@@ -81,7 +120,9 @@
     "playwright-core": "1.65.2",
     "publint": "0.3.25",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "socket.io": "4.8.4",
+    "socket.io-client": "4.8.4"
   },
   "scripts": {
     "verify": "bun scripts/verify.ts",

@@ -3,12 +3,20 @@ import { resolve } from "node:path";
 import { exports } from "../package.json";
 
 const budgets = [
-  ["eventradio", exports["."], 6200],
+  ["eventradio", exports["."], 6300],
   ["eventradio/local", exports["./local"], 500],
   ["eventradio/websocket", exports["./websocket"], 2400],
+  ["eventradio/socket-io", exports["./socket-io"], 2500],
   ["eventradio/sse", exports["./sse"], 2900],
+  ["eventradio/poll", exports["./poll"], 1700],
+  ["eventradio/query", exports["./query"], 2200],
+  ["eventradio/store", exports["./store"], 1000],
   ["eventradio/react", exports["./react"], 1400],
+  ["eventradio/resume", exports["./resume"], 950],
+  ["eventradio/push", exports["./push"], 950],
+  ["eventradio/push/worker", exports["./push/worker"], 500],
   ["eventradio/testing", exports["./testing"], 1400],
+  ["eventradio/testing/contract", exports["./testing/contract"], 8500],
 ] as const;
 const combined = "createClient + webSocket";
 const app = resolve(import.meta.dir, "../consumer.js");
@@ -85,5 +93,5 @@ await check(
   combined,
   `export { createClient } from "${exports["."].default}";
 export { webSocket } from "${exports["./websocket"].default}";`,
-  7499,
+  7700,
 );

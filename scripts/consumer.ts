@@ -13,6 +13,8 @@ const tools = [
   "@testing-library/dom",
   "@testing-library/react",
   "happy-dom",
+  "@tanstack/query-core",
+  "socket.io-client",
 ] as const;
 
 // Bun checks the same project first. This second pass asks the oldest supported reader to
@@ -81,6 +83,62 @@ try {
   }
   await cp(join(root, "examples"), join(app, "examples"), { recursive: true });
   await $`bun install --ignore-scripts`.cwd(app);
+  // Keep the original projection witness in an independent declaration package. A
+  // distinct package id prevents the checker from unifying the two private symbols.
+  const legacy = `${app}/node_modules/legacy-feed`;
+  const previous = `${legacy}/node_modules/eventradio`;
+  await Bun.write(
+    `${previous}/package.json`,
+    JSON.stringify({
+      name: "eventradio",
+      version: "0.1.0-compat",
+      type: "module",
+      types: "index.d.ts",
+    }),
+  );
+  await Bun.write(
+    `${previous}/index.d.ts`,
+    `
+    declare const projectionTypes: unique symbol;
+    export interface Projection<T, S> { readonly [projectionTypes]: readonly [T, S] }
+    export interface Source<E> { readonly "eventradio.v1.source": E }
+  `,
+  );
+  await Bun.write(
+    `${legacy}/package.json`,
+    JSON.stringify({
+      name: "legacy-feed",
+      type: "module",
+      types: "index.d.ts",
+    }),
+  );
+  await Bun.write(
+    `${legacy}/index.d.ts`,
+    `
+    import type { Projection, Source } from "eventradio";
+    export declare const rule: Projection<number, number>;
+    export declare const feed: Source<{ readonly count: typeof rule }>;
+  `,
+  );
+  await Bun.write(
+    `${app}/examples/legacy.ts`,
+    `
+    import { createClient, keyed, type Channel, type Payload } from "eventradio";
+    import { local } from "eventradio/local";
+    import { rule, feed } from "legacy-feed";
+    const bus = local({ count: rule });
+    const live = createClient({ feed, next: bus.source });
+    const first: Channel<number> = live.events.feed.count;
+    const second: Channel<number> = live.events.next.count;
+    const sample: Payload<typeof rule> = 3;
+    keyed(rule);
+    bus.emit("count", sample);
+    // @ts-expect-error Older projections still enforce their payload type.
+    bus.emit("count", "three");
+    first.on(n => n.toFixed());
+    second.value.getSnapshot()?.toFixed();
+  `,
+  );
   const reference = await Bun.file(`${app}/node_modules/eventradio/docs/api.md`).text();
   await Promise.all(
     examples(reference).map((code, i) => Bun.write(`${app}/examples/api/${i}.tsx`, code)),

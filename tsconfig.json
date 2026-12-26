@@ -15,6 +15,8 @@
     "paths": {
       "eventradio": ["./src/index.ts"],
       "eventradio/react": ["./src/react.ts"],
+      "eventradio/push/worker": ["./src/push-worker.ts"],
+      "eventradio/testing/contract": ["./src/contract.ts"],
       "eventradio/*": ["./src/*.ts"]
     }
   },
