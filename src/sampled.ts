@@ -46,7 +46,8 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
     });
     timer = stop;
     value = next;
-    listeners.send();
+    listeners.mark();
+    listeners.flush();
   }
   return {
     getSnapshot: () => (getSnapshot() === undefined ? undefined : value),

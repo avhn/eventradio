@@ -1,3 +1,4 @@
+import { keysFor } from "./list.js";
 import type { Delivery } from "./channel.js";
 import type { Scope, Sink, Stop } from "./types.js";
 
@@ -12,8 +13,7 @@ export function input() {
     },
     join(sink: Sink): Stop {
       const { event, key } = sink;
-      let keys = routes.get(event);
-      if (!keys) routes.set(event, (keys = new Map<string | undefined, Delivery>()));
+      const keys = keysFor(routes, event);
       keys.set(key, sink as Delivery);
       return () => {
         if (keys.get(key) === sink) keys.delete(key);

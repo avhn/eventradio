@@ -23,10 +23,18 @@ export interface FakeClock extends Clock {
  * clock.advance(0);
  */
 export function fakeClock(samples: readonly number[] = [0], startMs = 0): FakeClock {
-  const tasks = new Set<{ at: number; run: Stop }>();
+  type Task = { at: number; run: Stop; playback: boolean };
+  const tasks = new Set<Task>();
   let now = startMs,
     draws = 0;
-  return {
+  function schedule(ms: number, run: Stop, playback = false) {
+    const task = { at: now + ms, run, playback };
+    tasks.add(task);
+    return () => {
+      tasks.delete(task);
+    };
+  }
+  const clock: FakeClock & { "eventradio.v1.play": Clock["after"] } = {
     now: () => now,
     random: () => samples[Math.min(draws++, samples.length - 1)] ?? 0,
     pending: () => tasks.size,
@@ -34,20 +42,22 @@ export function fakeClock(samples: readonly number[] = [0], startMs = 0): FakeCl
     jump(ms) {
       now += ms;
     },
-    after(ms, run) {
-      const task = { at: now + ms, run };
-      tasks.add(task);
-      return () => {
-        tasks.delete(task);
-      };
-    },
+    after: schedule,
+    "eventradio.v1.play": (ms, run) => schedule(ms, run, true),
     advance(ms) {
       if (!Number.isFinite(ms) || ms < 0)
         throw new RangeError("Use a nonnegative delay or call jump to set the clock back.");
       const end = now + ms;
       for (let i = 0; ; i++) {
-        let next: { at: number; run: Stop } | undefined;
-        for (const task of tasks) if (!next || task.at < next.at) next = task;
+        let next: Task | undefined;
+        // Finish all ordinary work due at this instant before injecting a recorded input.
+        for (const task of tasks)
+          if (
+            !next ||
+            task.at < next.at ||
+            (task.at === next.at && next.playback && !task.playback)
+          )
+            next = task;
         if (!next || next.at > end) break;
         if (i >= 10000)
           throw new Error("Too many tasks ran in one advance. Check for a timer loop.");
@@ -58,4 +68,5 @@ export function fakeClock(samples: readonly number[] = [0], startMs = 0): FakeCl
       now = Math.max(now, end);
     },
   };
+  return clock;
 }

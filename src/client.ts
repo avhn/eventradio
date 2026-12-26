@@ -27,6 +27,8 @@ export function createClient<const M extends Readonly<Record<string, Source<Inpu
     jobs,
     onError: options.onError,
   };
+  if (options.trace)
+    run.trace = { write: options.trace, ids: new Map(), next: 0, remaining: 524288 };
   const events = Object.create(null) as Record<string, unknown>;
   const status = Object.create(null) as Record<string, Store<Connection>>;
   for (const [name, spec] of entries(sources)) {
@@ -74,6 +76,7 @@ export function createClient<const M extends Readonly<Record<string, Source<Inpu
     run.onError = undefined;
     controller.abort();
     update();
+    run.trace = undefined;
     jobs.clear();
     delete run.guard;
     const stop = detach;

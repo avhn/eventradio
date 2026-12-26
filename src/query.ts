@@ -221,7 +221,15 @@ function group<K extends QueryKey>(
         schedule();
       }
       const first = work.keys().next().value;
-      if (code) first?.host.report(code, first.event, cause, undefined, "Check the query refresh.");
+      if (code)
+        first?.host.report(
+          code,
+          first.event,
+          cause,
+          undefined,
+          first.trace,
+          "Check the query refresh.",
+        );
     }
     const until = clock.now() + 30_000;
     const expired = () => clock.now() >= until;
@@ -251,6 +259,10 @@ function group<K extends QueryKey>(
             .findAll({ queryKey, exact, type: "active", fetchStatus: "fetching" });
           for (const { state, promise } of fetching)
             if (state.data === undefined && promise) call.initial.push(promise);
+        }
+        if (run.trace) {
+          const [first] = work.keys();
+          first!.trace?.("refresh");
         }
         if (active()) {
           cache

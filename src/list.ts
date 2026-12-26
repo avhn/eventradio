@@ -1,4 +1,4 @@
-import type { Lifecycle, Options, Problem, Scope } from "./types.js";
+import type { Lifecycle, Options, Problem, Scope, Trace, TraceEntry } from "./types.js";
 
 export const noop = () => {};
 export type Report = (
@@ -6,6 +6,7 @@ export type Report = (
   event?: string,
   cause?: unknown,
   local?: Options["onError"],
+  trace?: Probe,
   action?: string,
 ) => void;
 
@@ -20,18 +21,77 @@ export interface Run extends Scope {
   depth: number;
   jobs: Set<(wake?: boolean) => void>;
   onError: Options["onError"];
+  trace?:
+    | {
+        write: Trace;
+        ids: Map<object, Map<string | undefined, number>>;
+        next: number;
+        remaining: number;
+      }
+    | undefined;
 }
 
 export function thenable(result: unknown): result is PromiseLike<unknown> {
   return typeof (result as PromiseLike<unknown> | null)?.then === "function";
 }
 
+export type Probe = (code: TraceEntry["code"], distance?: number) => void;
+
+/** Get the key table for one event, creating it only on first use.
+ * @example
+ * const room = keysFor(new Map<string, Map<string | undefined, number>>(), "room");
+ */
+export function keysFor<K, V>(groups: Map<K, Map<string | undefined, V>>, group: K) {
+  let keys = groups.get(group);
+  if (!keys) groups.set(group, (keys = new Map<string | undefined, V>()));
+  return keys;
+}
+
+// Ordinals outlive a subscription, not the session. The key never reaches the hook.
+export function probe(
+  run: Run,
+  source: string,
+  event?: string,
+  group?: object,
+  key?: string,
+): Probe | undefined {
+  if (!run.trace) return;
+  let channel: number | undefined;
+  return (code, distance) => {
+    const log = run.trace;
+    if (!log) return;
+    if (group && !channel) {
+      const ids = keysFor(log.ids, group);
+      channel = ids.get(key);
+      if (!channel) {
+        if (log.next >= 4096 || (log.remaining -= key?.length ?? 0) < 0) return disable();
+        ids.set(key, (channel = ++log.next));
+      }
+    }
+    try {
+      const { write } = log;
+      const result = write({
+        source,
+        code,
+        ...(event && { event, channel: channel! }),
+        ...(distance !== undefined && { distance }),
+      });
+      if (thenable(result)) Promise.resolve(result).catch(disable);
+    } catch {
+      disable();
+    }
+  };
+  function disable() {
+    run.trace = undefined;
+  }
+}
+
 export const asynchronous = "Use a synchronous decoder.";
 
-export function reporter(run: Run, source: string): Report {
+export function reporter(run: Run, source: string, trace?: Probe): Report {
   // Only block a cycle back to this source and handler.
   const reporting = new Set<Options["onError"]>();
-  return (code, event, cause, handler = run.onError, action) => {
+  return (code, event, cause, handler = run.onError, record = trace, action) => {
     if (run.dead || reporting.has(handler)) return;
     const where = event ? `${source}.${event}` : source;
     const hint =
@@ -44,6 +104,8 @@ export function reporter(run: Run, source: string): Report {
         : `${where} reported ${code}. ${action ?? hint}`;
     reporting.add(handler);
     try {
+      record?.(code === "overflow" || code === "refused" ? code : "error");
+      if (run.dead) return;
       const result = handler
         ? handler({ source, ...(event && { event }), code, message, cause })
         : cause === undefined
@@ -73,6 +135,7 @@ export function list(run: Run, report: Report, event?: string) {
     pending = 0;
   function add(handle: (value: unknown) => unknown, error?: Options["onError"]) {
     if (run.dead) return () => false;
+    // A retained stop closes over the number only, not the listener or its reporter.
     const id = ++serial;
     slots.set(id, { id, handle, error });
     return () => !run.dead && slots.delete(id);
@@ -105,10 +168,6 @@ export function list(run: Run, report: Report, event?: string) {
     size: () => slots.size,
     mark,
     flush,
-    send(value?: unknown) {
-      mark();
-      flush(value);
-    },
     clear: () => slots.clear(),
   };
 }

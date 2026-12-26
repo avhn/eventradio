@@ -296,11 +296,66 @@ export type Lifecycle = (controls: {
   readonly wake: Stop;
 }) => Stop;
 
+/** A decision names only the source and event from your configuration, never the data or key.
+ * @example
+ * const opened: TraceEntry = { code: "open", source: "market" };
+ */
+export interface TraceEntry {
+  /** This identifies the decision, not the underlying message or error. */
+  readonly code:
+    | "attempt"
+    | "open"
+    | "down"
+    | "retry"
+    | "refused"
+    | "rebuild"
+    | "join"
+    | "joined"
+    | "leave"
+    | "loss"
+    | "gap"
+    | "buffer"
+    | "duplicate"
+    | "replay"
+    | "expired"
+    | "snapshot"
+    | "restored"
+    | "accept"
+    | "current"
+    | "hint"
+    | "refresh"
+    | "overflow"
+    | "pause"
+    | "resume"
+    | "wake"
+    | "error"
+    | "end";
+  /** This is the source name in the client. Keep private information out of names. */
+  readonly source: string;
+  /** This is the configured event name for a channel decision. */
+  readonly event?: string;
+  /** A session assigns each channel a number instead of exposing its key. */
+  readonly channel?: number;
+  /** This is the difference between dense positions, not the number of missing changes.
+   * A jump from 41 to 43 has distance 2 and one missing change. */
+  readonly distance?: number;
+}
+
+/** Observe decisions synchronously. Throwing disables this hook for the session.
+ * @example
+ * const trace: Trace = entry => console.log(entry.code);
+ */
+export type Trace = (entry: TraceEntry) => void;
+
 /** Configure time, lifecycle and error reporting for a session.
  * @example
  * const options: Options = { onError: problem => console.warn(problem.code) };
  */
 export interface Options {
+  /** Observe decisions without adding listeners or reading event data. To keep channel numbers
+   * stable across subscriptions, the client remembers keys only for recorded decisions.
+   * Tracing stops after 4096 channels or 524288 key characters, without affecting subscriptions. */
+  readonly trace?: Trace;
   /** Replace the wall clock, timers and random draws together. */
   readonly clock?: Clock;
   /** Follow the host's lifecycle independently of calls to pause and resume on the client. */

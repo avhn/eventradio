@@ -4,6 +4,7 @@ import { lazy, startTransition, StrictMode, Suspense, useLayoutEffect, useState 
 import { renderToString } from "react-dom/server";
 import { createClient, keyed, latest, type Channel, type Store } from "eventradio";
 import { local } from "eventradio/local";
+import { ordered } from "eventradio/ordered";
 import { useEvent, useStatus, useValue } from "eventradio/react";
 import { testSource } from "eventradio/testing";
 import { Temperature } from "../examples/react.js";
@@ -399,4 +400,36 @@ test("server rendering and hydration start idle even if another reader already h
     expect(clock.pending()).toBe(0);
   }
   expect(renderToString(<Temperature station="harbor" />)).toContain("unknown");
+});
+
+test("useValue exposes ordered seed and snapshot without a useEvent delivery", async () => {
+  const reply = Promise.withResolvers<number>();
+  const wire = testSource({
+    count: ordered({
+      mode: "dense",
+      decode: Number,
+      position: (n) => n,
+      seed: () => ({ at: 1, state: 11 }),
+      snapshot: () => reply.promise,
+      readSnapshot: (raw) => ({ at: 2, state: Number(raw) }),
+      apply: (n, change) => n + change,
+    }),
+  });
+  const live = createClient({ feed: wire.source }, setup());
+  const count = live.events.feed.count;
+  const seen: number[] = [];
+  const view = renderHook(() => {
+    useEvent(count, (n) => seen.push(n));
+    return [useValue(count), useStatus(count.status).freshness];
+  });
+  act(() => wire.at(0).open());
+  expect(view.result.current).toEqual([{ at: 1, state: 11 }, "stale"]);
+  await act(async () => {
+    reply.resolve(22);
+    await reply.promise;
+  });
+  expect(view.result.current).toEqual([{ at: 2, state: 22 }, "current"]);
+  expect(seen).toEqual([]);
+  view.unmount();
+  live.end();
 });

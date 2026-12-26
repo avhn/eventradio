@@ -1,5 +1,5 @@
 import { handles, closed, type Host } from "./channel.js";
-import { list, reporter, type Run } from "./list.js";
+import { list, probe, reporter, type Run, type Probe } from "./list.js";
 import type { Definition, Plan } from "./rules.js";
 import { delay, settings } from "./time.js";
 import type { Adapter, Attempt, Connection, Link, Online, Sink, Stop } from "./types.js";
@@ -35,6 +35,7 @@ export function hold(attempt: Attempt): Stop {
 }
 
 type Phase = Connection["phase"];
+type Failure = Parameters<Attempt["fail"]>[0] | "timeout" | "adapter";
 export function entries<T>(map: Readonly<Record<string, T>>): [string, T][] {
   return Reflect.ownKeys(map).map((name) => {
     const field = Object.getOwnPropertyDescriptor(map, name)!;
@@ -53,7 +54,8 @@ export function bind(name: string, spec: Definition, run: Run) {
   if ((!owned && adapter?.owner !== "borrowed") || typeof adapter.create !== "function") invalid();
   const policy = settings(name, spec.policy);
   const { clock } = run;
-  const report = reporter(run, name);
+  const trace = probe(run, name);
+  const report = reporter(run, name, trace);
   const watchers = list(run, report);
   const slots: Host["slots"] = new Set();
   const gate: Gate = {
@@ -66,7 +68,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     },
     down(cause) {
       const lost = gate.buffered;
-      retire(wanted() ? "offline" : "idle");
+      retire(wanted() ? "offline" : "idle", "down");
       if (lost) report("loss", undefined, cause);
     },
   };
@@ -98,21 +100,24 @@ export function bind(name: string, spec: Definition, run: Run) {
     retiring = false,
     reconcile = false;
 
-  function terminal() {
-    return closed[snapshot.phase];
-  }
-  function show(phase: Phase, defer = false) {
+  const running = () => !run.dead && !run.paused;
+  const terminal = () => closed[snapshot.phase];
+  function show(phase: Phase, decision?: "attempt" | "open" | "rebuild" | false) {
     const retryAt = phase === "waiting" && !gate.held ? Math.max(localAt, serverAt) : null;
+    const previous = snapshot.phase;
     if (
-      snapshot.phase === phase &&
-      snapshot.ready === ready &&
-      snapshot.failures === failures &&
-      snapshot.retryAt === retryAt
-    )
-      return;
-    snapshot = { phase, ready, failures, retryAt };
-    watchers.mark();
-    if (!defer) watchers.flush();
+      previous !== phase ||
+      snapshot.ready !== ready ||
+      snapshot.failures !== failures ||
+      snapshot.retryAt !== retryAt
+    ) {
+      snapshot = { phase, ready, failures, retryAt };
+      watchers.mark();
+    }
+    if (previous === "paused" && running()) trace?.("resume");
+    if (decision) trace?.(decision);
+    if (decision !== false) watchers.flush();
+    return previous;
   }
   function wanted(held?: boolean) {
     for (const slot of slots) if (slot.wants(held)) return true;
@@ -157,9 +162,6 @@ export function bind(name: string, spec: Definition, run: Run) {
     }
     return running();
   }
-  function running() {
-    return !run.dead && !run.paused;
-  }
   function beat() {
     if (deadline !== Infinity && !explicit) {
       probing = false;
@@ -173,7 +175,7 @@ export function bind(name: string, spec: Definition, run: Run) {
   function rebuild(serial = ready) {
     if (ready !== serial || !owned || !interval || rebuildAt !== Infinity || !running()) return;
     rebuildAt = clock.now() + policy.keepMs;
-    show("rebuilding");
+    show("rebuilding", "rebuild");
     schedule();
   }
   function cleanup(link?: Link) {
@@ -183,27 +185,39 @@ export function bind(name: string, spec: Definition, run: Run) {
       report("adapter", undefined, cause);
     }
   }
-  function retire(phase: Phase, lostAll = false) {
+  function retire(phase: Phase, reason?: Failure | "down") {
+    const invalid = reason === "overflow" || reason === "decode";
     const old = current,
       online = interval,
       previous = link;
-    lostAll ||= !!gate.buffered;
+    const lostAll = invalid || gate.buffered;
     gate.buffered = false;
     interval = join = undefined;
     const detach = phase !== "offline";
     if (detach) current = link = undefined;
     deadline = stable = rebuildAt = Infinity;
-    show(phase, true);
+    const before = show(phase, false);
     // Abort and leave callbacks may request another attempt before the old link has stopped.
     retiring = true;
     const pending: Stop[] = [];
+    const end = terminal();
     for (const slot of slots) {
-      if (phase === "refused" || phase === "ended") pending.push(slot.retire(phase));
+      if (end) pending.push(slot.retire(end.phase));
       else if (slot.wants())
         pending.push(
-          slot.retire("waiting", lostAll || (!!online && slot.health().phase !== "waiting")),
+          slot.retire(
+            "waiting",
+            lostAll || (!!online && slot.health().phase !== "waiting"),
+            invalid,
+          ),
         );
       else if (slot.wants(true)) pending.push(slot.retire("idle"));
+    }
+    if (phase === "paused" && phase !== before) trace?.("pause");
+    if (reason) {
+      trace?.("down");
+      if (reason === "refresh") trace?.("refresh");
+      if (phase === "waiting") trace?.("retry");
     }
     schedule();
     online?.abort();
@@ -217,10 +231,10 @@ export function bind(name: string, spec: Definition, run: Run) {
       update();
     }
   }
-  function fail(reason: Parameters<Attempt["fail"]>[0] | "timeout" | "adapter", cause?: unknown) {
+  function fail(reason: Failure, cause?: unknown) {
     if (!current || !running()) return;
     if (reason === "refused" || reason === "unsupported" || reason === "complete") {
-      retire(reason === "refused" ? "refused" : "ended");
+      retire(reason === "refused" ? "refused" : "ended", reason);
       if (reason !== "complete") report(reason, undefined, cause);
       return;
     }
@@ -232,17 +246,16 @@ export function bind(name: string, spec: Definition, run: Run) {
     localAt = now + (credentials && bypass ? 0 : delay(policy, failures, clock));
     if (credentials) bypass = false;
     serverAt = Math.max(serverAt, now + minimum);
-    retire(wanted() ? "waiting" : "idle", reason === "overflow" || reason === "decode");
+    retire(wanted() ? "waiting" : "idle", reason);
     report(credentials || reason === "retry" ? "transport" : reason, undefined, cause);
   }
   function open(now: number) {
     const attempt = (current = new AbortController());
     deadline = owned ? now + policy.connectTimeoutMs : Infinity;
-    function live() {
-      return attempt === current && check() && attempt === current;
-    }
-    const request: Attempt & { gate: Gate } = {
+    const live = () => attempt === current && check() && attempt === current;
+    const request: Attempt & { gate: Gate; trace: Probe | undefined } = {
       gate,
+      trace,
       signal: attempt.signal,
       clock,
       limits: policy.limits,
@@ -262,9 +275,7 @@ export function bind(name: string, spec: Definition, run: Run) {
       },
       ready(acquire): Online {
         const next = new AbortController();
-        function online() {
-          return next === interval && check() && next === interval;
-        }
+        const online = () => next === interval && check() && next === interval;
         if (!live() || interval) next.abort();
         else {
           interval = next;
@@ -273,7 +284,7 @@ export function bind(name: string, spec: Definition, run: Run) {
           ready++;
           deadline = owned ? last + policy.silenceMs : Infinity;
           stable = failures ? last + policy.stableMs : Infinity;
-          show("open");
+          show("open", "open");
           if (online()) update();
         }
         return {
@@ -292,7 +303,7 @@ export function bind(name: string, spec: Definition, run: Run) {
         };
       },
     };
-    if (snapshot.phase !== "rebuilding") show("connecting");
+    show(snapshot.phase === "rebuilding" ? "rebuilding" : "connecting", "attempt");
     schedule();
     if (!live()) return;
     try {
@@ -336,9 +347,12 @@ export function bind(name: string, spec: Definition, run: Run) {
       watchers.clear();
       gate.held = undefined;
       factory = undefined;
-      return retire("ended");
+      retire("ended");
+      trace?.("end");
+      return;
     }
     if (terminal()) return;
+    if (wake) trace?.("wake");
     // A second signal for this return must not waive a failure caused by the first.
     const now = clock.now();
     const expedite = wake && !current && wanted() && localAt >= now && returnFailure !== now;
@@ -397,12 +411,14 @@ export function bind(name: string, spec: Definition, run: Run) {
   for (const [event, definition] of entries(spec["eventradio.v1.source"])) {
     const keyed = typeof definition === "object" && definition && "key" in definition;
     const rule = (keyed ? definition.rule : definition) as Plan | ((raw: unknown) => unknown);
+    const plan = typeof rule === "function" ? undefined : rule;
+    const decode = typeof rule === "function" ? rule : rule?.decode;
     if (
-      typeof rule !== "function" &&
-      (typeof rule?.decode !== "function" || typeof rule["eventradio.v1.project"] !== "function")
+      typeof decode !== "function" ||
+      (plan && typeof plan["eventradio.v1.project"] !== "function")
     )
       invalid(event);
-    const handle = handles(host, event, rule, !!keyed);
+    const handle = handles(host, event, decode, plan, !!keyed);
     if (keyed) {
       if (typeof definition.key !== "function") invalid(event);
       events[event] = (...args: never[]) => handle(definition.key(...args));

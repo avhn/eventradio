@@ -20,51 +20,37 @@ export function dispatch(
   fault: Fault,
   schedule: Stop,
   publishing: () => boolean,
+  trace: Writer["trace"],
 ) {
   const { clock } = run;
   const controller = new AbortController();
   let queue: (Item | undefined)[] | undefined,
     head = 0,
-    used = 0,
-    count = 0,
     steps = 0;
   let committed = false,
     due = Infinity,
-    expires = Infinity,
     deadline = Infinity,
     expired: Stop = overflow;
   function overflow(): undefined {
     fault("overflow");
   }
-  function charge(bytes: number) {
-    return positive(bytes) && ++count <= limits.count && (used += bytes) <= limits.bytes;
-  }
-  function release(bytes: number) {
-    used -= bytes;
-    if (!--count) expires = Infinity;
-  }
-  function reserve(bytes: number) {
-    if (!live()) return;
-    if (!charge(bytes)) return overflow();
-    if (expires === Infinity) {
-      expires = clock.now() + limits.ageMs;
-      schedule();
-    }
-    return () => {
-      if (bytes) release(bytes);
-      bytes = 0;
-    };
-  }
   const writer: Writer = {
+    trace,
     signal: controller.signal,
     clock,
     limits,
-    live,
+    count: 0,
+    bytes: 0,
+    active: live,
+    live() {
+      if (!live()) return false;
+      if (clock.now() < deadline) return true;
+      expired();
+      return false;
+    },
     lost: fault,
-    reserve,
     publish(state, freshness, change) {
-      if (!live()) return;
-      if (clock.now() >= deadline) return expired();
+      if (!writer.live()) return;
       if (state === undefined) return fault("decode");
       committed = true;
       publish(state, freshness, change);
@@ -80,10 +66,17 @@ export function dispatch(
     expire: Stop = overflow,
   ) {
     if (!live()) return;
-    if (!charge(bytes) || ++steps > limits.count) return overflow();
+    if (
+      !positive(bytes) ||
+      ++steps > limits.count ||
+      ++writer.count > limits.count ||
+      (writer.bytes += bytes) > limits.bytes
+    )
+      return overflow();
     // Only the first arrival owns the drain. Later arrivals share its work limit.
     if (steps > 1 || run.depth >= 32 || publishing()) {
       (queue ??= []).push([raw, bytes, action, until, expire]);
+      trace?.("buffer");
       if (steps === 1) defer();
       return;
     }
@@ -117,11 +110,15 @@ export function dispatch(
           else {
             if (!live()) return;
             if (value === undefined) return fault("decode");
-            project.input(value, writer);
+            if (project.input(value, writer, bytes, until)) bytes = 0;
           }
         }
+        if (bytes) {
+          writer.bytes -= bytes;
+          writer.count--;
+        }
+        if (!queue || head === queue.length) project?.drained?.(writer);
         deadline = Infinity;
-        release(bytes);
         if (!queue || head === queue.length) break;
         if (i === 128) return defer();
         [raw, bytes, action, until, expire] = take();
@@ -137,9 +134,8 @@ export function dispatch(
   return {
     enter,
     writer,
-    due: () => Math.min(due, expires),
+    due: () => due,
     tick(now: number) {
-      if (now >= expires) return overflow();
       if (now < due || !queue || publishing()) return;
       due = Infinity;
       drain(...take());
@@ -148,7 +144,7 @@ export function dispatch(
       queue = undefined;
       controller.abort();
       // The head has already committed when a listener stops itself.
-      return count > Number(committed);
+      return writer.count > Number(committed);
     },
   };
 }

@@ -119,13 +119,14 @@ function recentHints(): Projector {
         recent.delete(id);
         bytes -= hint.audience.length + id.length;
       }
-      if (recent.has(hint.id)) return;
+      if (recent.has(hint.id)) return writer.trace?.("duplicate");
       const size = hint.audience.length + hint.id.length;
       if (recent.size >= limits.count || bytes + size > limits.bytes)
         return writer.lost("overflow");
       bytes += size;
       recent.set(hint.id, now + limits.ageMs);
       writer.publish(hint, "unknown", hint);
+      writer.trace?.("hint");
     },
     stop(reason) {
       if (reason === "end") recent.clear();

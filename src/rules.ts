@@ -1,4 +1,4 @@
-import type { Report } from "./list.js";
+import type { Probe, Report } from "./list.js";
 import type {
   Adapter,
   Checked,
@@ -31,23 +31,41 @@ export type { InputRule, InputEvents };
 
 // A new writer belongs to one uninterrupted period of demand after a join.
 export interface Writer extends Scope {
+  /** Report a projection decision. Publication already records accept and current. */
+  readonly trace?: Probe | undefined;
   readonly limits: Limits;
+  // Include work retained by the projection in the same budget as the input queue.
+  count: number;
+  bytes: number;
+  // A store discards superseded reads before checking the publication deadline.
+  active(): boolean;
   live(): boolean;
   publish(state: unknown, freshness: Health["freshness"], change?: unknown): void;
-  lost(code?: "adapter" | "decode" | "overflow", cause?: unknown): void;
-  reserve(bytes: number): Stop | undefined;
+  lost(code?: "adapter" | "decode" | "overflow" | "refused" | "recovery", cause?: unknown): void;
   run(step: Stop): void;
 }
 
 export interface Projector {
-  input(value: unknown, writer: Writer): void;
-  joined?(writer: Writer, invalidate: Stop): void;
+  // A released key can still have a position that must not be accepted twice.
+  readonly retain?: boolean;
+  readonly limits?: Limits | undefined;
+  // Return true to retain the head and its charge. Settle only after any nested deliveries.
+  input(value: unknown, writer: Writer, bytes: number, until: number): void | true;
+  drained?(writer: Writer): void;
+  joined?(writer: Writer, invalidate: Stop, current: boolean): void;
+  invalid?(): void;
   stop?(reason: "interrupt" | "loss" | "release" | "end"): void;
 }
 
 export interface Plan {
   decode: Decoder<unknown>;
-  "eventradio.v1.project": (key: string | undefined, report: Report) => Projector;
+  "eventradio.v1.project": (
+    key: string | undefined,
+    report: Report,
+    event: string,
+    policy: Required<Policy>,
+    recover: (loss: boolean) => Stop,
+  ) => Projector;
 }
 
 export function projection<T, S>(plan: Plan): Projection<T, S> {

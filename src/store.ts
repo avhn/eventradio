@@ -114,7 +114,7 @@ function watch<R, T, N extends string>(
   function sample() {
     const work = writer!;
     const revision = version;
-    const live = () => work.live() && revision === version;
+    const live = () => work.active() && revision === version;
     try {
       const snapshot = store.getSnapshot();
       if (!live()) return;
@@ -139,6 +139,7 @@ function watch<R, T, N extends string>(
       accepted = revision;
       previous = value;
       work.publish(value, health, change);
+      if (change === undefined) work.trace?.("duplicate");
     } catch (cause) {
       if (live()) work.lost("decode", cause);
     } finally {

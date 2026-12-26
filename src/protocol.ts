@@ -1,6 +1,6 @@
 import type { Gate } from "./source.js";
 import type { Delivery } from "./channel.js";
-import { noop } from "./list.js";
+import { keysFor, noop, type Probe } from "./list.js";
 import { positive, size } from "./time.js";
 import type { Adapter, Attempt, Decision, Online, Route, Sink, Stop } from "./types.js";
 
@@ -140,8 +140,7 @@ export function protocol<F>(
     const route = key === undefined ? { id, event } : { id, event, key };
     const frame = codec.join?.(route);
     if (!active() || sink.signal.aborted) return noop;
-    let keys = routes.get(event);
-    if (!keys) routes.set(event, (keys = new Map<string | undefined, Sink>()));
+    const keys = keysFor(routes, event);
     keys.set(key, sink);
     newest = Math.max(newest, id);
     if (frame === undefined) sink.joined();
@@ -234,6 +233,8 @@ export function protocol<F>(
         }
         if (early.length >= limits.count || incoming > limits.bytes) return overflow();
         early.push({ packet, bytes });
+        // The packet name comes from the wire, not from a configured channel.
+        (attempt as Attempt & { trace?: Probe }).trace?.("buffer");
         return;
       }
       const sink = routes.get(packet.event)?.get(packet.key);

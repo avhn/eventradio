@@ -74,8 +74,10 @@ function reader<S, R>(select: (state: S | undefined) => R) {
   };
 }
 
-/** Subscribe to the latest value. The value is undefined before the first event, on the server
- * and during the first render of hydration.
+/** Subscribe to the latest value. The channel's value is undefined until its first publication.
+ * An ordered channel can publish from a seed or snapshot without delivering an event.
+ * On the server and during the first render of hydration, the hook reads undefined instead.
+ * If you pass a selector, it receives undefined on those renders and can return a fallback.
  *
  * Pass a selector to read just the part you need. React compares results with `Object.is`, so
  * return a primitive or an object that keeps its identity. Sampling slows only this reader,

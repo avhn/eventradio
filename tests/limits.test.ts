@@ -199,8 +199,10 @@ test("a projection can hold an input, replace state without an event, and lose a
   expect(log).toEqual([]);
   wire.emit("n", 1);
   expect(log).toEqual([1]);
-  first.reserve(1);
-  options.clock.advance(5000);
+  first.run(() => {
+    options.clock.jump(5000);
+    first.publish("expired", "current", 2);
+  });
   expect(first.signal.aborted).toBe(true);
   options.clock.advance(125);
   first.publish("late", "current", 9);

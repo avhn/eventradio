@@ -1,5 +1,5 @@
 import { dispatch } from "./dispatch.js";
-import { list, noop, type Report, type Run } from "./list.js";
+import { list, noop, probe, type Probe, type Report, type Run } from "./list.js";
 import type { Plan } from "./rules.js";
 import { delay, type settings } from "./time.js";
 import type {
@@ -46,6 +46,7 @@ type Slot = ReturnType<typeof channel>;
 // Built-in inputs can pass an already checked value or an earlier buffer deadline.
 // Keep these arguments off receive, which an adapter can pass straight to a native API.
 export interface Delivery extends Sink {
+  trace?: Probe | undefined;
   deliver(raw: unknown, bytes?: number, decoded?: boolean, deadline?: number, expire?: Stop): void;
   needed(): boolean;
 }
@@ -55,6 +56,7 @@ interface Identity {
   label: string;
   event: string;
   key: string | undefined;
+  trace?: Probe | undefined;
 }
 
 export function identity(handle: object): Identity {
@@ -63,13 +65,25 @@ export function identity(handle: object): Identity {
 
 // A handle created during render owns no data. Equal keys find the same slot only
 // when watched or acquired. Even a discarded handle can read a later subscription.
-export function handles(host: Host, event: string, rule: Decoder<unknown> | Plan, keyed: boolean) {
+export function handles(
+  host: Host,
+  event: string,
+  decode: Decoder<unknown>,
+  rule: Plan | undefined,
+  keyed: boolean,
+) {
   const { run, scope } = host;
   const slots = new Map<string | undefined, Slot>();
   const label = `${host.name}.${event}`;
   function handle(key?: string): Channel<unknown> {
     if (keyed && typeof key !== "string") throw new TypeError(`${label}: Use a string key.`);
-    const meta = { host, label, event, key };
+    const meta: Identity = {
+      host,
+      label,
+      event,
+      key,
+      trace: probe(run, host.name, event, slots, key),
+    };
     function register(kind: "status" | "value" | "on") {
       return (fn: Handle, options?: Pick<Options, "onError">) => {
         if (kind !== "status") host.check();
@@ -81,7 +95,7 @@ export function handles(host: Host, event: string, rule: Decoder<unknown> | Plan
         }
         if (kind !== "status") host.claim?.(scope, label);
         if (!slot) {
-          slot = channel(host, event, key, rule, () => {
+          slot = channel(meta, decode, rule, () => {
             if (slots.delete(key) && keyed) host.keys--;
           });
           if (keyed) host.keys++;
@@ -112,16 +126,23 @@ export function handles(host: Host, event: string, rule: Decoder<unknown> | Plan
 }
 
 function channel(
-  host: Host,
-  event: string,
-  key: string | undefined,
-  rule: Decoder<unknown> | Plan,
+  { host, event, key, trace }: Identity,
+  decode: Decoder<unknown>,
+  rule: Plan | undefined,
   remove: Stop,
 ) {
-  const { run, policy, report } = host;
+  const { run, policy } = host;
+  const report: Report = trace
+    ? (code, name, cause, local) => host.report(code, name, cause, local, trace)
+    : host.report;
   const { clock } = run;
-  const plan = typeof rule === "function" ? undefined : rule["eventradio.v1.project"](key, report);
-  const decode = typeof rule === "function" ? rule : rule.decode;
+  const plan = rule?.["eventradio.v1.project"](key, report, event, policy, (loss) => {
+    set("recovering", "stale", loss);
+    if (!loss) confirm();
+    return notify;
+  });
+  const limits = plan?.limits ?? policy.limits;
+  const earlier = policy.limits.ageMs - limits.ageMs;
   const listeners = {
     on: list(run, report, event),
     value: list(run, report, event),
@@ -148,6 +169,7 @@ function channel(
       losses: health.losses + Number(loss),
     };
     listeners.status.mark();
+    return freshness === "current";
   }
   function assign(state: unknown) {
     if (!Object.is(value, state)) listeners.value.mark();
@@ -155,10 +177,15 @@ function channel(
   }
   // A listener can change either cell, even while that cell's readers are running.
   // Coalesce to the latest commit and keep its registration ceiling.
-  function notify(change?: unknown) {
+  function notify(change?: unknown, current = false) {
     if (publishing) return;
     publishing = true;
-    if (change !== undefined) listeners.on.send(change);
+    if (change !== undefined) {
+      listeners.on.mark();
+      trace?.("accept");
+    }
+    if (current && health.freshness === "current") trace?.("current");
+    if (change !== undefined) listeners.on.flush(change);
     while (listeners.value.flush() || listeners.status.flush()) {
       // Either walk can change the other cell.
     }
@@ -171,24 +198,27 @@ function channel(
         !listeners.status.size() &&
         !demand &&
         health.phase === "idle" &&
-        !plan?.stop)
+        !plan?.retain)
     ) {
       host.slots.delete(slot);
       remove();
     }
   }
   // Commit losses for all the affected channels before the first abort, leave or notification.
-  function retire(phase: Phase, loss = false) {
+  function retire(phase: Phase, loss = false, invalid = false) {
     const old = lease,
       stop = release,
       previous = work;
     lease = release = work = undefined;
+    if (invalid) plan?.invalid?.();
     joining = hold = Infinity;
     const erase = phase !== "waiting";
     if (erase) assign(undefined);
     set(phase, erase ? "unknown" : loss ? "stale" : health.freshness, loss);
     drop();
     return () => {
+      if (old) trace?.("leave");
+      if (loss) trace?.("loss");
       previous?.stop();
       old?.abort();
       stop?.();
@@ -203,45 +233,64 @@ function channel(
     const denied = code === "refused";
     const uncertain = joining !== Infinity && !denied && host.ready();
     if (!denied) retry = clock.now() + delay(policy, ++failures, clock);
-    retire(denied ? "refused" : demand ? "waiting" : "idle", !denied)();
+    retire(denied ? "refused" : demand ? "waiting" : "idle", !denied, true)();
+    if (!denied) trace?.("retry");
     report(code, event, cause);
     if (uncertain) host.rebuild(uncertain);
     host.update();
   }
+  // Ordered joins initialize their projection inside the gate. Wait for that barrier
+  // before calling a hook that can immediately deliver another packet.
+  let pending: Probe | undefined;
+  function confirm() {
+    const ack = pending;
+    pending = undefined;
+    ack?.("joined");
+  }
   function start() {
-    if (!demand || work || health.phase !== "active") return;
+    if (!demand || work || !lease || joining !== Infinity) return;
     const next: ReturnType<typeof dispatch> = dispatch(
       run,
-      policy.limits,
+      limits,
       decode,
       plan,
       () => work === next && host.check() && work === next,
       (state, freshness, change) => {
         failures = 0;
+        const recovering = health.phase === "recovering";
         assign(state);
-        set("active", freshness);
-        notify(change);
+        const current = set(freshness === "stale" ? health.phase : "active", freshness);
+        notify(change, current);
+        if (recovering && current) host.schedule();
       },
       (code = "loss", cause) => {
         if (work === next) fault(code, cause);
       },
       host.schedule,
       () => publishing,
+      trace,
     );
     work = next;
+    if (!plan?.drained) confirm();
+    if (work !== next) return;
     // A store can still change during keepMs. Only this lease may withdraw its proof.
     const joined = lease;
-    plan?.joined?.(next.writer, () => {
-      if (lease === joined && health.freshness === "current") {
-        set(health.phase, "stale");
-        notify();
-      }
-    });
+    plan?.joined?.(
+      next.writer,
+      () => {
+        if (lease === joined && health.freshness === "current") {
+          set(health.phase, "stale");
+          notify();
+        }
+      },
+      health.freshness === "current",
+    );
   }
   function interrupt() {
     if (skipped) return;
     skipped = true;
     set(health.phase, "stale", true);
+    trace?.("loss");
     notify();
   }
   function acquire(join: Join) {
@@ -268,11 +317,19 @@ function channel(
       const settle = host.beat();
       if (joining !== Infinity) fault("loss");
       else if (!demand) interrupt();
-      else work?.enter(raw, bytes, decoded, deadline, expire);
+      else {
+        // Both limits run from first receipt, including time spent waiting for readiness.
+        if (deadline !== undefined && earlier > 0) {
+          deadline -= earlier;
+          expire = undefined;
+        }
+        work?.enter(raw, bytes, decoded, deadline, expire);
+      }
       settle?.();
     }
     const sink: Delivery = {
       id: ++run.ticket,
+      trace,
       event,
       ...(key !== undefined && { key }),
       signal: current.signal,
@@ -289,7 +346,9 @@ function channel(
         if (!live() || joining === Infinity) return;
         joining = Infinity;
         set("active");
+        pending = trace;
         start();
+        confirm();
         notify();
         host.schedule();
       },
@@ -301,6 +360,7 @@ function channel(
       },
     };
     set("joining");
+    trace?.("join");
     notify();
     if (!live()) return;
     try {
@@ -360,7 +420,7 @@ function channel(
           const old = work;
           work = undefined;
           hold = host.connected() ? clock.now() + policy.keepMs : -Infinity;
-          if (old?.stop()) interrupt();
+          if (old?.stop() || health.phase === "recovering") interrupt();
           plan?.stop?.("interrupt");
           host.update();
         }
