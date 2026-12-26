@@ -32,7 +32,8 @@ function follow<H extends object, V>(
     (scope as { detached?: boolean }).detached ?? !(scope as { subs?: unknown }).subs;
   const component = owner
     ? scope === owner.scope || !detached
-    : (vue as { useInstanceInfo?: () => unknown }).useInstanceInfo?.();
+    : // Check the export before looking it up. This lets bundlers drop the lookup on Vue 3.3 and 3.5.
+      "useInstanceInfo" in vue && (Reflect.get(vue, "useInstanceInfo") as () => unknown)();
   let active = !component;
   let current: Target<H, V> | undefined;
   // Null suspends the binding. An absent input instead publishes an empty snapshot.
