@@ -565,6 +565,42 @@ button.primary:not([aria-disabled="true"]):hover {
   gap: 8px;
 }
 
+/* The server and the client share one event map */
+#server {
+  margin-top: 48px;
+}
+#server h2 {
+  margin-bottom: 8px;
+}
+#server > p {
+  max-width: 72ch;
+  color: var(--er-soft);
+}
+.files {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 18px;
+}
+.files figure {
+  margin: 0;
+  background: var(--er-surface);
+  border: 1px solid var(--er-line);
+  border-radius: 20px;
+}
+.files figure:first-child {
+  grid-column: 1 / -1;
+}
+.files figcaption {
+  padding: 12px 18px 0;
+  color: var(--er-soft);
+  font-size: 13px;
+}
+.files pre {
+  padding: 10px 18px 16px;
+  font-size: 12.5px;
+}
+
 /* Code and measured results */
 .details {
   display: grid;
@@ -873,7 +909,8 @@ td {
     width: min(100% - 40px, 860px);
   }
   .intro,
-  .details {
+  .details,
+  .files {
     grid-template-columns: 100%;
   }
   .panels > * {

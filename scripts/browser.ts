@@ -144,6 +144,44 @@ async function code(page: Page) {
   );
 }
 
+// The page ships these three files as they are. They work without JavaScript.
+async function serverSide(browser: Browser) {
+  const page = await open(browser, "light", 390, false);
+  await page.goto(site.url);
+  const section = page.locator("#server");
+  const names = ["events.ts", "hub.ts", "client.ts"];
+  const blocks = section.locator("figure code");
+  check((await blocks.count()) === names.length, "The server section is missing a file.");
+  for (const [i, file] of names.entries()) {
+    const expected = await Bun.file(join(root, "site", file)).text();
+    check((await blocks.nth(i).textContent()) === expected, `${file} differs from its source.`);
+  }
+  check(
+    (await section.getByRole("link", { name: "Read about the server" }).getAttribute("href")) ===
+      "./server.html",
+    "The server section must link to its document.",
+  );
+  async function places() {
+    const figures = section.locator("figure");
+    const [hub, client] = await Promise.all([
+      figures.nth(1).boundingBox(),
+      figures.nth(2).boundingBox(),
+    ]);
+    check(hub && client, "The server or the client is not visible.");
+    return { hub, client };
+  }
+  await fits(page, [320, 390], false);
+  const phone = await places();
+  check(phone.client.y >= phone.hub.y + phone.hub.height, "A phone must stack the two files.");
+  await fits(page, [920, 1280, 1920], false);
+  const wide = await places();
+  check(
+    wide.client.y === wide.hub.y && wide.client.x > wide.hub.x + wide.hub.width,
+    "A wide screen must show the server beside the client.",
+  );
+  await page.close();
+}
+
 async function withoutScripts(browser: Browser) {
   const page = await open(browser, "dark", 320, false);
   await page.goto(site.url);
@@ -660,6 +698,7 @@ try {
     await sharing(browser);
     await sharing(browser, "locks");
     await sharing(browser, "BroadcastChannel");
+    await serverSide(browser);
     await documents(browser, links);
     check(errors.length === 0, errors.join("\n"));
     console.log(

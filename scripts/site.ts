@@ -86,6 +86,22 @@ async function tabs() {
     <div class="example-panels">${panels.join("")}</div>`;
 }
 
+async function files() {
+  const examples = [
+    ["Shared event map", "events.ts"],
+    ["Server", "hub.ts"],
+    ["Client", "client.ts"],
+  ] as const;
+  const figures = await Promise.all(
+    examples.map(async ([label, file]) => {
+      const code = await read(`site/${file}`);
+      const html = highlight(Bun.markdown.html(`\`\`\`ts\n${code}\`\`\``));
+      return `<figure><figcaption>${label}: ${file}</figcaption>${html}</figure>`;
+    }),
+  );
+  return figures.join("");
+}
+
 async function numbers() {
   // The size check keeps this table equal to the build.
   const size = /^\| `eventradio`\s*\|\s*(\d+) bytes/m.exec(await read("README.md"))?.[1];
@@ -179,6 +195,7 @@ const home = new HTMLRewriter()
   .on("#demo", replace(renderToString(createElement(Demo, { initial: session("Ada") }))))
   .on(".example", replace(await tabs()))
   .on("#numbers", replace(await numbers()))
+  .on(".files", replace(await files()))
   .transform(template.replace("./main.tsx", "./main.js"));
 await write("index.html", home);
 
