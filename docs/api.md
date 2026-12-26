@@ -5,18 +5,22 @@ These are the exports of each entry point. The descriptions come from the commen
 - `eventradio`: [`createClient`](#createclient), [`source`](#source), [`keyed`](#keyed), [`latest`](#latest), [`sampled`](#sampled), [`Stop`](#stop), [`Clock`](#clock), [`Limits`](#limits), [`Scope`](#scope), [`Session`](#session), [`Store`](#store), [`Connection`](#connection), [`Health`](#health), [`Channel`](#channel), [`Decoder`](#decoder), [`Safe`](#safe), [`Valid`](#valid), [`Projection`](#projection), [`Rule`](#rule), [`Keyed`](#keyed-type), [`Events`](#events), [`Checked`](#checked), [`Payload`](#payload), [`Source`](#source-type), [`Policy`](#policy), [`Problem`](#problem), [`Lifecycle`](#lifecycle), [`TraceEntry`](#traceentry), [`Trace`](#trace), [`Options`](#options), [`Client`](#client), [`Route`](#route), [`Sink`](#sink), [`Online`](#online), [`Decision`](#decision), [`Failure`](#failure), [`Attempt`](#attempt), [`Link`](#link), [`Adapter`](#adapter)
 - `eventradio/devtools`: [`mountPanel`](#mountpanel), [`panelPlugin`](#panelplugin), [`PanelOptions`](#paneloptions)
 - `eventradio/angular`: [`injectEvent`](#injectevent), [`injectStatus`](#injectstatus), [`injectValue`](#injectvalue)
+- `eventradio/graphql`: [`subscription`](#subscription), [`graphql`](#graphql), [`GraphQLOptions`](#graphqloptions)
 - `eventradio/local`: [`local`](#local)
 - `eventradio/mcp`: [`serveTrace`](#servetrace)
 - `eventradio/ordered`: [`ordered`](#ordered), [`Position`](#position), [`Snapshot`](#snapshot), [`Recovery`](#recovery), [`Replay`](#replay-type), [`Order`](#order)
+- `eventradio/phoenix`: [`phoenix`](#phoenix), [`PhoenixOptions`](#phoenixoptions)
 - `eventradio/poll`: [`poll`](#poll), [`PollRequest`](#pollrequest), [`Answer`](#answer), [`PollOptions`](#polloptions)
 - `eventradio/push`: [`serviceWorker`](#serviceworker), [`push`](#push), [`Hint`](#hint)
 - `eventradio/push/worker`: [`handlePush`](#handlepush), [`forwardPush`](#forwardpush), [`PushInput`](#pushinput), [`PushClients`](#pushclients)
+- `eventradio/pusher`: [`pusher`](#pusher), [`PusherOptions`](#pusheroptions)
 - `eventradio/query`: [`refetch`](#refetch), [`QueryKey`](#querykey), [`QueryClient`](#queryclient)
 - `eventradio/react`: [`useEvent`](#useevent), [`useStatus`](#usestatus), [`useValue`](#usevalue)
 - `eventradio/resume`: [`page`](#page), [`native`](#native), [`NativeState`](#nativestate)
 - `eventradio/schema`: [`schema`](#schema)
 - `eventradio/server`: [`createHub`](#createhub), [`HubMemory`](#hubmemory), [`HubReply`](#hubreply), [`HubStore`](#hubstore), [`HistoryOptions`](#historyoptions), [`ServerData`](#serverdata), [`ServerPosition`](#serverposition), [`HubSocket`](#hubsocket), [`HubConnection`](#hubconnection), [`HubOptions`](#huboptions), [`Hub`](#hub)
 - `eventradio/server/sse`: [`createStream`](#createstream), [`StreamEntry`](#streamentry), [`StreamStore`](#streamstore), [`StreamServerOptions`](#streamserveroptions), [`Stream`](#stream)
+- `eventradio/signalr`: [`signalR`](#signalr), [`HubCall`](#hubcall), [`SignalROptions`](#signalroptions)
 - `eventradio/socket-io`: [`socketIO`](#socketio), [`SocketFrame`](#socketframe), [`SocketProtocol`](#socketprotocol), [`Socket`](#socket), [`SocketIOOptions`](#socketiooptions)
 - `eventradio/solid`: [`createEvent`](#createevent), [`createStatus`](#createstatus), [`createValue`](#createvalue)
 - `eventradio/sse`: [`sse`](#sse), [`StreamFetch`](#streamfetch), [`StreamPlan`](#streamplan), [`StreamOptions`](#streamoptions)
@@ -570,7 +574,7 @@ interface Policy {
   readonly retryMinMs?: number;
   /** Stop doubling the retry delay here. The default is 30000. */
   readonly retryMaxMs?: number;
-  /** By default each queue allows 256 items, 256 KiB and 5000 milliseconds. */
+  /** By default each queue allows 4096 items, 256 KiB and 5000 milliseconds. */
   readonly limits?: Limits;
   /** Limit the event name and key pairs kept by this source. The default is 4096. */
   readonly maxKeys?: number;
@@ -1144,6 +1148,177 @@ function watchLast(quote: Channel<{ last: number }>) {
 }
 ```
 
+## `eventradio/graphql`
+
+### `subscription`
+
+Use one subscription operation per document. A variables function gives it a string key. For a generated TypedDocumentNode, pass `print` from `graphql`. This works even when the node has no source location. The document gives the types, not a runtime check. Pass a decoder to validate or transform the data, or `latest` for a complete replacement.
+
+```ts
+type Subscription<R> = {
+  /** Send this subscription text on each join. */
+  readonly query: string;
+  /** Apply this event rule to the result data. */
+  readonly rule: R;
+} & (R extends Rule
+  ? {
+      /** A fixed subscription has no key or variables. */
+      readonly variables?: never;
+    }
+  : {
+      /** Derive the variables from the channel key. */
+      readonly variables: (key: string) => object;
+    });
+
+type Inputs<V, Mode extends "keyed" | "fixed"> = Mode extends "keyed"
+  ? {
+      /** Turn each channel key into the variables for that operation. */
+      readonly variables: (key: string) => V;
+    }
+  : Record<string, never> extends V
+    ? {
+        /** Omit variables to share one unkeyed subscription. */
+        readonly variables?: never;
+      }
+    : never;
+
+type Settings<Q, R extends Rule | undefined = undefined> = (Q extends string
+  ? unknown
+  : {
+      /** Pass the document printer from your GraphQL client. */
+      readonly print: (document: Q) => string;
+    }) &
+  ([R] extends [undefined]
+    ? {
+        /** Omit the decoder only when you trust the server's declared types. */
+        readonly decode?: never;
+      }
+    : {
+        /** Check the data of each result and return the event. */
+        readonly decode: R & Valid<Payload<R>>;
+      });
+
+type Fields = Readonly<Record<string, unknown>>;
+
+type Variables<Q> = Q extends {
+  readonly __apiType?: (variables: infer V) => unknown;
+}
+  ? V & object
+  : Fields;
+
+type Data<Q> = Q extends {
+  readonly __apiType?: (variables: never) => infer T;
+}
+  ? Safe<T>
+  : unknown;
+
+type Document = {
+  /** This is a GraphQL document node. */
+  readonly kind: "Document";
+};
+
+declare function subscription<Q extends Document>(
+  document: Q,
+  options: Settings<NoInfer<Q>> & Inputs<Variables<NoInfer<Q>>, "keyed">,
+): Subscription<Keyed<[string], Decoder<Data<Q>>>>;
+declare function subscription<Q extends Document>(
+  document: Q,
+  options: Settings<NoInfer<Q>> & Inputs<Variables<NoInfer<Q>>, "fixed">,
+): Subscription<Decoder<Data<Q>>>;
+declare function subscription<Q extends string | Document, R extends Rule>(
+  document: Q,
+  options: Settings<NoInfer<Q>, R> & Inputs<Variables<NoInfer<Q>>, "keyed">,
+): Subscription<Keyed<[string], R>>;
+declare function subscription<Q extends string | Document, R extends Rule>(
+  document: Q,
+  options: Settings<NoInfer<Q>, R> & Inputs<Variables<NoInfer<Q>>, "fixed">,
+): Subscription<R>;
+```
+
+Example:
+
+```ts
+import { subscription } from "eventradio/graphql";
+
+const ticks = subscription("subscription { ticks }", { decode: (raw) => raw });
+```
+
+Example:
+
+```ts
+import { subscription } from "eventradio/graphql";
+
+const room = subscription("subscription ($id: ID!) { room(id: $id) }", {
+  variables: (id) => ({ id }),
+  decode: (raw) => raw,
+});
+```
+
+### `graphql`
+
+Share one graphql-transport-ws socket across subscriptions. Keep queries and mutations in your query client. Use a listener to update its cache or invalidate a query when data arrives. Subscriptions start after connection_ack. There is no separate acknowledgement for a join. A next result with errors marks coverage stale and reports the errors to the client's onError. The decoder still receives any non-null data. Use `latest` only if the decoder can verify a complete value even from a partial result. An error message refuses just its channel. A complete message ends that channel without retry.
+
+```ts
+type Rules<E extends Operations> = {
+  readonly [K in keyof E]: E[K]["rule"];
+};
+
+type Operations = Readonly<
+  Record<string, Subscription<Rule> | Subscription<Keyed<[string], Rule>>>
+>;
+
+declare function graphql<const E extends Operations>(
+  url: string,
+  events: E & {
+    readonly [K in keyof E]: Valid<Payload<E[K]["rule"]>>;
+  },
+  options?: GraphQLOptions,
+): Source<Rules<E>>;
+```
+
+Example:
+
+```ts
+import { createClient } from "eventradio";
+import { subscription, graphql } from "eventradio/graphql";
+
+const feed = graphql("wss://example.org/graphql", {
+  ticks: subscription("subscription { ticks }", { decode: (raw) => raw }),
+});
+const live = createClient({ feed });
+const stop = live.events.feed.ticks.on(console.log);
+```
+
+### `GraphQLOptions`
+
+Authenticate each socket and choose how to handle a server close. The default follows graphql-ws fatal codes and also stops on 4403 (forbidden). Override 4403 only if your server uses it for token expiry. Return `refused` when access cannot be renewed.
+
+```ts
+interface GraphQLOptions extends Omit<SocketOptions, "protocol" | "ping" | "close"> {
+  /** Provide the connection_init payload on each attempt. Return "refused" to stop. */
+  readonly connectionParams?: (
+    request: Pick<Attempt, "signal" | "refresh">,
+  ) => Fields | "refused" | PromiseLike<Fields | "refused">;
+  /** Return nothing to keep the default for this code. A missing code or 1006 always retries. */
+  readonly close?: (code: number) => Decision | undefined;
+  /** Send a ping this often and require a pong within answerTimeoutMs. */
+  readonly heartbeatMs?: number;
+}
+```
+
+Example:
+
+```ts
+import { type GraphQLOptions } from "eventradio/graphql";
+
+declare function token(refresh: boolean): Promise<string>;
+const options: GraphQLOptions = {
+  connectionParams: async ({ refresh }) => ({ token: await token(refresh) }),
+  close: (code) => (code === 4403 ? "refresh" : undefined),
+  heartbeatMs: 15000,
+};
+```
+
 ## `eventradio/local`
 
 ### `local`
@@ -1407,6 +1582,82 @@ const visits = ordered({
   readSnapshot: (raw) => ({ at: { epoch: 1, seq: Number(raw) }, state: Number(raw) }),
   apply: (total) => total + 1,
 });
+```
+
+## `eventradio/phoenix`
+
+### `phoenix`
+
+Receive Phoenix Channels messages. Give the full WebSocket URL with vsn=2.0.0. Use wire event names and the topic as the key. For presence, listen for presence_state and presence_diff. The decoder receives the payload of each message, not a merged list.
+
+Topics starting with `realtime:` use Supabase Realtime. The decoder receives the full broadcast or postgres_changes payload. Put all requested filters in config.postgres_changes. Identical filters share a binding. A change must match a confirmed binding's operation and any schema and table named in the change. Listen for system messages to see database subscription errors. The server can retry those while broadcasts continue.
+
+A heartbeat needs a matching answer within answerTimeoutMs. The interval is 25000 ms. A crash retries the whole topic together. An unmatched topic or permission denial erases its values and stops all its events for this login. A final system message still reaches listeners but is not cached. Other join errors back off unless joinError says otherwise. A clean channel close ends that topic. A socket close retries unless close says otherwise. An expired Realtime token asks the endpoint for fresh credentials before rejoining.
+
+```ts
+declare function phoenix<const E extends Events>(
+  endpoint: Parameters<typeof webSocket>[0],
+  events: Checked<E>,
+  options?: PhoenixOptions,
+): Source<E>;
+```
+
+Example:
+
+```ts
+import { createClient, keyed } from "eventradio";
+import { phoenix } from "eventradio/phoenix";
+
+const chat = phoenix("wss://example.org/socket/websocket?vsn=2.0.0", { line: keyed(String) });
+const live = createClient({ chat });
+live.events.chat.line("room:lobby").on(console.log);
+```
+
+Example:
+
+```ts
+import { createClient } from "eventradio";
+import { phoenix } from "eventradio/phoenix";
+
+declare function readChange(raw: unknown): { text: string };
+const db = phoenix(
+  "wss://db.example/realtime/v1/websocket?apikey=public&vsn=2.0.0",
+  { postgres_changes: readChange },
+  {
+    topic: "realtime:notes",
+    params: () => ({
+      config: { postgres_changes: [{ event: "INSERT", schema: "public", table: "notes" }] },
+    }),
+  },
+);
+const live = createClient({ db });
+live.events.db.postgres_changes.on((change) => console.log(change.text));
+```
+
+### `PhoenixOptions`
+
+Use the key as the Phoenix topic. Events on one topic share a join and its parameters.
+
+```ts
+interface PhoenixOptions extends Omit<SocketOptions, "protocol" | "ping" | "silenceMs"> {
+  /** Join this topic for unkeyed events. The default is the event name. */
+  readonly topic?: string;
+  /** Return the join payload for each new subscription, including after reconnecting.
+   * For Supabase Realtime, include config and the current access_token here. Throw to retry
+   * just this topic. */
+  readonly params?: (topic: string) => Readonly<Record<string, unknown>>;
+  /** Classify a rejected join instead of using the default rules. Return "refused" or "retry"
+   * for this topic only. Return "refresh" or "now" to reconnect with new credentials. */
+  readonly joinError?: (response: unknown, topic: string) => Decision;
+}
+```
+
+Example:
+
+```ts
+import { type PhoenixOptions } from "eventradio/phoenix";
+
+const options: PhoenixOptions = { topic: "room:lobby", params: () => ({ limit: 20 }) };
 ```
 
 ## `eventradio/poll`
@@ -1722,6 +1973,84 @@ import { type PushClients } from "eventradio/push/worker";
 
 const windows = (clients: PushClients) =>
   clients.matchAll({ type: "window", includeUncontrolled: true });
+```
+
+## `eventradio/pusher`
+
+### `pusher`
+
+Receive Pusher Channels protocol 7 events. Laravel Reverb and Soketi serve this protocol too. Give the socket URL through `/app/KEY`. Use wire event names and the channel name as the key. Events on the same channel share one subscription. For a presence roster and its changes, listen for pusher_internal:subscription_succeeded, pusher_internal:member_added and pusher_internal:member_removed. Encrypted channels are not supported.
+
+A close from 4000 to 4099 stops retries, except that 4000 upgrades ws to wss once. Codes from 4100 to 4199 wait at least a second. Codes from 4200 to 4299 request an immediate retry. Repeated failures still back off until the connection is stable. The shorter of silenceMs (120000 by default) and the server's activity timeout determines when to ping. Any message within answerTimeoutMs (30000 by default) answers the ping.
+
+```ts
+declare function pusher<const E extends Events>(
+  endpoint: string,
+  events: Checked<E>,
+  options?: PusherOptions,
+): Source<E>;
+```
+
+Example:
+
+```ts
+import { createClient, keyed } from "eventradio";
+import { pusher } from "eventradio/pusher";
+
+const feed = pusher("wss://example.org/app/key", { price: keyed(Number) });
+const live = createClient({ feed });
+live.events.feed.price("stocks").on(console.log);
+```
+
+### `PusherOptions`
+
+Ask your server for signatures. Never put an app secret in the client. Return "refresh" for an expired login and "refused" for a permanent denial. Throw for a temporary failure.
+
+```ts
+type Result<T> = T | "refused" | "refresh" | PromiseLike<T | "refused" | "refresh">;
+
+type Credentials = {
+  /** Sign the request for this connection, not the previous one. */
+  readonly socketId: string;
+  /** Cancel the request when it is no longer needed. */
+  readonly signal: AbortSignal;
+  /** Refresh the login before signing this request. Other signers wait for this one. */
+  readonly refresh: boolean;
+};
+
+interface PusherOptions extends Omit<SocketOptions, "protocol" | "ping" | "close"> {
+  /** Use this channel for unkeyed events. The default is the event's name. */
+  readonly channel?: string;
+  /** Sign in the user on each connection before joining any channels. */
+  readonly signIn?: (request: Credentials) => Result<{
+    /** Return the signature from the user authentication endpoint. */
+    readonly auth: string;
+    /** Keep the signed JSON string, including the user's string id, unchanged. */
+    readonly user_data: string;
+  }>;
+  /** Authorize each private or presence channel once per subscription, including after reconnects.
+   * Return "refused" to stop just this channel. Throw to retry it. Return "refresh" to reconnect
+   * with fresh credentials for all channels. */
+  readonly authorize?: (
+    request: Credentials & {
+      /** Send this full channel name, including the prefix, to your server. */
+      readonly channel: string;
+    },
+  ) => Result<{
+    /** Return the signature for the channel and socket id. */
+    readonly auth: string;
+    /** For presence, return the signed JSON string containing user_id or use signIn. */
+    readonly channel_data?: string;
+  }>;
+}
+```
+
+Example:
+
+```ts
+import { type PusherOptions } from "eventradio/pusher";
+
+const options: PusherOptions = { channel: "news", silenceMs: 30000 };
 ```
 
 ## `eventradio/query`
@@ -2657,6 +2986,98 @@ Example:
 import { type Stream } from "eventradio/server/sse";
 
 const send = (stream: Stream<{ note: string }>) => stream.publish("note", "Ready");
+```
+
+## `eventradio/signalr`
+
+### `signalR`
+
+Connect directly to an ASP.NET Core SignalR hub over WebSockets with JSON protocol version 1. This skips negotiation. It does not support Azure SignalR redirects or stateful reconnect. Each new connection asks for the channels again. By default, 30000 milliseconds of silence triggers a retry. A hub close stops retries unless the server sets allowReconnect to true. Use close to classify WebSocket codes, not hub messages.
+
+Match the target name exactly. Send notifications without an invocation id. For keyed events, send the key as the first argument. A single remaining argument goes to the decoder as is. Otherwise it receives the argument list. A stream takes only items with its invocation id.
+
+```ts
+declare function signalR<const E extends Events>(
+  url: string,
+  events: Checked<E>,
+  options?: SignalROptions,
+): Source<E>;
+```
+
+Example:
+
+```ts
+import { keyed } from "eventradio";
+import { signalR } from "eventradio/signalr";
+
+const prices = signalR(
+  "https://example.org/prices",
+  { Quote: keyed(Number) },
+  {
+    join: ({ key }) => ({ target: "Prices", arguments: [key], stream: true }),
+  },
+);
+```
+
+### `HubCall`
+
+Call a hub method with positional arguments.
+
+```ts
+interface HubCall {
+  /** Name a method on the hub. */
+  readonly target: string;
+  /** Send these values in order. The default is an empty list. */
+  readonly arguments?: readonly unknown[];
+}
+```
+
+Example:
+
+```ts
+import { type HubCall } from "eventradio/signalr";
+
+const call: HubCall = { target: "Join", arguments: ["red"] };
+```
+
+### `SignalROptions`
+
+Choose how to sign in, join groups and start server streams.
+
+```ts
+interface SignalROptions
+  extends Omit<Policy, "answerTimeoutMs">, Pick<SocketOptions, "make" | "close"> {
+  /** Supply a short-lived token for the access_token query parameter on every attempt.
+   * Use a secure URL and keep query strings out of logs. Return null to refuse the connection. */
+  readonly accessToken?: (
+    request: Pick<Attempt, "signal" | "refresh">,
+  ) => string | null | PromiseLike<string | null>;
+  /** Call a method and wait for its completion. Values that the hub sends before that are
+   * kept in order and delivered after it. A completion with an error refuses only this
+   * channel. Return nothing for unsolicited broadcasts. */
+  readonly join?: (route: Route) =>
+    | (HubCall & {
+        /** Start a server stream instead. It becomes active on send and ends on completion. */
+        readonly stream?: boolean;
+      })
+    | undefined;
+  /** Call this method to leave a group. A new join for the same channel waits for its
+   * completion. Without it, leaving a group reconnects. Streams always send a cancellation. */
+  readonly leave?: (route: Route) => HubCall | undefined;
+  /** Send a ping this often in milliseconds. The default is 15000. */
+  readonly keepAliveMs?: number;
+}
+```
+
+Example:
+
+```ts
+import { type SignalROptions } from "eventradio/signalr";
+
+const options: SignalROptions = {
+  join: ({ key }) => ({ target: "Join", arguments: [key] }),
+  leave: ({ key }) => ({ target: "Leave", arguments: [key] }),
+};
 ```
 
 ## `eventradio/socket-io`

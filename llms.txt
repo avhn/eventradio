@@ -9,6 +9,10 @@ Receive typed live events in a TypeScript app, and send them from your server. S
 | `eventradio` | `createClient`, `keyed`, `latest`, `sampled`, `source`, `Lifecycle`, `Trace`, `TraceEntry` and the other core types |
 | `eventradio/websocket` | `webSocket`, `channels`, `Protocol`, `Packet` |
 | `eventradio/socket-io` | `socketIO`, `SocketProtocol`, `SocketFrame` |
+| `eventradio/graphql` | `graphql`, `subscription`, `GraphQLOptions` |
+| `eventradio/phoenix` | `phoenix`, `PhoenixOptions` |
+| `eventradio/pusher` | `pusher`, `PusherOptions` |
+| `eventradio/signalr` | `signalR`, `SignalROptions`, `HubCall` |
 | `eventradio/sse` | `sse`, `StreamFetch` |
 | `eventradio/poll` | `poll`, `PollRequest`, `Answer` |
 | `eventradio/resume` | `page`, `native` |
@@ -34,7 +38,7 @@ Receive typed live events in a TypeScript app, and send them from your server. S
 | `eventradio/testing` | `fakeClock`, `testSource`, `record`, `replay`, `faults`, `FaultPlan` |
 | `eventradio/testing/contract` | `checkAdapter`, `Harness` |
 
-Install with `npm install eventradio` or `bun add eventradio`. The [API reference](docs/api.md), [server guide](docs/server.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
+Install with `npm install eventradio` or `bun add eventradio`. The [API reference](docs/api.md), [server guide](docs/server.md), [protocols](docs/protocols.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
 
 ## Connect and listen
 
@@ -70,6 +74,16 @@ export function follow(url: string, show: (n: number) => void) {
 - `socketIO(factory, events)` owns the connection. Return a fresh socket with `forceNew: true` and `autoConnect: false` on each attempt. The adapter disables Manager reconnection. Use `classify` for disconnects and login errors. The default decoder input is the first argument. A custom `protocol.read` gets `[name, ...args]`.
 - `webSocket(url, events)` always owns its socket. Do not return an existing one from `make`. To [keep an old WebSocket client](docs/moving.md#keep-a-websocket-client), pass its payloads to `input.raw` on a local input.
 - `fromStore(store)` borrows `getSnapshot` and `subscribe`. Read `live.events.device.update` for a source named `device`. For `on` instead of `subscribe`, pass `events` with all value and health signals. Supply `current` for evidence of freshness. Put inline `decode` before `current`. If `current` comes first, type the input of `decode` or pass a separately typed decoder.
+
+## Use a server you already have
+
+Read [Protocols](docs/protocols.md) before you write your own protocol for one of these servers.
+
+- `graphql(url, { name: subscription(text, { decode }) })` speaks `graphql-transport-ws`. Login goes in `connectionParams`. A `variables` function makes the event keyed. Queries and mutations stay in your GraphQL client.
+- `phoenix(url, events, { params })` uses the topic as the key. The URL needs `vsn=2.0.0`. Topics starting with `realtime:` follow Supabase Realtime.
+- `pusher(url, events, { authorize, signIn })` uses the channel name as the key. The URL ends in `/app/KEY`. Laravel Reverb and Soketi serve the same protocol. No encrypted channels or client events.
+- `signalR(url, events, { accessToken, join, leave })` matches hub target names. It connects over WebSockets with JSON and no negotiation.
+- eventradio does not request a replay or promise that missed messages come back. After a break a value stays stale until a complete one arrives. Use `latest` only for complete values, otherwise [load it again](docs/protocols.md#values-after-a-break).
 
 ## Show the value and its status
 

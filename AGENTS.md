@@ -11,6 +11,9 @@ This guide is for changing the repository. For using the package in an app, star
 | `src/channel.ts`, `src/dispatch.ts`, `src/list.ts`           | Acquiring and releasing channels, decoding, snapshots and listener calls |
 | `src/websocket.ts`, `src/socket-io.ts`                       | Owned WebSockets and owned or borrowed Socket.IO namespaces              |
 | `src/protocol.ts`                                            | Frames, readiness, routes, join answers and heartbeats for both sockets  |
+| `src/graphql.ts`, `src/phoenix.ts`                           | GraphQL subscriptions and Phoenix channels, also Supabase Realtime       |
+| `src/pusher.ts`, `src/signalr.ts`                            | Pusher protocol 7 and SignalR hubs                                       |
+| `src/rooms.ts`, `src/socket-link.ts`                         | Shared channel answers and the owned socket of each protocol             |
 | `src/sse.ts`, `src/parser.ts`                                | Streaming HTTP, resume ids and the event parser                          |
 | `src/poll.ts`, `src/retry-after.ts`                          | Polling, cursors and the minimum wait shared with HTTP streams           |
 | `src/resume.ts`, `src/client.ts`                             | Page and native lifecycles, manual pauses and network returns            |
@@ -40,6 +43,7 @@ This guide is for changing the repository. For using the package in an app, star
 | `tests/acceptance/`                                          | Outages, account switches and restarts with several live sources         |
 | `tests/types.ts`, `scripts/consumer.ts`                      | Inference, rejected uses and checks against the packed package           |
 | `docs/server.md`, `docs/ordered.md`, `docs/debugging.md`     | The server entry points, recovery rules and ways to inspect delivery     |
+| `docs/protocols.md`                                          | Servers people already run, their logins, refusals and limits            |
 | `docs/api.md`, `scripts/api.ts`                              | Generated reference. Edit the comments in `src` and run `bun run docs`   |
 | `examples/recipes/`, `docs/recipes.md`                       | Checked examples and their exact copies                                  |
 | `site/`, `scripts/site.ts`, `scripts/browser.ts`             | Demo, document pages and browser checks                                  |

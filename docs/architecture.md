@@ -28,6 +28,12 @@ An owned link lets eventradio reconnect and check its health. A borrowed link at
 
 A borrowed Socket.IO socket keeps its settings. While it is active the adapter waits for the Manager. If it is inactive, `needsOwner` can tell the app to act. Only a successful connection resets this notice. The adapter can retry attaching its listeners, but never starts or closes the borrowed connection. See [moving an existing app](moving.md).
 
+## Servers you already have
+
+The [GraphQL, Phoenix, Pusher and SignalR sources](protocols.md) are owned sources on the same contract. `src/socket-link.ts` opens the socket, checks its size limits and closes it. Each protocol adds its handshake, joins and answers.
+
+A server can answer for one channel without closing the connection. It can accept it, refuse it, end it or ask for a retry. Phoenix and Pusher put several events on one server channel. `src/rooms.ts` keeps them together. They share one join, one retry time and one refusal, and all of them change before the first listener is told. A refusal is kept for the rest of the login. Worker and tab sources relay these answers to each page.
+
 ## A connection in a worker
 
 The [page](recipes.md#running-a-source-in-a-worker) opens a dedicated worker on demand. The worker runs the adapter and parses frames. The page supplies a token if requested and owns subscriptions, channel state and listeners. The page retries owned attempts and starts a fresh worker for each. A borrowed adapter keeps its owner's connection policy inside the worker.
@@ -133,9 +139,9 @@ A planned break can miss data too. A retained channel still needs a fresh value.
 
 ## Limits
 
-The default [policy](api.md#policy) allows 256 items, 262144 bytes and 5000 ms of age per queue. These are separate limits. One large input can fail on its own. They do not bound total memory in the app, the network stack or code you supply.
+The default [policy](api.md#policy) allows 4096 items, 262144 bytes and 5000 ms of age per queue. These are separate limits. One large input can fail on its own. They do not bound total memory in the app, the network stack or code you supply.
 
-- Early socket events count once per packet and charge the frame size once. A protocol must also limit the work it does when expanding one frame. WebSocket writes include bytes already queued when the socket reports them. Socket.IO adds the estimated sizes of the name and each argument unless you supply `bytes` for incoming frames.
+- Early socket events count once per packet and charge the frame size once. Later, the values of one frame share its size, but text and binary values always count in full. A protocol must also limit the work it does when expanding one frame. WebSocket writes include bytes already queued when the socket reports them. Socket.IO adds the estimated sizes of the name and each argument unless you supply `bytes` for incoming frames.
 - A polling answer can contain at most `limits.count` changes. Bound the response body in the request function before building that list. The push worker ignores payloads over 4096 bytes but still calls the notification policy.
 - The SSE parser limits each event from its first byte, including line endings. That ends the connection if it is exceeded. The decoded text then counts twice its length in the queue of its channel, so with the default limits a single event can hold up to 131072 characters. Exceeding that retries only the channel. `maxLineBytes` and `maxIdBytes` can tighten the bounds. The default id limit is the smaller of 1024 bytes and the event limit.
 - Ordinary channel delivery uses no queue. Nested input counts the item being processed too. A chain of sends has a work limit even if it leaves only one item waiting at a time. A long drain yields to the clock. With no size supplied, text costs three bytes per code unit, binary its byte length and other values 1024 bytes, with a minimum of one byte.

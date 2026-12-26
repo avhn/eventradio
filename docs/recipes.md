@@ -133,6 +133,153 @@ export function watchPrice(
 }
 ```
 
+## GraphQL subscriptions
+
+Count unread messages in one room over a GraphQL server. [Protocols](protocols.md#graphql-subscriptions) has the login and refusal rules.
+
+[examples/recipes/graphql.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/graphql.ts)
+
+```ts
+import { createClient } from "eventradio";
+import { graphql, subscription } from "eventradio/graphql";
+
+/** Listen for the unread count in one room. End the client when the user signs out.
+ * @example
+ * const live = inbox("hall", () => "member", console.log);
+ * live.end();
+ */
+export function inbox(room: string, token: () => string, show: (count: number) => void) {
+  const unread = subscription("subscription ($room: ID!) { unread(room: $room) }", {
+    variables: (room) => ({ room }),
+    decode(data) {
+      if (data && typeof data === "object" && "unread" in data && typeof data.unread === "number")
+        return data.unread;
+      throw new Error("chat.unread: Check that the server sends a number.");
+    },
+  });
+  const chat = graphql(
+    "wss://example.org/graphql",
+    { unread },
+    {
+      connectionParams: () => ({ token: token() }),
+    },
+  );
+  const live = createClient({ chat });
+  live.events.chat.unread(room).on(show);
+  return live;
+}
+```
+
+## A Phoenix channel
+
+Listen to one topic and check each message. [Protocols](protocols.md#phoenix-channels-and-supabase-realtime) covers private topics and Supabase Realtime.
+
+[examples/recipes/phoenix.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/phoenix.ts)
+
+```ts
+import { createClient, keyed } from "eventradio";
+import { phoenix, type PhoenixOptions } from "eventradio/phoenix";
+
+function message(raw: unknown) {
+  if (!raw || typeof raw !== "object" || !("text" in raw) || typeof raw.text !== "string")
+    throw new TypeError("chat.message: Send an object with a text field.");
+  return raw.text;
+}
+
+/** Listen to one room. Call the returned function when the reader leaves.
+ * @example
+ * const stop = readRoom("lobby", console.log);
+ * stop();
+ */
+export function readRoom(name: string, show: (text: string) => void, options: PhoenixOptions = {}) {
+  const chat = phoenix(
+    "wss://chat.example/socket/websocket?vsn=2.0.0",
+    { message: keyed(message) },
+    options,
+  );
+  const live = createClient({ chat });
+  live.events.chat.message(`room:${name}`).on(show);
+  return live.end;
+}
+```
+
+## Laravel events over Pusher
+
+Listen for two Laravel events on one private channel. [Protocols](protocols.md#pusher-laravel-reverb-and-soketi) explains the signatures.
+
+[examples/recipes/pusher.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/pusher.ts)
+
+```ts
+import { createClient, keyed } from "eventradio";
+import { pusher, type PusherOptions } from "eventradio/pusher";
+
+function order(raw: unknown) {
+  if (!raw || typeof raw !== "object" || !("id" in raw) || typeof raw.id !== "number")
+    throw new Error("orders: Include the order id as a number in each shipment event.");
+  return raw.id;
+}
+
+/** Listen to two Laravel events on one private channel. Pass the app's signed authorization request.
+ * @example
+ * const live = orders(17, async () => ({ auth: "example:signature" }), console.log);
+ * live.end();
+ */
+export function orders(
+  account: number,
+  authorize: NonNullable<PusherOptions["authorize"]>,
+  show: (id: number) => void,
+) {
+  const shipment = keyed(order, (id: number) => `private-orders.${id}`);
+  const feed = pusher(
+    "wss://reverb.example.org/app/public-key",
+    {
+      // Echo adds the namespace when you listen for OrderShipped.
+      "App\\Events\\OrderShipped": shipment,
+      // Echo's leading dot in .order.sent is not part of a custom broadcast name.
+      "order.sent": shipment,
+    },
+    { authorize },
+  );
+  const live = createClient({ orders: feed });
+  live.events.orders["App\\Events\\OrderShipped"](account).on(show);
+  live.events.orders["order.sent"](account).on(show);
+  return live;
+}
+```
+
+## A SignalR stream
+
+Watch one price through a server stream. [Protocols](protocols.md#aspnet-core-signalr) explains tokens and group calls.
+
+[examples/recipes/signalr.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/signalr.ts)
+
+```ts
+import { createClient, keyed, latest } from "eventradio";
+import { signalR } from "eventradio/signalr";
+
+function price(raw: unknown) {
+  if (typeof raw !== "number" || !Number.isFinite(raw))
+    throw new Error("prices.Quote: Send a finite price.");
+  return raw;
+}
+
+/** Listen to the hub's Prices(symbol) stream until the caller stops it.
+ * @example
+ * const stop = watchPrice("NOVA", console.log);
+ * stop();
+ */
+export function watchPrice(symbol: string, show: (price: number) => void) {
+  const prices = signalR(
+    "https://example.org/prices",
+    { Quote: keyed(latest(price)) },
+    { join: ({ key }) => ({ target: "Prices", arguments: [key], stream: true }) },
+  );
+  const live = createClient({ prices });
+  live.events.prices.Quote(symbol).on(show);
+  return live.end;
+}
+```
+
 ## A hub on Bun
 
 `servePrices` returns the options for `Bun.serve` and the hub. The client sends `ping` often enough for the server's heartbeat. See [the server guide](server.md).
