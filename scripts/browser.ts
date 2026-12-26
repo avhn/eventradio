@@ -47,11 +47,12 @@ async function open(
   return page;
 }
 
-async function fits(page: Page, widths: number[]) {
+async function fits(page: Page, widths: number[], scripts = true) {
   for (const width of widths) {
     await page.setViewportSize({ width, height: 844 });
-    const overflow = await page.evaluate(async () => {
-      await document.fonts.ready;
+    // Firefox never settles a promise in a page without scripts.
+    if (scripts) await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const overflow = await page.evaluate(() => {
       const html = document.documentElement;
       return html.scrollWidth - html.clientWidth;
     });
@@ -156,7 +157,7 @@ async function withoutScripts(browser: Browser) {
     (await page.getByRole("tab").count()) === 0,
     "Inactive tabs are visible without JavaScript.",
   );
-  await fits(page, [320, 390, 1280, 1920]);
+  await fits(page, [320, 390, 1280, 1920], false);
   await page.close();
 }
 
