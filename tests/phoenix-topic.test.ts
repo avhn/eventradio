@@ -123,11 +123,11 @@ for (const callback of ["system", "status", "report"]) {
   });
 }
 
-test("revocation also clears an event waiting for its decoder to recover", () => {
+test("revocation also clears a stale event after a rejected message", () => {
   const f = setup();
   f.start();
   f.send("broadcast", { ...notice, payload: null });
-  expect(f.broadcast.status.getSnapshot().phase).toBe("waiting");
+  expect(f.broadcast.status.getSnapshot()).toMatchObject({ phase: "active", losses: 1 });
   f.send("system", denied, "1");
   f.clock.advance(500);
   expect(f.broadcast.value.getSnapshot()).toBeUndefined();

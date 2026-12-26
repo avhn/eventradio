@@ -768,3 +768,29 @@ test("the size limit applies before any binary or JSON decoding", () => {
   expect(errors).toMatchObject([{ code: "overflow" }]);
   live.end();
 });
+
+test("a custom heartbeat interval applies again after each matching reply", () => {
+  const time = setup();
+  const { make, sockets } = network();
+  const feed = phoenix(
+    url,
+    { count: Number },
+    { make, heartbeatIntervalMs: 500, answerTimeoutMs: 100 },
+  );
+  const live = createClient({ feed }, time);
+  live.events.feed.count.on(() => {});
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(reply("count", "1"));
+  time.clock.advance(499);
+  expect(socket.sent).toHaveLength(1);
+  time.clock.advance(1);
+  expect(socket.sent[1]).toBe('[null,"h1","phoenix","heartbeat",{}]');
+  socket.message(JSON.stringify([null, "h1", "phoenix", "phx_reply", ok]));
+  time.clock.advance(500);
+  expect(socket.sent[2]).toBe('[null,"h2","phoenix","heartbeat",{}]');
+  time.clock.advance(100);
+  expect(time.errors).toMatchObject([{ code: "timeout" }]);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
