@@ -1,0 +1,117 @@
+"use client";
+import { useEffect, useInsertionEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { identity, idle } from "./channel.js";
+import { sampled } from "./sampled.js";
+import { disconnected } from "./source.js";
+import type { Channel, Connection, Health, Store } from "./types.js";
+
+// Calling quote(symbol) in render gives a new handle, not a new subscription. A source's
+// connection store has no channel identity and already stays the same for the whole session.
+function useHandle<H extends object>(handle: H): H {
+  const { host = handle, event, key } = identity(handle) ?? {};
+  // The tuple, not the object that wraps it, identifies the channel.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => handle, [host, event, key]);
+}
+
+/** Listen for each new event without rendering the component again. You can write the handler
+ * inline. It sees the latest committed props and state, without subscribing again.
+ * @example
+ * function Log({ price }: { price: Channel<number> }) {
+ *   useEvent(price, n => console.log(n.toFixed(2)));
+ *   return null;
+ * }
+ */
+export function useEvent<T, S>(channel: Channel<T, S>, handle: (event: T) => void): void {
+  const target = useHandle(channel);
+  const committed = useRef<{ target: Channel<T, S>; handle: (event: T) => void } | null>(null);
+  // A render can be abandoned. Publish only at commit, before a layout effect can send an
+  // event. The previous listener may still be attached until React runs its cleanup.
+  useInsertionEffect(() => {
+    committed.current = { target, handle };
+    return () => {
+      committed.current = null;
+    };
+  }, [target, handle]);
+  useEffect(
+    () =>
+      target.on((event) => {
+        const listener = committed.current;
+        if (listener?.target === target) return listener.handle(event);
+      }),
+    [target],
+  );
+}
+
+/** Watch a connection or a channel without opening it. The server and the first render during
+ * hydration show an idle connection or an idle channel with unknown freshness.
+ * @example
+ * function useFreshness(price: Channel<number>) {
+ *   return useStatus(price.status).freshness;
+ * }
+ */
+export function useStatus<T extends Connection | Health>(status: Store<T>): T;
+export function useStatus(status: Store<Connection | Health>): Connection | Health {
+  const store = useHandle(status);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, () =>
+    "freshness" in store.getSnapshot() ? idle : disconnected,
+  );
+}
+
+// React can read a snapshot more than once. Even a selector that returns a new object has to
+// give it the same result each time. Keep this cache local to the reader and its selector.
+function reader<S, R>(select: (state: S | undefined) => R) {
+  let initialized = false;
+  let previous: S | undefined;
+  let result: R;
+  return (state: S | undefined) => {
+    if (!initialized || !Object.is(previous, state)) {
+      result = select(state);
+      previous = state;
+      initialized = true;
+    }
+    return result;
+  };
+}
+
+/** Subscribe to the latest value. The value is undefined before the first event, on the server
+ * and during the first render of hydration.
+ *
+ * Pass a selector to read just the part you need. React compares results with `Object.is`, so
+ * return a primitive or an object that keeps its identity. Sampling slows only this reader,
+ * not event handlers.
+ * @example
+ * function usePrice(price: Channel<number>) {
+ *   return useValue(price);
+ * }
+ * @example
+ * function useLast(quote: Channel<{ last: number }>) {
+ *   return useValue(quote, value => value?.last, { everyMs: 200 });
+ * }
+ */
+export function useValue<T, S>(channel: Channel<T, S>): S | undefined;
+export function useValue<T, S, R>(
+  channel: Channel<T, S>,
+  select: (state: S | undefined) => R,
+  options?: {
+    /** Show the newest value at most once per interval, in milliseconds. */
+    readonly everyMs?: number;
+  },
+): R;
+export function useValue<T, S, R>(
+  channel: Channel<T, S>,
+  select?: (state: S | undefined) => R,
+  { everyMs }: { readonly everyMs?: number } = {},
+): S | R | undefined {
+  const target = useHandle(channel);
+  const store = useMemo(
+    () => (everyMs === undefined ? target.value : sampled(target, everyMs)),
+    [target, everyMs],
+  );
+  const [read, server] = useMemo(() => {
+    if (!select) return [store.getSnapshot, () => undefined] as const;
+    const pick = reader(select);
+    return [() => pick(store.getSnapshot()), () => pick(undefined)] as const;
+  }, [store, select]);
+  return useSyncExternalStore<S | R | undefined>(store.subscribe, read, server);
+}
