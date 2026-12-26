@@ -171,6 +171,14 @@ The optional [trace hook](debugging.md) gets decisions from the client, not inpu
 
 [Recording and fault injection](recipes.md#repeating-a-failure) work at a different point. They wrap a source for one test session. Recording keeps only the inputs returned by the redactor. A delayed input still belongs to the original join. On the fake clock, ordinary timers run before playback at the same time. Faults draw from their own seed, not from the retry clock.
 
+## The server side
+
+The [hub and the event stream](server.md) are separate entry points. A client app does not load them.
+
+`src/server.ts` keeps one set of joins for each socket. A join reserves its place before `authorize` runs, and an answer for a replaced join is ignored. The socket joins the channel at the moment its `joined` answer is written, so later publications reach it. The hub keeps no send queue. It asks the socket how much is queued and closes a socket that would pass the limit. `src/hub-work.ts` counts each permission check and history read until it really finishes, even after cancellation.
+
+`src/hub-history.ts` keeps one position and one bounded log for each channel. A snapshot and its position are read together. A replay keeps the head of its first page. `src/server-sse.ts` keeps one position for the whole stream. It prepares a whole replay before sending any of it, and sends `expired` instead of a partial one. `src/stream-reader.ts` bounds what waits for each reader.
+
 ## What the tests show
 
 The [model test](https://github.com/avhn/eventradio/blob/main/tests/model.test.ts) compares random sequences of listens, stops, sleeps, drops and late events with a smaller model. Other tests force a late join answer, a thrown listener, a user switch during a token request and an overflow during delivery. Framework tests cover server rendering, hydration, channel changes and cleanup. Loopback tests use real sockets and HTTP on the same machine.

@@ -1,6 +1,6 @@
 # eventradio
 
-Receive typed live events in a TypeScript app. Share a client for one login. Each source has its own status and retry policy. The package ships ES modules and types, with no runtime dependencies. Each framework is an optional peer.
+Receive typed live events in a TypeScript app, and send them from your server. Share a client for one login. Each source has its own status and retry policy. The package ships ES modules and types, with no runtime dependencies. Each framework is an optional peer.
 
 ## Imports
 
@@ -22,6 +22,8 @@ Receive typed live events in a TypeScript app. Share a client for one login. Eac
 | `eventradio/svelte` | `useEvent`, `useValue`, `useStatus` |
 | `eventradio/solid` | `createEvent`, `createValue`, `createStatus` |
 | `eventradio/angular` | `injectEvent`, `injectValue`, `injectStatus` |
+| `eventradio/server` | `createHub`, `Hub`, `HubOptions`, `HubStore` |
+| `eventradio/server/sse` | `createStream`, `Stream`, `StreamStore` |
 | `eventradio/ordered` | `ordered`, `Order`, `Position`, `Snapshot`, `Recovery`, `Replay` |
 | `eventradio/schema` | `schema` |
 | `eventradio/worker` | `fromWorker`, `serveWorker`, `WorkerOptions` |
@@ -32,7 +34,7 @@ Receive typed live events in a TypeScript app. Share a client for one login. Eac
 | `eventradio/testing` | `fakeClock`, `testSource`, `record`, `replay`, `faults`, `FaultPlan` |
 | `eventradio/testing/contract` | `checkAdapter`, `Harness` |
 
-Install with `npm install eventradio` or `bun add eventradio`. The Vue, Svelte, Solid and Angular entry points need 0.5.0 or newer. The [API reference](docs/api.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
+Install with `npm install eventradio` or `bun add eventradio`. The [API reference](docs/api.md), [server guide](docs/server.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
 
 ## Connect and listen
 
@@ -86,6 +88,28 @@ export function Reading({ temperature }: { temperature: Channel<number> }) {
 - `live.status.weather` describes a connection. `pier.status` describes the subscription and the value. Watching status never acquires a channel. `open` and `active` do not prove that a value is current.
 - Use `latest` only for a complete replacement. A plain decoder gives `unknown` freshness on delivery. A break can leave an old value marked `stale`. For unnumbered changes, fetch a fresh copy after a break. Watch the channel's `ready` and `losses` counters.
 - See [framework bindings](docs/recipes.md#framework-bindings) for changing channels, server rendering, cleanup and `everyMs`. If you do not use a framework binding, `sampled(channel, 200)` gives you a sampled store.
+
+## Serve the channels
+
+```ts
+import { keyed } from "eventradio";
+import { createHub } from "eventradio/server";
+
+const events = { note: keyed(String) };
+export const hub = createHub<typeof events, { id: string }>({
+  authorize: (user, event, key) => event === "note" && key === user.id,
+});
+// After your login check: const { message, close } = hub.open(socket, user);
+// Pass each incoming frame to message. Call close when the socket closes or fails.
+await hub.publish("note", "NOVA", "Ready");
+```
+
+- Use `{ protocol: channels }` on the client. Share one event map with `createHub<typeof events>`. `publish(event, key, data)` omits the key for an event without keys.
+- `authorize` gets an event and a key from an untrusted client. The user comes from your own login check before `open`. Return `false` only for a permanent refusal.
+- Nothing is sent on a join. With `history: { epoch }` the hub numbers each channel, events arrive as `{ at, data }` and `hub.respond(request, user)` serves snapshots and replay. Decode them with an `ordered` rule. After losing the history use a larger epoch, for example `Date.now()` if the clock is not set back.
+- With several processes, set `broadcast` and pass what arrives to `receive`, which is for trusted processes only. History then needs a shared `HubStore`. A failed `broadcast` does not undo a stored change. Retry the frame, not `publish`.
+- `eventradio/server/sse`: `createStream(options)` has `respond(request, filter?)`, `publish(event, data)`, `replay`, `snapshot` and `refresh`. One position covers the whole stream. `replay` and `snapshot` ignore the `respond` filter, so serve them only to readers of the whole stream. Raise the HTTP server's idle timeout above 15 seconds.
+- The hub is not a message broker or a database. See the [server guide](docs/server.md) for limits and close codes.
 
 ## Recover numbered changes
 

@@ -133,6 +133,362 @@ export function watchPrice(
 }
 ```
 
+## A hub on Bun
+
+`servePrices` returns the options for `Bun.serve` and the hub. The client sends `ping` often enough for the server's heartbeat. See [the server guide](server.md).
+
+[examples/recipes/server-bun.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/server-bun.ts)
+
+```ts
+import { keyed } from "eventradio";
+import { createHub, type HubConnection, type HubSocket } from "eventradio/server";
+import { channels, webSocket } from "eventradio/websocket";
+
+const events = { quote: keyed(Number) };
+
+/** Serve public prices locally. Check private users and origins before upgrading a private feed.
+ * @example
+ * const { options, hub } = servePrices();
+ * const server = Bun.serve(options);
+ * await hub.publish("quote", "NOVA", 42);
+ * await server.stop(true);
+ */
+export function servePrices() {
+  const hub = createHub<typeof events>({
+    authorize: (_, event, key) => event === "quote" && key === "NOVA",
+    heartbeatMs: 30000,
+  });
+  const clients = new WeakMap<HubSocket, HubConnection>();
+  const options = {
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request: Request, host: { upgrade(request: Request): boolean }) {
+      if (!host.upgrade(request)) return new Response(null, { status: 400 });
+    },
+    websocket: {
+      maxPayloadLength: 4096,
+      open(socket: HubSocket) {
+        clients.set(socket, hub.open(socket, null));
+      },
+      message(socket: HubSocket, frame: unknown) {
+        clients.get(socket)?.message(frame);
+      },
+      close(socket: HubSocket) {
+        clients.get(socket)?.close();
+        clients.delete(socket);
+      },
+    },
+  };
+  return { options, hub };
+}
+
+/** Use explicit pongs when the server requires regular client traffic.
+ * @example
+ * const feed = pricesAt("ws://127.0.0.1:3000");
+ */
+export function pricesAt(url: string) {
+  return webSocket(url, events, {
+    protocol: {
+      ...channels,
+      heartbeat: { everyMs: 10000, frame: () => "ping", confirms: true },
+      read: (frame) => (frame === "pong" ? { type: "pong" } : channels.read(frame)),
+    },
+  });
+}
+```
+
+## A hub on Node.js
+
+Pass each connection of a `ws` server to `connection`. The client's byte limit is three times the server's, so a frame that fills the server's queue still fits.
+
+[examples/recipes/server-ws.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/server-ws.ts)
+
+```ts
+import { createHub, type HubSocket } from "eventradio/server";
+import { channels, webSocket, type SocketOptions } from "eventradio/websocket";
+
+const events = { note: String };
+const bytes = 262144;
+
+interface Peer extends HubSocket {
+  addEventListener(name: "message", handle: (event: { data: unknown }) => void): void;
+  on(name: "close" | "error", handle: () => void): void;
+}
+
+/** Serve one public channel on a local Node.js socket. Text frames arrive as strings through addEventListener.
+ * @example
+ * import { WebSocketServer } from "ws";
+ * const server = new WebSocketServer({ host: "127.0.0.1", port: 0, maxPayload: 4096 });
+ * const { connection, hub } = serveNotes();
+ * server.on("connection", connection);
+ * await hub.publish("note", "Hello");
+ * server.close();
+ */
+export function serveNotes() {
+  const hub = createHub<typeof events>({
+    authorize: (_, event, key) => event === "note" && key === undefined,
+    limits: { bytes },
+  });
+  function connection(socket: Peer) {
+    const client = hub.open(socket, null);
+    socket.addEventListener("message", ({ data }) => client.message(data));
+    socket.on("close", client.close);
+    socket.on("error", client.close);
+  }
+  return { hub, connection };
+}
+
+/** The server counts queued UTF-8 bytes. The client charges three bytes per UTF-16 code unit,
+ * so even an ASCII frame the size of the server's entire queue fits this client.
+ * @example
+ * const feed = notesAt("ws://127.0.0.1:3000");
+ */
+export function notesAt(url: string, make?: SocketOptions["make"]) {
+  return webSocket(url, events, {
+    protocol: channels,
+    limits: { count: 256, bytes: 3 * bytes, ageMs: 5000 },
+    ...(make && { make }),
+  });
+}
+```
+
+## A hub on Deno
+
+Serve the returned `fetch` with `Deno.serve`. The hub attaches to each socket once it opens.
+
+[examples/recipes/server-deno.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/server-deno.ts)
+
+```ts
+import { createHub } from "eventradio/server";
+
+/** Pass Deno.upgradeWebSocket and serve the returned handler with Deno.serve.
+ * @example
+ * const notes = denoNotes(Deno.upgradeWebSocket);
+ * Deno.serve(notes.fetch);
+ */
+export function denoNotes(
+  upgrade: (request: Request) => { socket: WebSocket; response: Response },
+) {
+  const hub = createHub<{ note: typeof String }>({
+    authorize: (_, event, key) => event === "note" && key === undefined,
+  });
+  function fetch(request: Request) {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
+      return new Response(null, { status: 426 });
+    const { socket, response } = upgrade(request);
+    socket.onopen = () => {
+      const client = hub.open(socket, null);
+      socket.onmessage = ({ data }) => client.message(data);
+      socket.onclose = socket.onerror = client.close;
+    };
+    return response;
+  }
+  return { hub, fetch };
+}
+```
+
+## A hub in a Durable Object
+
+This has run in Cloudflare's `workerd` runtime on a local machine, not on Cloudflare's network. Joins live in memory. After the object wakes from hibernation it closes the old sockets, so each client joins again and passes `authorize` again.
+
+[examples/recipes/server-worker.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/server-worker.ts)
+
+```ts
+import { createHub, type HubConnection, type HubSocket } from "eventradio/server";
+
+// Use the Durable Object's hibernation API, not socket.accept(). The platform owns the sockets.
+interface RoomState<Socket extends HubSocket> {
+  acceptWebSocket(socket: Socket): void;
+  getWebSockets(): Socket[];
+}
+
+/** Forward the Durable Object's WebSocket callbacks to this room. On wake the in-memory
+ * permissions are gone. A reconnect makes every client join and obtain permission again.
+ * @example
+ * function upgrade(room: NoteRoom<WebSocket>) {
+ *   const pair = new WebSocketPair();
+ *   room.accept(pair[1]);
+ *   return new Response(null, { status: 101, webSocket: pair[0] });
+ * }
+ */
+export class NoteRoom<Socket extends HubSocket> {
+  /** Publish notes to sockets that have joined since the last wake. */
+  readonly hub = createHub<{ note: typeof String }>({
+    authorize: (_, event, key) => event === "note" && key === undefined,
+  });
+  private readonly clients = new WeakMap<Socket, HubConnection>();
+  private readonly state: RoomState<Socket>;
+
+  constructor(state: RoomState<Socket>) {
+    this.state = state;
+    for (const socket of state.getWebSockets()) {
+      try {
+        socket.close(4001);
+      } catch {
+        // An already closed socket must not prevent the others from reconnecting.
+      }
+    }
+  }
+
+  /** Accept the server half of a new pair after checking the upgrade request. */
+  accept(socket: Socket) {
+    this.state.acceptWebSocket(socket);
+    this.clients.set(socket, this.hub.open(socket, null));
+  }
+
+  /** Pass one message from the platform to the socket that received it. */
+  webSocketMessage(socket: Socket, frame: string | ArrayBuffer) {
+    this.clients.get(socket)?.message(frame);
+  }
+
+  /** Stop forwarding messages after a socket error. */
+  webSocketError(socket: Socket) {
+    this.webSocketClose(socket);
+  }
+
+  /** Release this socket on close. */
+  webSocketClose(socket: Socket) {
+    this.clients.get(socket)?.close();
+    this.clients.delete(socket);
+  }
+}
+```
+
+## Balances with history
+
+The hub numbers each account's changes and keeps the latest two. It serves one change per page, so you can see paging and expiry quickly. See [history and recovery](server.md#history-and-recovery).
+
+[examples/recipes/server-history.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/server-history.ts)
+
+```ts
+import { keyed } from "eventradio";
+import { createHub } from "eventradio/server";
+
+function natural(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Use Number for an unnumbered amount. With history the client receives { at, data } instead.
+ * Check both fields on live events and replay items before using them.
+ * @example
+ * const change = numberedAmount({ at: { epoch: 3, seq: 1 }, data: 25 });
+ */
+export function numberedAmount(raw: unknown) {
+  if (raw && typeof raw === "object" && "at" in raw && "data" in raw) {
+    const { at, data } = raw;
+    if (
+      at &&
+      typeof at === "object" &&
+      "epoch" in at &&
+      "seq" in at &&
+      natural(at.epoch) &&
+      natural(at.seq) &&
+      at.seq > 0 &&
+      typeof data === "number" &&
+      Number.isFinite(data)
+    )
+      return { at: { epoch: at.epoch, seq: at.seq }, data };
+  }
+  throw new TypeError("balances.delta: Check the position and the numeric amount.");
+}
+
+/** Share this event map with the WebSocket client. The hub supplies the position.
+ * @example
+ * const account = balanceEvents.delta.key("NOVA");
+ */
+export const balanceEvents = { delta: keyed(numberedAmount) };
+
+/** Start a new epoch after losing the in-memory log. Pass the authenticated account to
+ * both open and respond. Never take it from the requested key. This short log shows
+ * how a reader can fall behind and need a new snapshot.
+ * @example
+ * const hub = balances(3);
+ * await hub.publish("delta", "NOVA", 25);
+ * const url = new URL("https://example.org/history?event=delta&key=NOVA");
+ * const snapshot = await hub.respond(new Request(url), "NOVA");
+ * url.searchParams.set("after", JSON.stringify({ epoch: 3, seq: 0 }));
+ * const replay = await hub.respond(new Request(url), "NOVA");
+ */
+export function balances(epoch: number) {
+  return createHub<typeof balanceEvents, string>({
+    authorize: (account, event, key) => event === "delta" && key === account,
+    history: {
+      epoch,
+      pageSize: 1,
+      count: 2,
+      initial: 0,
+      reduce: (balance, change) => Number(balance) + Number(change),
+    },
+  });
+}
+```
+
+## An event stream on Node.js
+
+`node:http` does not take a `Response`. `write` copies the stream to the socket and waits when the socket is full. See [event streams](server.md#event-streams).
+
+[examples/recipes/server-sse.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/server-sse.ts)
+
+```ts
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
+import { createStream } from "eventradio/server/sse";
+
+/** Copy a streaming response without reading ahead of the socket.
+ * @example
+ * declare const target: ServerResponse;
+ * await write(target, new Response("Ready"));
+ */
+export async function write(target: ServerResponse, response: Response) {
+  const reader = response.body?.getReader();
+  const controller = new AbortController();
+  const { signal } = controller;
+  function stop() {
+    controller.abort();
+    void reader?.cancel().catch(() => {});
+  }
+  target.once("close", stop).once("error", stop);
+  try {
+    if (target.destroyed) return;
+    target.writeHead(response.status, Object.fromEntries(response.headers));
+    // The stream can retire a slow reader before the socket drains.
+    void reader?.closed.then(() => {
+      if (target.writableNeedDrain) target.destroy();
+    }, stop);
+    while (reader) {
+      const part = await reader.read();
+      if (signal.aborted) return;
+      if (part.done) break;
+      if (!target.write(part.value)) await once(target, "drain", { signal });
+    }
+    target.end();
+  } finally {
+    target.off("close", stop).off("error", stop);
+    if (!signal.aborted) stop();
+    reader?.releaseLock();
+  }
+}
+
+/** Serve one public feed. A new server needs a greater epoch when it loses its history.
+ * @example
+ * const { server, publish } = notices(3);
+ * server.listen(3000, "127.0.0.1");
+ * publish("note", "Welcome");
+ */
+export function notices(epoch: number) {
+  const feed = createStream<{ note: string }>({ history: { epoch, count: 100 } });
+  const server = createServer((incoming, outgoing) => {
+    if (incoming.method !== "GET") return outgoing.writeHead(405, { Allow: "GET" }).end();
+    const last = incoming.headers["last-event-id"];
+    const request = new Request("http://localhost/notices", {
+      headers: typeof last === "string" ? { "Last-Event-ID": last } : {},
+    });
+    void write(outgoing, feed.respond(request)).catch(() => outgoing.destroy());
+  });
+  return { server, publish: feed.publish };
+}
+```
+
 ## Numbered trades
 
 Use `createClient({ market: market(fetch) })`. Each symbol has its own sequence. Subscribe to `live.events.market.trade("NOVA")`. Its `on` handler sees individual trades. Read `value.getSnapshot()?.state` for total volume and check `status` before showing it as current.

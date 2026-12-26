@@ -15,6 +15,8 @@ These are the exports of each entry point. The descriptions come from the commen
 - `eventradio/react`: [`useEvent`](#useevent), [`useStatus`](#usestatus), [`useValue`](#usevalue)
 - `eventradio/resume`: [`page`](#page), [`native`](#native), [`NativeState`](#nativestate)
 - `eventradio/schema`: [`schema`](#schema)
+- `eventradio/server`: [`createHub`](#createhub), [`HubMemory`](#hubmemory), [`HubReply`](#hubreply), [`HubStore`](#hubstore), [`HistoryOptions`](#historyoptions), [`ServerData`](#serverdata), [`ServerPosition`](#serverposition), [`HubSocket`](#hubsocket), [`HubConnection`](#hubconnection), [`HubOptions`](#huboptions), [`Hub`](#hub)
+- `eventradio/server/sse`: [`createStream`](#createstream), [`StreamEntry`](#streamentry), [`StreamStore`](#streamstore), [`StreamServerOptions`](#streamserveroptions), [`Stream`](#stream)
 - `eventradio/socket-io`: [`socketIO`](#socketio), [`SocketFrame`](#socketframe), [`SocketProtocol`](#socketprotocol), [`Socket`](#socket), [`SocketIOOptions`](#socketiooptions)
 - `eventradio/solid`: [`createEvent`](#createevent), [`createStatus`](#createstatus), [`createValue`](#createvalue)
 - `eventradio/sse`: [`sse`](#sse), [`StreamFetch`](#streamfetch), [`StreamPlan`](#streamplan), [`StreamOptions`](#streamoptions)
@@ -2135,6 +2137,526 @@ const count = schema({
   },
 });
 const events = { count: latest(count) };
+```
+
+## `eventradio/server`
+
+### `createHub`
+
+Serve the channels protocol. Use the client's event map or a map of payload types. With history, publish the payload and the hub wraps it in a numbered envelope. A new join replaces the old membership. Give every join on a socket a distinct positive id. Close codes are 4000 for timeout, 4002 for invalid input, 4008 for overload or backpressure and 4011 for a failed check or write.
+
+```ts
+declare function createHub<E extends object, User = unknown>(
+  options: HubOptions<User, true>,
+): Hub<E, User, true>;
+declare function createHub<E extends object, User = unknown>(
+  options: HubOptions<User, false>,
+): Hub<E, User>;
+```
+
+Example:
+
+```ts
+import { keyed } from "eventradio";
+import { createHub } from "eventradio/server";
+
+const events = { quote: keyed(Number) };
+const hub = createHub<typeof events>({
+  authorize: (_, event, key) => event === "quote" && key === "NOVA",
+});
+await hub.publish("quote", "NOVA", 42);
+```
+
+### `HubMemory`
+
+Keep a bounded log per channel in this process. Readers never create channels.
+
+```ts
+interface HubMemory extends HistoryOptions {
+  /** Keep this many distinct channels, by default 1024. Further publications to new channels fail. */
+  readonly channels?: number;
+  /** Read at most this many changes per page, by default 64. */
+  readonly pageSize?: number;
+  /** Start each channel with this JSON value, by default null. Snapshots do not expire.
+   * Each snapshot has the same byte limit as its log. */
+  readonly initial?: unknown;
+  /** Compute a complete snapshot synchronously. Without a reducer each event replaces the state. */
+  readonly reduce?: (
+    state: unknown,
+    data: unknown,
+    event: string,
+    key: string | undefined,
+  ) => unknown;
+}
+```
+
+Example:
+
+```ts
+import { type HubMemory } from "eventradio/server";
+
+const history: HubMemory = { epoch: 3, count: 128, pageSize: 32 };
+```
+
+### `HubReply`
+
+Give the reader a snapshot, a page of changes or an explicit loss of history.
+
+```ts
+type HubReply =
+  | "expired"
+  | "refused"
+  | {
+      /** This is the position of the whole state. */
+      readonly at: ServerPosition;
+      /** This value includes every event up to and including that position. */
+      readonly state: unknown;
+    }
+  | {
+      /** Keep the head from the first page even if new events arrive. */
+      readonly head: ServerPosition;
+      /** This is the last position covered by this page. */
+      readonly end: ServerPosition;
+      /** Supply a continuation only when the end is below the head. */
+      readonly next?: string;
+      /** Send the same changes as the live channel, in order. */
+      readonly items: readonly {
+        /** This is the position assigned at publication. */
+        readonly at: ServerPosition;
+        /** This is the original JSON value. */
+        readonly data: unknown;
+      }[];
+    };
+```
+
+Example:
+
+```ts
+import { type HubReply } from "eventradio/server";
+
+const empty: HubReply = { at: { epoch: 3, seq: 0 }, state: null };
+```
+
+### `HubStore`
+
+Share one authority across processes. Partition by audience, event and canonical key. Atomically assign the next dense position, save immutable JSON and update the snapshot. Never reuse a position. A read must cover commits up to its start. Pin the first head and return a bounded, contiguous page after the cursor through that head, or "expired" if any part is missing. Limit storage and work, honor cancellation and reject transient errors.
+
+```ts
+interface HubStore {
+  /** Commit before returning the position. The value is already serialized. */
+  readonly append: (
+    event: string,
+    key: string | undefined,
+    json: string,
+  ) => ServerPosition | Promise<ServerPosition>;
+  /** Return a snapshot without a cursor. Otherwise read a page, respecting the pinned head. */
+  readonly read: (
+    event: string,
+    key: string | undefined,
+    signal: AbortSignal,
+    after?: ServerPosition,
+    head?: ServerPosition,
+    next?: string,
+  ) => HubReply | Promise<HubReply>;
+}
+```
+
+Example:
+
+```ts
+import { type HubStore } from "eventradio/server";
+
+const latestPrice = (store: HubStore, signal: AbortSignal) => store.read("quote", "NOVA", signal);
+```
+
+### `HistoryOptions`
+
+Keep one bounded log per WebSocket channel or one for the entire SSE stream.
+
+```ts
+interface HistoryOptions {
+  /** Choose a greater epoch after losing the log, including on a restart. */
+  readonly epoch: number;
+  /** Keep up to this many changes per log, by default 256. */
+  readonly count?: number;
+  /** Keep up to this many UTF-8 bytes per log, by default 262144. Count the JSON and any
+   * stored event names. A single change larger than this limit cannot be published. */
+  readonly bytes?: number;
+  /** Replay changes younger than this many milliseconds, by default 300000. */
+  readonly ageMs?: number;
+}
+```
+
+Example:
+
+```ts
+import { type HistoryOptions } from "eventradio/server";
+
+const history: HistoryOptions = { epoch: 3, count: 64 };
+```
+
+### `ServerData`
+
+Infer what to publish from a client rule. With history the server supplies the position. A plain payload type needs no conversion.
+
+```ts
+type ServerData<D, Numbered extends boolean = false> = D extends Events[string]
+  ? Numbered extends true
+    ? Payload<D> extends {
+        readonly at: ServerPosition | number;
+        readonly data: infer T;
+      }
+      ? T
+      : Payload<D>
+    : Payload<D>
+  : D;
+```
+
+Example:
+
+```ts
+import { type ServerData, type ServerPosition } from "eventradio/server";
+
+type Amount = ServerData<() => { at: ServerPosition; data: number }, true>;
+```
+
+### `ServerPosition`
+
+Identify one change in a channel or stream. Both numbers are nonnegative safe integers.
+
+```ts
+interface ServerPosition {
+  /** Increase the epoch whenever the numbering is reset. */
+  readonly epoch: number;
+  /** Start at zero and add one for each publication. */
+  readonly seq: number;
+}
+```
+
+Example:
+
+```ts
+import { type ServerPosition } from "eventradio/server";
+
+const start: ServerPosition = { epoch: 3, seq: 0 };
+```
+
+### `HubSocket`
+
+Pass an open server socket. The hub never keeps its own send queue.
+
+```ts
+interface HubSocket {
+  /** Report queued bytes when the transport exposes them. Otherwise only each write is bounded. */
+  readonly bufferedAmount?: number;
+  /** Supply a method instead when the transport uses one to count queued bytes. */
+  readonly getBufferedAmount?: () => number;
+  /** Take the text synchronously. Return nothing, true or a positive byte count for success,
+   * or -1 if the transport queued it. Anything else closes the connection. */
+  readonly send: (text: string) => void | number | boolean;
+  /** Close the underlying connection with this application code. */
+  readonly close: (code: number) => void;
+}
+```
+
+Example:
+
+```ts
+import { type HubSocket } from "eventradio/server";
+
+const socket: HubSocket = { send: () => true, close() {} };
+```
+
+### `HubConnection`
+
+Route one socket's callbacks to this handle, never to a lookup by user.
+
+```ts
+interface HubConnection {
+  /** Pass each incoming frame as received. Only text commands are accepted. */
+  readonly message: (frame: unknown) => void;
+  /** Release the socket on close or error. Repeating this has no effect. */
+  readonly close: Stop;
+}
+```
+
+Example:
+
+```ts
+import { type HubConnection } from "eventradio/server";
+
+const disconnected = (client: HubConnection) => client.close();
+```
+
+### `HubOptions`
+
+Give each hub a policy for live joins and history reads.
+
+```ts
+type HubOptions<User = unknown, Numbered extends boolean = boolean> = {
+  /** Check the event and key against the authenticated user. Return false only for permanent denial.
+   * Treat both strings as untrusted. Stop pending work when the signal aborts. */
+  readonly authorize: (
+    user: User,
+    event: string,
+    key: string | undefined,
+    signal: AbortSignal,
+  ) => boolean | Promise<boolean>;
+  /** Forward each serialized publication to the other processes, never back to this one.
+   * Preserve order, use a shared store for history and reconnect clients if the link loses events. */
+  readonly broadcast?: (frame: string) => void | Promise<void>;
+  /** Require input within this many milliseconds. Clients can send the text ping and expect pong.
+   * Leave this unset for quiet channels or when the transport sends its own heartbeats. */
+  readonly heartbeatMs?: number;
+  /** Use this clock for deadlines and heartbeats. */
+  readonly clock?: Clock;
+  /** Bound resource use. Every limit must be a positive safe integer. */
+  readonly limits?: {
+    /** Accept at most this many open sockets, by default 65536. */
+    readonly maxClients?: number;
+    /** Limit memberships and outstanding checks per socket, each to 64 by default. */
+    readonly channels?: number;
+    /** Accept this many commands per socket in each one-second window, including pings. The default is 256. */
+    readonly commandsPerSecond?: number;
+    /** Limit a command or history URL to this many UTF-8 bytes, by default 4096. */
+    readonly frameBytes?: number;
+    /** Limit queued UTF-8 bytes including the outgoing frame, by default 262144.
+     * The WebSocket client charges three bytes per UTF-16 code unit. Give it three times
+     * this limit to accept even an all-ASCII frame that fills the queue. */
+    readonly bytes?: number;
+    /** Limit outstanding permission checks and reads across the hub, by default 4096. */
+    readonly pending?: number;
+    /** Give a join or HTTP read this long to complete, by default 10000 milliseconds. */
+    readonly ageMs?: number;
+  };
+} & (Numbered extends true
+  ? {
+      /** Number changes as { at, data } and serve them over HTTP. Use well-formed Unicode
+       * for names and keys so the same channel can be addressed in a URL. */
+      readonly history: HubMemory | HubStore;
+    }
+  : {
+      /** Omit history to send each value directly to the decoder. */
+      readonly history?: never;
+    });
+```
+
+Example:
+
+```ts
+import { type HubOptions } from "eventradio/server";
+
+const policy: HubOptions<string> = {
+  authorize: (user, event, key) => event === "inbox" && user === key,
+};
+```
+
+### `Hub`
+
+One hub serves one set of channels and their history.
+
+```ts
+type Publication<E extends object, Numbered extends boolean> = {
+  [K in keyof E & (string | number)]: E[K] extends Events[string]
+    ? [
+        event: `${K}`,
+        ...key: E[K] extends Keyed<never[], Rule> ? [key: string] : [],
+        data: ServerData<E[K], Numbered>,
+      ]
+    : [event: `${K}`, data: E[K]] | [event: `${K}`, key: string, data: E[K]];
+}[keyof E & (string | number)];
+
+interface Hub<E extends object, User = unknown, Numbered extends boolean = false> {
+  /** Call this after authentication. A new socket gets a separate set of joins. */
+  readonly open: (socket: HubSocket, user: User) => HubConnection;
+  /** Pass a canonical string key for keyed channels. If a client decodes { at, data } and you
+   * enable history, publish just data. Await the write before publishing the next change to
+   * the same channel. A failed broadcast does not undo a committed write. */
+  readonly publish: (...args: Publication<E, Numbered>) => Promise<void>;
+  /** Accept a frame from a trusted peer's broadcast. Never use this for client input. */
+  readonly receive: (frame: string) => void;
+  /** Serve a GET with event and optional key. Add after for replay, then head and next for
+   * subsequent pages. Encode positions as JSON. A number stands for a sequence in epoch zero. */
+  readonly respond: (request: Request, user: User) => Promise<Response>;
+}
+```
+
+Example:
+
+```ts
+import { type Hub } from "eventradio/server";
+
+const post = (hub: Hub<{ note: typeof String }, string>) => hub.publish("note", "Hello");
+```
+
+## `eventradio/server/sse`
+
+### `createStream`
+
+Serve named events as JSON text. With history each value becomes `{ at, event, data }`. A single id covers all names. For dense ordering, use one event name without filtering. Publish JSON values. A filter sees a fresh copy decoded from that same JSON. Authenticate every request before calling respond. A resume id is not proof of access. The reserved event `expired` asks the reader to fetch a snapshot and resumes at the new head.
+
+```ts
+declare function createStream<E extends object>(
+  options: StreamServerOptions<true>,
+): Stream<E, true>;
+declare function createStream<E extends object>(options?: StreamServerOptions<false>): Stream<E>;
+```
+
+Example:
+
+```ts
+import { createStream } from "eventradio/server/sse";
+
+const notices = createStream<{ note: string }>({ history: { epoch: 3, count: 100 } });
+const serve = (request: Request) => notices.respond(request);
+notices.publish("note", "Ready");
+```
+
+### `StreamEntry`
+
+Keep the exact JSON text that was committed, not a reference to a mutable object.
+
+```ts
+interface StreamEntry {
+  /** Use the event name supplied by the publisher. */
+  readonly event: string;
+  /** Store the encoded payload without the SSE fields or position. */
+  readonly json: string;
+}
+```
+
+Example:
+
+```ts
+import { type StreamEntry } from "eventradio/server/sse";
+
+const entry: StreamEntry = { event: "count", json: "12" };
+```
+
+### `StreamStore`
+
+Share one log across processes serving the same audience. Operations must be synchronous, atomic and non-reentrant. Each append adds one to the sequence and commits immutable JSON. Reset only by increasing the epoch. A head includes all commits before the call started. Bound retained data and reads by count, bytes and age. If a cut has been trimmed or exceeds the read budget, return `expired`, never a partial interval. Notify peers after committing.
+
+```ts
+interface StreamStore {
+  /** Read the current committed position, even when no entries remain. */
+  readonly head: () => ServerPosition;
+  /** Assign the next position and make the entry visible before returning it. Throw only if nothing was committed. */
+  readonly append: (entry: StreamEntry) => ServerPosition;
+  /** Return a stable copy in order, excluding after and including through. */
+  readonly read: (
+    after: ServerPosition,
+    through: ServerPosition,
+  ) => readonly StreamEntry[] | "expired";
+}
+```
+
+Example:
+
+```ts
+import { createStream, type StreamStore } from "eventradio/server/sse";
+
+declare const store: StreamStore;
+const feed = createStream<{ count: number }>({ history: store });
+```
+
+### `StreamServerOptions`
+
+Set the retention and delivery limits separately. Use one stream per audience.
+
+```ts
+type StreamServerOptions<Numbered extends boolean = boolean> = {
+  /** Allow 256 pending blocks, 262144 wire bytes and 30 seconds per reader by default.
+   * As in the sse source, each event must also fit at twice the length of its data string,
+   * including the JSON envelope when history is enabled.
+   * Shared publishers reserve room for the longest possible position before committing.
+   * The opening block has its own slot. An empty queue always admits one control block.
+   * Disconnect a slow reader rather than retaining more data. */
+  readonly limits?: Partial<Limits> & {
+    /** Allow at most this many open responses. The default is 1024. */
+    readonly maxClients?: number;
+  };
+  /** Send this reconnect delay in milliseconds. The default is 3000. */
+  readonly retryMs?: number;
+  /** Send a comment after this many idle milliseconds. The default is 15000.
+   * Set the HTTP server's idle timeout above this delay or disable it for the route. */
+  readonly heartbeatMs?: number;
+  /** Use this clock for deadlines and retention. Without history the initial id uses the clock time. */
+  readonly clock?: Clock;
+} & (Numbered extends true
+  ? {
+      /** Keep a bounded log or supply a shared store. Use a greater epoch after losing the log. */
+      readonly history: HistoryOptions | StreamStore;
+      /** After a local commit, tell peers to call refresh on the same shared store.
+       * Send the notification synchronously. Call refresh after reconnecting to recover missed notices. */
+      readonly notify?: Stop;
+    }
+  : {
+      /** Omit history to send JSON values directly without a numbered envelope. */
+      readonly history?: never;
+      /** Notifications require a shared store. */
+      readonly notify?: never;
+    });
+```
+
+Example:
+
+```ts
+import { type StreamServerOptions } from "eventradio/server/sse";
+
+const settings: StreamServerOptions = { history: { epoch: 3, count: 64 }, retryMs: 1000 };
+```
+
+### `Stream`
+
+Serve one audience. All event names on this stream share one sequence.
+
+```ts
+type StreamPublication<E, Numbered extends boolean> = {
+  [K in keyof E & (string | number)]: E[K] extends Keyed<never[], Rule>
+    ? never
+    : [event: Exclude<`${K}`, "expired" | "">, data: ServerData<E[K], Numbered>];
+}[keyof E & (string | number)];
+
+interface Stream<E extends object, Numbered extends boolean = false> {
+  /** Return a streaming GET response. Only a synchronous true admits a filtered event, including replay. */
+  readonly respond: {
+    (request: Request, filter?: (...args: StreamPublication<E, Numbered>) => boolean): Response;
+    (request: Request, filter: (event: StreamPublication<E, Numbered>[0]) => boolean): Response;
+  };
+  /** Commit a JSON value and queue it for every connected reader. With history, publish only
+   * the data field of a numbered client event. If delivery or notification fails after the
+   * commit, follow the error's retry instructions instead of publishing again. */
+  readonly publish: (...args: StreamPublication<E, Numbered>) => ServerPosition;
+  /** Deliver commits from other processes without republishing them. */
+  readonly refresh: Stop;
+  /** Read one complete cut of raw SSE data strings. Only expose it to the full authorized audience. */
+  readonly replay: (after: number | ServerPosition) =>
+    | "expired"
+    | {
+        /** This is the latest committed position at the start of the read. */
+        readonly head: ServerPosition;
+        /** A complete reply ends at its head. */
+        readonly end: ServerPosition;
+        /** Decode each string exactly as for a live event. */
+        readonly items: readonly string[];
+      };
+  /** Read a complete state synchronously at this exact position, without publishing changes. */
+  readonly snapshot: <S>(read: (at: ServerPosition) => S & Valid<S>) => {
+    /** The state includes every commit through this position. */
+    readonly at: ServerPosition;
+    /** This is the state returned by the application. */
+    readonly state: S;
+  };
+}
+```
+
+Example:
+
+```ts
+import { type Stream } from "eventradio/server/sse";
+
+const send = (stream: Stream<{ note: string }>) => stream.publish("note", "Ready");
 ```
 
 ## `eventradio/socket-io`

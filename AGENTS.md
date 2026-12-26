@@ -25,6 +25,10 @@ This guide is for changing the repository. For using the package in an app, star
 | `src/devtools.ts`, `src/panel-view.ts`, `src/panel-style.ts` | The read-only panel and TanStack Devtools plugin                         |
 | `src/cli.ts`, `src/mcp.ts`                                   | The stream listener, report file and MCP server                          |
 | `src/mcp-meta.ts`, `src/mcp-report.ts`                       | Request metadata, report checks and read-only tools                      |
+| `src/server.ts`, `src/hub-wire.ts`, `src/hub-work.ts`        | The WebSocket hub, its frames and its bounded checks                     |
+| `src/hub-history.ts`, `src/server-history.ts`                | History for each channel and the shared bounded log                      |
+| `src/server-sse.ts`, `src/stream-history.ts`                 | The event stream and its history                                         |
+| `src/stream-reader.ts`                                       | The bounded queue of each stream reader                                  |
 | `src/intercept.ts`, `src/recording.ts`                       | Test wrappers and redaction before storage                               |
 | `src/playback.ts`, `src/faults.ts`                           | Timed playback and repeatable faults                                     |
 | `src/input.ts`, `src/local.ts`, `src/testing.ts`             | Local producers and the controllable test source                         |
@@ -35,7 +39,7 @@ This guide is for changing the repository. For using the package in an app, star
 | `tests/helper.ts`, `tests/wire.ts`, `tests/stream.ts`        | Test sessions, sockets and streaming responses                           |
 | `tests/acceptance/`                                          | Outages, account switches and restarts with several live sources         |
 | `tests/types.ts`, `scripts/consumer.ts`                      | Inference, rejected uses and checks against the packed package           |
-| `docs/ordered.md`, `docs/debugging.md`                       | Server requirements for recovery and ways to inspect delivery            |
+| `docs/server.md`, `docs/ordered.md`, `docs/debugging.md`     | The server entry points, recovery rules and ways to inspect delivery     |
 | `docs/api.md`, `scripts/api.ts`                              | Generated reference. Edit the comments in `src` and run `bun run docs`   |
 | `examples/recipes/`, `docs/recipes.md`                       | Checked examples and their exact copies                                  |
 | `site/`, `scripts/site.ts`, `scripts/browser.ts`             | Demo, document pages and browser checks                                  |

@@ -36,6 +36,8 @@ The listener prints `42` and `{ at: 42, state: 42 }` once. The snapshot sets the
 
 For a WebSocket with a snapshot and history over HTTP, see the [trade volume recipe](recipes.md#numbered-trades). There the position counts trades and the state adds up their volumes.
 
+If your server uses [eventradio/server](server.md#history-and-recovery), the hub confirms joins, numbers the changes and serves snapshots and history. You still choose a rule and write the client's two requests. The server rules below are for other servers.
+
 ## Choose a rule
 
 Suppose the last accepted position is 41 and the next message says 47. What does the server promise **for this channel**?
@@ -58,6 +60,8 @@ Check `channel.status.getSnapshot().freshness` before showing a total. A change 
 
 ## Subscribe before reading
 
+The hub does this for you. Another server has to keep this order.
+
 1. The app subscribes with `on` or `value.subscribe`. The server starts covering new changes for this subscription. It must deliver them or signal a break.
 2. Confirm that subscription before sending data. With [channels](api.md#channels), answer `{"join":"trade","key":"NOVA","id":7}` with `{"type":"joined","id":7}`. Echo the actual id, not just the name. In a custom adapter call `sink.joined()` only when coverage starts.
 3. Only then does eventradio request a snapshot or replay. The server must read a consistent value at least as new as the start of that request. A snapshot includes every change through its position. Return the state and position together.
@@ -68,6 +72,8 @@ The default WebSocket protocol assumes coverage starts when the socket opens. It
 Reading first and subscribing second can lose a change between the two steps. A successful connection alone cannot close that gap. Silence cannot reveal a lost final event. If the server can silently drop it, check the latest position separately rather than relying on this guarantee.
 
 ## Number the same stream on every path
+
+The hub numbers each channel on its own. An [event stream](server.md#event-streams) has one position for all its events.
 
 Use the same account, event and filter for the subscription, snapshot and history. A sequence shared by all symbols is not dense after filtering to one symbol. Number each symbol separately or subscribe to the whole sequence.
 
