@@ -297,10 +297,12 @@ async function examples(page: Page) {
   }
   const links: string[] = [];
   async function layout() {
-    await fits(page, [320, 390, 741, 1280, 1920, 390]);
-    const href = await page.locator("#demo a").getAttribute("href");
-    check(href, "The example is missing its documentation link.");
-    links.push(href);
+    await fits(page, [320, 361, 390, 741, 1280, 1920, 390]);
+    const docs = await page
+      .locator("#demo a[href]")
+      .evaluateAll((anchors) => anchors.map((link) => link.getAttribute("href")!));
+    check(docs.length, "The example is missing its documentation link.");
+    links.push(...docs);
   }
   await select("Connections").focus();
   await page.keyboard.press("ArrowRight");
@@ -379,6 +381,74 @@ async function examples(page: Page) {
     (await page.locator(".radio h2").innerText()) === "9 listeners, 2 open connections",
     "Switching examples left extra subscriptions.",
   );
+
+  const loaded = scripts;
+  await select("Gaps").press("Space");
+  check(await select("Gaps").isChecked(), "The space bar did not select Gaps.");
+  const drop = button("Drop 3 messages");
+  const counts = page.locator(".result");
+  const panel = page.getByRole("region", { name: "eventradio retained history" });
+  const decisions = panel.getByRole("list", { name: "Decisions, newest first" });
+  // Let React replace the loading message before advancing the replay clock.
+  await page.clock.runFor(500);
+  await counts.locator('[data-state="current"]').waitFor();
+  check(scripts > loaded, "The gap example was not loaded on demand.");
+  await results("40", "40", "40");
+  await drop.press("Enter");
+  await counts.locator('[data-state="stale"]').waitFor();
+  await results("44", "41", "40");
+  await counts.filter({ hasText: "44 arrived after 40" }).waitFor();
+  await counts.filter({ hasText: "requested orders 41 to 44" }).waitFor();
+  await drop.press("Enter");
+  await page.clock.runFor(500);
+  await results("44", "41", "40");
+  await decisions.filter({ hasText: "3 events are missing" }).waitFor();
+  await decisions.filter({ hasText: "requested a replay" }).waitFor();
+  check(!(await decisions.locator("code.accept").count()), "An order passed the gap.");
+  await fits(page, [320]);
+  for (const area of [panel, decisions]) {
+    check(
+      await area.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      "The embedded history overflows at 320px.",
+    );
+  }
+  await page.clock.runFor(2000);
+  await counts.locator('[data-state="current"]').waitFor();
+  await results("44", "41", "44");
+  await counts.filter({ hasText: "41, 42, 43, 44" }).waitFor();
+  check((await decisions.locator("code.accept").count()) === 4, "Wrong delivery count.");
+  check((await decisions.locator("code.duplicate").count()) === 1, "The overlap went unnoticed.");
+  await layout();
+  const scheme = () => panel.evaluate((node) => getComputedStyle(node).colorScheme);
+  await button("Switch to dark mode").click();
+  check((await scheme()) === "dark", "The panel ignored the dark theme.");
+  await button("Switch to light mode").click();
+  check((await scheme()) === "light", "The panel ignored the light theme.");
+
+  await drop.click();
+  await results("48", "42", "44");
+  await page.clock.runFor(2000);
+  await counts.filter({ hasText: "45, 46, 47, 48" }).waitFor();
+  await results("48", "42", "48");
+
+  // Leave during a request. A new example must not inherit its counter or history.
+  await drop.click();
+  await counts.locator('[data-state="stale"]').waitFor();
+  const mount = await panel.evaluateHandle((node) => (node.getRootNode() as ShadowRoot).host);
+  await select("Connections").check();
+  await page.clock.runFor(2500);
+  check(
+    await mount.evaluate((node) => node.parentNode === null),
+    "The panel stayed mounted after leaving the counter.",
+  );
+  await mount.dispose();
+  await select("Gaps").check();
+  await counts.locator('[data-state="current"]').waitFor();
+  await results("40", "40", "40");
+  await page.clock.runFor(500);
+  await decisions.locator("code.current").waitFor();
+  check(!(await decisions.locator("code.gap").count()), "The next counter kept an old gap.");
+  await select("Connections").check();
   return links;
 }
 
@@ -402,6 +472,28 @@ async function documents(browser: Browser, examples: string[]) {
       check(await page.locator('aside a[aria-current="page"]').count(), `Missing menu: ${file}`);
       check(await page.locator(".contents a").count(), `Missing contents: ${file}`);
       await page.getByRole("link", { name: "Edit on GitHub" }).waitFor();
+    }
+    if (file === "api.html") {
+      for (const [entry, name] of [
+        ["ordered", "Replay"],
+        ["testing", "replay"],
+      ] as const) {
+        const index = page.locator("article li").filter({ hasText: `eventradio/${entry}:` });
+        const link = index.getByRole("link", { name, exact: true });
+        const target = await link.evaluate((item) => {
+          const heading = document.querySelector(item.getAttribute("href")!);
+          let section = heading?.previousElementSibling;
+          while (section && section.tagName !== "H2") section = section.previousElementSibling;
+          return [
+            heading?.querySelector("code")?.textContent,
+            section?.querySelector("code")?.textContent,
+          ];
+        });
+        check(
+          target[0] === name && target[1] === `eventradio/${entry}`,
+          `Wrong API target: ${entry}/${name}.`,
+        );
+      }
     }
     const ids = await page
       .locator("[id]")

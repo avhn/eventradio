@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import type { Channel, Connection, Store } from "eventradio";
 import { useStatus, useValue } from "eventradio/react";
 import { Push, Refetch } from "./examples.js";
@@ -283,7 +283,17 @@ function Market({
   );
 }
 
-const choices = ["Connections", "Resume", "Push", "Refetch"] as const;
+const Gaps = lazy(() =>
+  import("./gaps.js").catch(() => ({
+    default: () => (
+      <p className="log" role="status">
+        Could not load the gap example. Reload the page to try again.
+      </p>
+    ),
+  })),
+);
+
+const choices = ["Connections", "Resume", "Push", "Refetch", "Gaps"] as const;
 type Example = (typeof choices)[number];
 
 /** Keep the desk open between the two examples that use it.
@@ -329,6 +339,17 @@ export function Demo({ initial }: { initial: Desk }) {
       {desk && <Market desk={desk} resume={example === "Resume"} switchUser={switchUser} />}
       {example === "Push" && <Push />}
       {example === "Refetch" && <Refetch />}
+      {example === "Gaps" && (
+        <Suspense
+          fallback={
+            <p className="log" role="status">
+              Loading the gap example.
+            </p>
+          }
+        >
+          <Gaps />
+        </Suspense>
+      )}
     </>
   );
 }

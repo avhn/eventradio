@@ -223,7 +223,7 @@ await write(
     (_, href: string) => `](${new URL(link(href, "llms.txt"), homepage).href})`,
   ),
 );
-// Include shared chunks once, but not the query example loaded on demand.
+// Count shared chunks once. The query and gap examples load only when selected.
 const initial = new Set(["./main.js", "./controls.js", "./site.css"]);
 for (const file of initial) {
   const output = bundle.metafile!.outputs[file];
