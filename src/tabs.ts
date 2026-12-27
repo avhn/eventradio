@@ -355,6 +355,9 @@ function participate(
         !packet.from ||
         !Number.isFinite(packet.at) ||
         !Number.isSafeInteger(packet.seq) ||
+        (packet.kind === "data" || packet.kind === "present"
+          ? packet.seq <= 0
+          : packet.seq !== 0) ||
         (packet.to !== "" && packet.to !== id)
       )
         return;
@@ -502,6 +505,8 @@ function participate(
     if (page.blocked()) {
       show?.({ phase: "offline", retryAt: null });
       leave();
+      // A status listener can bring the page back before the old link is released.
+      if (!page.blocked()) start();
     } else if (close) check?.();
     else start();
   }

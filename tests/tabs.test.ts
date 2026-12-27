@@ -21,7 +21,7 @@ import { poll } from "eventradio/poll";
 import { schema } from "eventradio/schema";
 import { sse, type StreamFetch } from "eventradio/sse";
 import { tabs } from "eventradio/tabs";
-import { fakeClock } from "eventradio/testing";
+import { fakeClock, testSource } from "eventradio/testing";
 import { fromWorker } from "eventradio/worker";
 import { graphql, subscription } from "eventradio/graphql";
 import { phoenix } from "eventradio/phoenix";
@@ -604,6 +604,29 @@ test("pagehide and freeze release the channel and lock until both lifecycle bloc
   b.emit("room:A", 2);
   expect(first.seen).toEqual([1, 2]);
   first.client.end();
+  await b.clean();
+});
+
+test("a page that returns during the offline notification resumes a pending login", async () => {
+  const b = browser({ slow: true });
+  const tab = b.open();
+  const { feed } = tab.client.status;
+  try {
+    await b.tick();
+    const stop = feed.subscribe(() => {
+      if (feed.getSnapshot().phase === "offline") window.dispatchEvent(new Event("pageshow"));
+    });
+    window.dispatchEvent(new Event("pagehide"));
+    await b.tick();
+    stop();
+    expect(feed.getSnapshot().phase).toBe("connecting");
+    expect(b.servers.size).toBe(1);
+    [...b.servers][0]!.ready();
+    b.emit("room:A", 3);
+    expect(tab.seen).toEqual([3]);
+  } finally {
+    tab.client.end();
+  }
   await b.clean();
 });
 
@@ -1198,6 +1221,177 @@ test("fixed channels do not count against the shared key limit", async () => {
   const phases = [count, total, a.quote].map((ch) => ch.status.getSnapshot().phase);
   a.client.end();
   expect(phases).toEqual(["active", "active", "active"]);
+  await b.clean();
+});
+
+test("repeated over-limit peer joins leave only the owner's live destination", async () => {
+  const b = browser({ maxKeys: 1, slow: true });
+  const owner = b.open();
+  await b.tick();
+  // Capture the owner's delivery map only during its synchronous join.
+  const writes = spyOn(Map.prototype, "set");
+  let destinations: Map<Sink, unknown>;
+  try {
+    [...b.servers][0]!.ready();
+    const index = writes.mock.calls.findIndex(
+      ([sink, entry]) => (sink as Sink)?.event === "quote" && (entry as { local?: boolean })?.local,
+    );
+    destinations = writes.mock.results[index]!.value as Map<Sink, unknown>;
+  } finally {
+    writes.mockRestore();
+  }
+  const peer = b.open("room:A", "EXTRA");
+  try {
+    await b.tick();
+    for (let i = 0; i < 15; i++) await b.tick(1000);
+    expect(owner.problems.length).toBeGreaterThan(1);
+    expect(owner.problems.every((problem) => problem.code === "overflow")).toBe(true);
+    b.emit("room:A", 4);
+    expect(owner.seen).toEqual([4]);
+    expect([...destinations.keys()].map((sink) => [sink.key, sink.signal.aborted])).toEqual([
+      [owner.key, false],
+    ]);
+  } finally {
+    peer.client.end();
+    owner.client.end();
+    b.errors.splice(0);
+    await b.clean();
+  }
+});
+
+test("a malformed opening command cannot subscribe a peer or disable its limits", async () => {
+  const b = browser();
+  const owner = b.open();
+  await b.tick();
+  const { joins } = [...b.servers][0]!;
+  const other = new BroadcastChannel([...b.channels][0]!.name);
+  const { from: to } = b.packets.find(
+    (packet) => (packet as { kind: string }).kind === "leader",
+  ) as { from: string };
+  const limits = { count: 2, bytes: 4096, ageMs: 50 };
+  const route = { event: "quote", id: 1, key: "EXTRA" };
+  const commands = [
+    ["start", {}, false, [route]],
+    ["start", { ...limits, ageMs: Infinity }, false, [route]],
+    ["start", limits, false, [route, { ...route, key: "ALIAS" }]],
+    ["start", limits, false, [route, { ...route, id: -1 }]],
+    ["start", limits, false, [route, { id: 2, event: 1 }]],
+  ];
+  try {
+    for (const [i, body] of commands.entries()) {
+      other.postMessage({
+        v: 2,
+        kind: "data",
+        to,
+        from: `peer:${i}`,
+        at: b.time.now(),
+        seq: 1,
+        body,
+      });
+    }
+    await b.tick();
+    expect([...joins].map((sink) => sink.key)).toEqual(["NOVA"]);
+    b.emit("room:A", 4);
+    await b.tick();
+    expect(owner.seen).toEqual([4]);
+  } finally {
+    other.close();
+    owner.client.end();
+  }
+  await b.clean();
+});
+
+test("a peer cannot open unknown events or excess keys in a shared worker during login", async () => {
+  const b = browser();
+  b.page();
+  const worker = new WorkerPeer();
+  const feed = fromWorker(worker.open, { quote: keyed(Number) }, { maxKeys: 1 });
+  const owner = createClient({ feed: tabs(feed, { name: "room:A" }) }, { clock: b.time });
+  owner.events.feed.quote("NOVA").on(() => {});
+  await b.tick();
+  const peer = b.open("room:A", "EXTRA");
+  try {
+    // An older build can have events this owner does not know about.
+    peer.client.events.feed.total.on(() => {});
+    await b.tick();
+    expect(
+      worker.sent.filter((message) => Array.isArray(message) && message[0] === "join"),
+    ).toEqual([]);
+  } finally {
+    peer.client.end();
+    owner.end();
+  }
+  await b.clean();
+});
+
+test("a worker can become ready between any two commands replacing a pending peer key", async () => {
+  const b = browser();
+  b.page();
+  const worker = new WorkerPeer();
+  const events = { count: Number, quote: keyed(Number) };
+  const feed = fromWorker(worker.open, events, { maxKeys: 1, keepMs: 0 });
+  const owner = createClient({ feed: tabs(feed, { name: "room:A" }) }, { clock: b.time });
+  owner.events.feed.count.on(() => {});
+  await b.tick();
+  const peer = b.open("room:A", "FIRST");
+  const wire = testSource(events, { owner: "borrowed" });
+  const port = workerPort(wire.source, b.time);
+  try {
+    await b.tick();
+    owner.events.feed.quote("NEXT").on(() => {});
+    await b.tick();
+    // Replay the opening commands and reconnect after each one to observe every intermediate set.
+    const snapshots: (string | undefined)[][] = [];
+    for (const command of worker.sent) {
+      if (!Array.isArray(command) || command[0] === "use") continue;
+      port.postMessage(command);
+      await Promise.resolve();
+      const upstream = wire.at(0);
+      upstream.open();
+      snapshots.push(
+        upstream.joins
+          .filter((sink) => !sink.signal.aborted && sink.event === "quote")
+          .map((sink) => sink.key),
+      );
+      upstream.down();
+    }
+    expect(snapshots).toEqual([[], ["FIRST"], [], ["NEXT"]]);
+  } finally {
+    port.terminate();
+    peer.client.end();
+    owner.end();
+  }
+  await b.clean();
+});
+
+test("a shared worker login refusal also ends waiting peers", async () => {
+  const b = browser();
+  b.page();
+  const worker = new WorkerPeer();
+  const feed = fromWorker(worker.open, { quote: keyed(Number) });
+  const problems: Problem[] = [];
+  const owner = createClient(
+    { feed: tabs(feed, { name: "room:A" }) },
+    { clock: b.time, onError: (problem) => problems.push(problem) },
+  );
+  owner.events.feed.quote("NOVA").on(() => {});
+  await b.tick();
+  const peer = b.open();
+  try {
+    await b.tick();
+    worker.reply(["fail", "refused", undefined]);
+    await b.tick(15000);
+    expect(owner.status.feed.getSnapshot().phase).toBe("refused");
+    expect(peer.client.status.feed.getSnapshot().phase).toBe("refused");
+    for (const errors of [problems, peer.problems])
+      expect(errors.map((problem) => problem.code)).toEqual(["refused"]);
+    expect(worker.stops).toBe(1);
+    expect(b.starts).toEqual([]);
+    expect(b.errors.splice(0)).toHaveLength(1);
+  } finally {
+    peer.client.end();
+    owner.end();
+  }
   await b.clean();
 });
 
@@ -2369,6 +2563,28 @@ test("tab packets need a current address, sequence and a complete batch before l
   );
 }, 30000);
 
+test("a damaged command sequence cannot turn a tab notice into a permanent refusal", async () => {
+  const b = browser();
+  const owner = b.open(),
+    follower = b.open();
+  await b.tick();
+  const other = new BroadcastChannel([...b.channels][0]!.name);
+  const leader = b.packets.find((packet) => (packet as { kind: string }).kind === "leader");
+  try {
+    for (const seq of [-1, 1])
+      other.postMessage({ ...(leader as object), kind: "end", seq, body: "refused" });
+    await b.tick();
+    b.emit("room:A", 7);
+    await b.tick();
+    expect(follower.seen).toEqual([7]);
+  } finally {
+    other.close();
+    follower.client.end();
+    owner.client.end();
+  }
+  await b.clean();
+});
+
 async function sendTabBody(kind: string, body: unknown) {
   const b = browser();
   const owner = b.open(),
@@ -2382,7 +2598,8 @@ async function sendTabBody(kind: string, body: unknown) {
   expect(packet.kind).toBe("data");
   const address =
     kind === "hello" || kind === "present" ? { from: packet.to, to: packet.from } : packet;
-  other.postMessage({ ...packet, ...address, kind, body });
+  const notice = kind === "data" || kind === "present" ? {} : { seq: 0 };
+  other.postMessage({ ...packet, ...address, ...notice, kind, body });
   await b.tick();
   other.close();
   expect(follower.seen).toEqual([]);

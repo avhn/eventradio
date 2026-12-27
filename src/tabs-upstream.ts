@@ -1,4 +1,4 @@
-import type { Delivery } from "./channel.js";
+import { identity, type Delivery } from "./channel.js";
 import { createClient } from "./client.js";
 import { noop } from "./list.js";
 import type { Shared } from "./remote.js";
@@ -40,7 +40,13 @@ function catalog(spec: Definition) {
  */
 export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof gateOf>) {
   const { name, report } = gate;
-  const shared: Shared = { gate, peers: new Map() };
+  const shared: Shared = {
+    gate,
+    peers: new Map(),
+    accepts: (event, key, keys) =>
+      available(event, key) &&
+      (key === undefined || keys < identity(connection).host.policy.maxKeys),
+  };
   const { clock } = scope;
   const { control, events } = catalog(spec);
   const adapter = spec["eventradio.v1.adapter"];
@@ -226,17 +232,21 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
   const channels = client.events[name]!;
   const connection = channels[control] as Channel<Input>;
 
+  function available(event: string, key: string | undefined) {
+    const entry = channels[event];
+    return (
+      !!entry &&
+      event !== control &&
+      (typeof entry === "function" ? typeof key === "string" : key === undefined)
+    );
+  }
   function join(sink: Delivery, live: Attempt["live"], local: boolean) {
     const { event, key } = sink;
-    const entry = channels[event];
-    if (
-      !entry ||
-      event === control ||
-      (typeof entry === "function" ? typeof key !== "string" : key !== undefined)
-    ) {
+    if (!available(event, key)) {
       sink.refuse();
       return noop;
     }
+    const entry = channels[event]!;
     const channel = typeof entry === "function" ? entry(key!) : entry;
     const losses = channel.status.getSnapshot().losses;
     let answer: "active" | "retry" | "refused" | "ended" | undefined;
@@ -302,8 +312,8 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
       for (const input of inputs)
         if (input.event === event && input.key === key) input.rejected?.();
     };
-    destinations.set(sink, { local, commit });
     const unwatch = channel.status.subscribe(check);
+    destinations.set(sink, { local, commit });
     try {
       const leave = channel.on((value) => {
         // A presence roster can publish before the corresponding status notification.

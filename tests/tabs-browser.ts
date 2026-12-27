@@ -156,6 +156,13 @@ for (const engine of engines) {
       check(1);
       send(42);
       await Promise.all([a, b, c].map((page) => wait(page, "active:current", "42,")));
+      // Replay the page cache signals separately. A page can still be frozen on return.
+      await b.evaluate(() => {
+        window.dispatchEvent(new Event("pagehide"));
+        document.dispatchEvent(new Event("freeze"));
+        window.dispatchEvent(new Event("pageshow"));
+      });
+      await wait(b, "waiting:stale", "42,");
       const original = send;
       await login(c, "account-81");
       check(2);
@@ -163,27 +170,26 @@ for (const engine of engines) {
       send(81);
       await Promise.all([
         wait(a, "active:current", "42,43,"),
-        wait(b, "active:current", "42,43,"),
+        wait(b, "waiting:stale", "42,"),
         wait(c, "active:current", "81,"),
       ]);
+      await b.evaluate(() => document.dispatchEvent(new Event("resume")));
+      await wait(b, "active:stale", "42,");
       await login(c, "account-42");
       check(2);
       original(44);
-      await Promise.all([wait(b, "active:current", "42,43,44,"), wait(c, "active:current", "44,")]);
+      await Promise.all([wait(b, "active:current", "42,44,"), wait(c, "active:current", "44,")]);
       await a.close();
-      await Promise.all([wait(b, "active:stale", "42,43,44,"), wait(c, "active:stale", "44,")]);
+      await Promise.all([wait(b, "active:stale", "42,44,"), wait(c, "active:stale", "44,")]);
       check(3);
       send(45);
       await Promise.all([
-        wait(b, "active:current", "42,43,44,45,"),
+        wait(b, "active:current", "42,44,45,"),
         wait(c, "active:current", "44,45,"),
       ]);
       check(3);
       send("not-a-price");
-      await Promise.all([
-        wait(b, "active:stale", "42,43,44,45,"),
-        wait(c, "active:stale", "44,45,"),
-      ]);
+      await Promise.all([wait(b, "active:stale", "42,44,45,"), wait(c, "active:stale", "44,45,")]);
       if (errors.length) throw new Error(errors.join(", "));
       await b.close();
       await c.close();
