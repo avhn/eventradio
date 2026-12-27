@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import fc from "fast-check";
 import type { Replay } from "eventradio/ordered";
 import { setupFeed } from "../ordered-feed.js";
-import { input, values, runs, unchanged } from "./cases.js";
+import { input, values, runs, prototypes } from "./cases.js";
 
 test("ordered accepts only decoded, contiguous changes within the page budget", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(
       input,

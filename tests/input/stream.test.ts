@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { stream } from "../stream.js";
-import { fragments, octets, runs, unchanged } from "./cases.js";
+import { fragments, octets, runs, prototypes } from "./cases.js";
 
 const encode = new TextEncoder();
 async function play(chunks: Uint8Array[], bytes: number) {
@@ -34,6 +34,7 @@ async function play(chunks: Uint8Array[], bytes: number) {
 }
 
 test("all byte cuts agree on decoded events, failure, resume id and retry delay", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(
       fragments,

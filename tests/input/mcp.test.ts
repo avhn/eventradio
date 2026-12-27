@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { fakeClock } from "eventradio/testing";
 import { serveTrace } from "../../src/mcp.js";
-import { input, values, runs, unchanged } from "./cases.js";
+import { input, values, runs, prototypes } from "./cases.js";
 
 const encode = new TextEncoder();
 const request = {
@@ -52,6 +52,7 @@ async function exchange(value: unknown, ...chunks: Uint8Array[]) {
 }
 
 test("a single JSON-RPC request has the same bounded answer across UTF-8 and line cuts", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(
       input,
@@ -90,6 +91,7 @@ test("a single JSON-RPC request has the same bounded answer across UTF-8 and lin
 }, 30000);
 
 test("an invalid or excessive report never reaches the resource reader", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(
       input,

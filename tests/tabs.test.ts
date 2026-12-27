@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import fc from "fast-check";
-import { input, values, runs, unchanged } from "./input/cases.js";
+import { input, values, runs, prototypes } from "./input/cases.js";
 import {
   createClient,
   keyed,
@@ -2320,6 +2320,7 @@ for (const limit of ["count", "bytes"] as const)
   });
 
 test("tab packets need a current address, sequence and a complete batch before local decoding", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(input, fc.integer({ min: 0, max: 4 }), async (sample, index) => {
       const b = browser();
@@ -2433,6 +2434,7 @@ test("a missing or null link body cannot interrupt the follower", async () => {
 });
 
 test("arbitrary tab message bodies cannot inject values or prevent takeover", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(input, fc.integer({ min: 0, max: 4 }), async (sample, index) => {
       const body = values(sample)[index];

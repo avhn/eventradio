@@ -10,7 +10,7 @@ import { channels, webSocket } from "eventradio/websocket";
 import { setup } from "../helper.js";
 import { network } from "../wire.js";
 import { Peer } from "../socket-io-peer.js";
-import { input, values, unchanged, runs } from "./cases.js";
+import { input, values, prototypes, runs } from "./cases.js";
 
 const url = "wss://example.org/app/key";
 const limits = { count: 4, bytes: 1024, ageMs: 500 };
@@ -76,6 +76,7 @@ function protocols(note: (raw: unknown) => number, make: ReturnType<typeof netwo
 }
 
 test("socket frames must pass both the wire limit and the event decoder", () => {
+  const unchanged = prototypes();
   fc.assert(
     fc.property(input, fc.integer({ min: 0, max: 4 }), (sample, index) => {
       const value = values(sample)[index];
@@ -116,6 +117,7 @@ test("socket frames must pass both the wire limit and the event decoder", () => 
 }, 30000);
 
 test("Socket.IO only decodes the first argument of a subscribed event within budget", () => {
+  const unchanged = prototypes();
   fc.assert(
     fc.property(input, fc.integer({ min: 0, max: 6 }), (sample, length) => {
       const args = values(sample).slice(0, length);

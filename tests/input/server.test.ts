@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { createHub } from "eventradio/server";
 import { fakeClock } from "eventradio/testing";
-import { input, values, runs, unchanged } from "./cases.js";
+import { input, values, runs, prototypes } from "./cases.js";
 
 const limit = 128;
 function fixture() {
@@ -21,6 +21,7 @@ function fixture() {
 }
 
 test("only complete, bounded join commands reach authorization", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(
       input,
@@ -71,6 +72,7 @@ test("only complete, bounded join commands reach authorization", async () => {
 }, 30000);
 
 test("history rejects extra parameters, malformed cursors and oversized URLs before authorization", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(input, fc.integer({ min: 0, max: 4 }), async (sample, index) => {
       const raw = values(sample)[index];

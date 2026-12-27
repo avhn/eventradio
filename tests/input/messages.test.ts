@@ -6,7 +6,7 @@ import { serviceWorker } from "eventradio/push";
 import { fromWorker } from "eventradio/worker";
 import { WorkerPeer } from "../worker-peer.js";
 import { setup } from "../helper.js";
-import { input, values, runs, unchanged } from "./cases.js";
+import { input, values, runs, prototypes } from "./cases.js";
 
 async function notification(bytes: Uint8Array) {
   const seen: unknown[] = [];
@@ -29,6 +29,7 @@ async function notification(bytes: Uint8Array) {
 }
 
 test("only bounded push identifiers cross from payload to controlling worker to page", async () => {
+  const unchanged = prototypes();
   const original = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
   const controller = {};
   const port = Object.assign(new EventTarget(), { controller });
@@ -73,6 +74,7 @@ test("only bounded push identifiers cross from payload to controlling worker to 
 }, 30000);
 
 test("the page validates a whole worker batch before decoding, even with a decoded flag", async () => {
+  const unchanged = prototypes();
   await fc.assert(
     fc.asyncProperty(
       input,

@@ -94,17 +94,20 @@ export function values([value, pairs, parts, bytes]: [
   ];
 }
 
-const originals = [Object.prototype, Array.prototype, Function.prototype].map((target) => ({
-  target,
-  descriptors: Object.getOwnPropertyDescriptors(target),
-  parent: Reflect.getPrototypeOf(target),
-}));
-/** Detect writes to the common prototypes, including non-enumerable properties. */
-export function unchanged() {
-  for (const { target, descriptors, parent } of originals) {
-    expect(Reflect.getPrototypeOf(target)).toBe(parent);
-    expect(Object.getOwnPropertyDescriptors(target)).toStrictEqual(descriptors);
-  }
+/** Remember the common prototypes and return a check that nobody wrote to them. Call it inside
+ * a test: Svelte replaces array methods in development as soon as another file loads it. */
+export function prototypes() {
+  const originals = [Object.prototype, Array.prototype, Function.prototype].map((target) => ({
+    target,
+    descriptors: Object.getOwnPropertyDescriptors(target),
+    parent: Reflect.getPrototypeOf(target),
+  }));
+  return () => {
+    for (const { target, descriptors, parent } of originals) {
+      expect(Reflect.getPrototypeOf(target)).toBe(parent);
+      expect(Object.getOwnPropertyDescriptors(target)).toStrictEqual(descriptors);
+    }
+  };
 }
 
 /** Set EVENTRADIO_FUZZ=long for ten times the normal sample count. */
