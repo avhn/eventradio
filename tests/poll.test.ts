@@ -392,13 +392,15 @@ test("the longer of a successful cadence and the server floor survives idle and 
   end();
 });
 
-test("a very long server wait never wraps into an early request or an invalid deadline", async () => {
+test("a very long Retry-After delays the next poll by exactly one day", async () => {
   const { calls, clock, listen, status, errors, end } = polling();
   listen();
   clock.advance(100);
   await calls[0]!.reply({ nextMs: 10, retryAfter: "9".repeat(100) });
-  clock.advance(2 ** 32);
+  clock.advance(86400000 - 1);
   expect(calls).toHaveLength(1);
+  clock.advance(1);
+  expect(calls).toHaveLength(2);
   expect(status().phase).toBe("open");
   expect(errors).toEqual([]);
   end();

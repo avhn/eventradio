@@ -4,7 +4,17 @@ import { parser } from "./parser.js";
 import { source, type InputRule } from "./rules.js";
 import { positive } from "./time.js";
 import { retryAfter } from "./retry-after.js";
-import type { Attempt, Checked, Decision, Link, Policy, Sink, Source, Stop } from "./types.js";
+import type {
+  Attempt,
+  Checked,
+  CredentialRequest,
+  Decision,
+  Link,
+  Policy,
+  Sink,
+  Source,
+  Stop,
+} from "./types.js";
 
 /** Return the response as soon as the headers arrive. The body must stream bytes and stop on
  * abort. On React Native, pass the named `fetch` export of `expo/fetch` explicitly.
@@ -20,12 +30,16 @@ export type StreamFetch = (
     readonly headers: Record<string, string>;
     /** Choose when the request includes credentials. */
     readonly credentials: "same-origin" | "include" | "omit";
+    /** Honor manual by returning the redirect without contacting its target. */
+    readonly redirect?: "manual" | "follow";
     /** Never serve the stream from a cache. */
     readonly cache: "no-store";
   },
 ) => Promise<{
-  /** Return the HTTP status after redirects. */
+  /** Return the HTTP status, or zero for an opaque redirect. */
   readonly status: number;
+  /** Tell the client if the request followed a redirect. */
+  readonly redirected?: boolean;
   /** Look up a response header by name, ignoring case. */
   readonly headers: { get(name: string): string | null };
   /** Return a readable stream for a successful response. */
@@ -61,6 +75,8 @@ export interface StreamPlan {
   readonly headers?: Readonly<Record<string, string>>;
   /** Send cookies only to the same origin by default. */
   readonly credentials?: "same-origin" | "include" | "omit";
+  /** Default to error with custom headers and follow otherwise. */
+  readonly redirect?: "error" | "follow";
 }
 
 /** The source limits bound the whole event in bytes, lines and milliseconds from its first byte.
@@ -84,7 +100,8 @@ export interface StreamOptions extends Policy {
    * By default the client tries UTF-8 but drops a non-ASCII ID if fetch throws a TypeError
    * before returning headers. Set false to keep the ID on network errors instead. */
   readonly asciiIds?: boolean;
-  /** Decide which HTTP failures to retry. A 204 always stops. A rejected ID is cleared on 431. */
+  /** Decide which HTTP failures to retry. Browsers report a blocked redirect as status 0.
+   * A 204 stops the stream. A rejected ID is cleared on 431. */
   readonly classify?: (status: number) => Decision;
 }
 
@@ -165,6 +182,9 @@ function connect(
     const headers = { ...plan.headers };
     for (const name of Object.keys(headers))
       if (/^(accept|last-event-id)$/i.test(name)) delete headers[name];
+    const { credentials = "same-origin", redirect } = plan;
+    const follow =
+      redirect === "follow" || (redirect === undefined && !Object.keys(headers).length);
     headers.Accept = "text/event-stream";
     const sent = resume.id;
     if (sent) headers["Last-Event-ID"] = sent;
@@ -174,7 +194,9 @@ function connect(
       response = await load(url.href, {
         signal,
         headers,
-        credentials: plan.credentials ?? "same-origin",
+        credentials,
+        // Fetch's error mode can look exactly like a temporary network failure.
+        redirect: follow ? "follow" : "manual",
         cache: "no-store",
       });
     } catch (cause) {
@@ -188,21 +210,27 @@ function connect(
     let locked = false;
     try {
       if (!live()) return;
-      if (status === 204) return fail("complete");
+      const blocked =
+        !follow && (response.redirected || [0, 301, 302, 303, 307, 308].includes(status));
+      if (status === 204 && !blocked) return fail("complete");
       const wait = response.headers.get("retry-after");
       if (wait) attempt.retryAfter(retryAfter(wait.trim(), attempt.clock.now()), "now");
       if (!live()) return;
-      if (status === 431 && sent) {
+      if (status === 431 && sent && !blocked) {
         resume.id = "";
         return fail(
           "decode",
           new Error("The server rejected the headers. Send a shorter event ID."),
         );
       }
-      if (status !== 200)
+      if (blocked || status !== 200)
         return fail(
           options.classify?.(status) ?? "retry",
-          new Error(`HTTP ${status}. Check the stream endpoint and credentials.`),
+          new Error(
+            blocked
+              ? 'Stream redirect blocked. Use the final URL or set redirect: "follow" if you trust the target.'
+              : `HTTP ${status}. Check the stream endpoint and credentials.`,
+          ),
         );
       const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
       if (type !== "text/event-stream")
@@ -265,7 +293,8 @@ function connect(
  * Decoders receive text, not parsed JSON. Return a new plan on each attempt to rotate a token.
  * Relative addresses use the page base. Without a page base, use an absolute HTTP(S) address.
  * The client retries network failures, unexpected responses and end of stream unless refused.
- * It respects Retry-After and treats `retry:` as a minimum delay capped at five minutes.
+ * It caps Retry-After at 24 hours from the response and `retry:` at five minutes.
+ * See the [stream redirect rules](recipes.md#server-sent-events) before adding headers.
  * A shared Last-Event-ID helps the server resume but does not prove that no events were missed.
  * @example
  * const news = sse("https://example.org/news", { message: String, notice: String });
@@ -284,7 +313,7 @@ export function sse<const E extends Readonly<Record<string, InputRule>>>(
   endpoint:
     | string
     | ((
-        request: Pick<Attempt, "signal" | "refresh">,
+        request: CredentialRequest,
       ) => StreamPlan | "refused" | PromiseLike<StreamPlan | "refused">),
   events: Checked<E>,
   options: StreamOptions = {},

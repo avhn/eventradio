@@ -54,7 +54,7 @@ type Change<N extends string> = {
  * };
  */
 export type Answer<N extends string> = {
-  /** Pass the Retry-After header on success or failure. It sets a minimum wait. */
+  /** Pass the Retry-After header on success or failure. Its minimum wait is capped at 24 hours. */
   readonly retryAfter?: string | null;
 } & (
   | {

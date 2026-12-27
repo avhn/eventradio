@@ -1,9 +1,11 @@
-/** Read the minimum delay in milliseconds from a trimmed Retry-After header.
+const day = 86400000;
+
+/** Read a trimmed Retry-After header in milliseconds, up to 24 hours.
  * @example
  * const wait = retryAfter("120", 0);
  */
 export function retryAfter(value: string, now: number) {
-  if (/^\d+$/.test(value)) return Math.min(Number.MAX_SAFE_INTEGER, Number(value) * 1000);
+  if (/^\d+$/.test(value)) return Math.min(day, Number(value) * 1000);
   // Convert both obsolete HTTP date forms to GMT before parsing. Date.parse alone also
   // accepts numbers such as "1.5" and interprets dates without a zone in local time.
   const old = /^(\w{3})\w+, (\d\d)-(\w{3})-(\d\d) (\d\d:\d\d:\d\d GMT)$/.exec(value);
@@ -17,5 +19,7 @@ export function retryAfter(value: string, now: number) {
       value = `${ascii[1]}, ${ascii[3]!.trim().padStart(2, "0")} ${ascii[2]} ${ascii[5]} ${ascii[4]} GMT`;
   }
   const time = Date.parse(value);
-  return time > now && new Date(time).toUTCString() === value ? time - now : 0;
+  if (!(time > now) || new Date(time).toUTCString() !== value) return 0;
+  // A clock can count parts of a millisecond. Round up, never retry early.
+  return Math.min(day, Math.ceil(time - now));
 }

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createClient, keyed } from "eventradio";
 import { sse, type StreamFetch, type StreamPlan } from "eventradio/sse";
+import { retryAfter } from "../src/retry-after.js";
 import { setup } from "./helper.js";
 import { stream } from "./stream.js";
 
@@ -82,6 +83,130 @@ test("each GET has fresh headers and the shared ID, never caller overrides or an
   second.events.feed.message.on(() => {});
   expect(requests[3]!.headers).not.toHaveProperty("Last-Event-ID");
   second.end();
+});
+
+test("only custom plan headers block redirects by default, not cookies or a resume ID", async () => {
+  const { first, retry, end } = stream();
+  expect(first.redirect).toBe("follow");
+  await first.reply();
+  await first.push("id: cursor\n\n");
+  await first.eof();
+  const second = retry();
+  expect(second.redirect).toBe("follow");
+  expect(second.headers["Last-Event-ID"]).toBe("cursor");
+  await second.reply();
+  await second.push("id:\n\n");
+  await second.eof();
+  expect(retry().redirect).toBe("follow");
+  end();
+
+  let plan: StreamPlan = { url, headers: { "X-Api-Key": "example" } };
+  const feed = stream({}, () => plan);
+  expect(feed.first.redirect).toBe("manual");
+  await feed.first.reply(503);
+  plan = { url, credentials: "include" };
+  const cookies = feed.retry();
+  expect(cookies.redirect).toBe("follow");
+  await cookies.reply(503);
+  plan = { url, credentials: "omit", headers: { Accept: "ignored", "Last-Event-ID": "ignored" } };
+  expect(feed.retry().redirect).toBe("follow");
+  feed.end();
+});
+
+test("a blocked redirect reports the remedy on each attempt and backs off without delivery", async () => {
+  const { first, retry, errors, status, end } = stream({}, () => ({
+    url,
+    headers: { "X-Api-Key": "example" },
+  }));
+  await first.reply(302);
+  expect(status()).toMatchObject({ phase: "waiting", retryAt: 125, ready: 0 });
+  const second = retry();
+  await second.reply(307);
+  expect(status().retryAt).toBe(375);
+  expect(errors.map((p) => p.code)).toEqual(["transport", "transport"]);
+  for (const problem of errors) {
+    expect(String(problem.cause)).toContain("redirect");
+    expect(String(problem.cause)).toContain("final URL");
+    expect(String(problem.cause)).toContain('redirect: "follow"');
+  }
+  await retry().reply(301, "60");
+  expect(status().retryAt).toBe(60375);
+  end();
+});
+
+test("a blocked redirect can refresh credentials or refuse, even when the browser hides its status", async () => {
+  for (const response of [
+    { status: 0, type: "opaqueredirect" },
+    ...[301, 302, 303, 307, 308].map((status) => ({ status })),
+    { status: 200, redirected: true },
+  ]) {
+    const codes: number[] = [];
+    const { first, status, errors, retry, end } = stream(
+      {
+        classify(code) {
+          codes.push(code);
+          return codes.length === 1 ? "refresh" : "refused";
+        },
+      },
+      ({ refresh }) => ({
+        url,
+        credentials: "include",
+        redirect: "error",
+        headers: refresh ? { Authorization: "new" } : {},
+      }),
+    );
+    first.response.resolve({
+      ...response,
+      headers: { get: () => "text/event-stream" },
+      body: first.body,
+    });
+    await first.response.promise;
+    expect(status()).toMatchObject({ phase: "waiting", retryAt: 0, ready: 0 });
+    expect(first.redirect).toBe("manual");
+    expect(first.body.stops).toBe(1);
+    expect(first.reader.reads).toBe(0);
+    expect(String(errors[0]?.cause)).toContain("redirect");
+    const second = retry();
+    expect(second.headers.Authorization).toBe("new");
+    await second.reply(302);
+    expect(codes).toEqual([response.status, 302]);
+    expect(status().phase).toBe("refused");
+    end();
+  }
+});
+
+test("trusted redirects are opt-in, including on the next request with a resume ID", async () => {
+  const plan: StreamPlan = { url, headers: { Authorization: "example" }, redirect: "follow" };
+  const { first, retry, log, end } = stream({}, () => plan);
+  expect(first.redirect).toBe("follow");
+  first.response.resolve({
+    status: 200,
+    redirected: true,
+    headers: { get: (name) => (name === "content-type" ? "text/event-stream" : null) },
+    body: first.body,
+  });
+  await first.response.promise;
+  await first.push("id: 1\ndata: ok\n\n");
+  expect(log).toEqual(["ok"]);
+  await first.eof();
+  expect(retry().redirect).toBe("follow");
+  end();
+  // @ts-expect-error A plan chooses the policy. Only the fetch implementation sees manual.
+  sse((): StreamPlan => ({ url, redirect: "manual" }), { message: String });
+});
+
+test("ordinary network failures and non-redirect statuses still retry with private headers", async () => {
+  const { first, errors, retry, end } = stream({}, () => ({
+    url,
+    headers: { Authorization: "example" },
+  }));
+  const offline = new TypeError("Failed to fetch");
+  first.response.reject(offline);
+  await first.response.promise.catch(() => {});
+  expect(errors[0]?.cause).toBe(offline);
+  await retry().reply(304);
+  expect(retry().redirect).toBe("manual");
+  end();
 });
 
 test("a renewable 401 asks the provider to refresh and gets at most one immediate retry", async () => {
@@ -183,8 +308,33 @@ test("a one-time HTTP floor counts from the response and never shortens the retr
   await retry().reply(503, "-5");
   expect(status().retryAt).toBe(6000);
   await retry().reply(503, "9999999999999999999999");
-  expect(status().retryAt).toBeGreaterThan(2 ** 31);
+  expect(status().retryAt).toBe(clock.now() + 86400000);
   end();
+});
+
+test("Retry-After caps seconds and HTTP dates at one day from receipt, even across pause", async () => {
+  for (const wait of ["9".repeat(400), "Sat, 01 Jan 2000 00:00:00 GMT"]) {
+    const { first, status, requests, live, clock, end } = stream();
+    clock.advance(100);
+    await first.reply(200, wait);
+    clock.advance(1000);
+    await first.eof();
+    live.pause();
+    live.resume();
+    expect(status().retryAt).toBe(100 + 86400000);
+    clock.advance(86400000 - 1001);
+    expect(requests).toHaveLength(1);
+    clock.advance(1);
+    expect(requests).toHaveLength(2);
+    end();
+  }
+});
+
+test("an HTTP date is a whole wait even if the clock counts parts of a millisecond", () => {
+  const date = "Thu, 01 Jan 1970 00:01:00 GMT";
+  expect(retryAfter(date, 0.5)).toBe(60000);
+  expect(retryAfter(date, 59999.5)).toBe(1);
+  expect(retryAfter(date, 60000)).toBe(0);
 });
 
 test("obsolete HTTP dates also use GMT, and a past date cannot remove local backoff", async () => {
