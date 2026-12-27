@@ -196,6 +196,14 @@ function format({ url, headers, event, key, json }: Options) {
   return { line, where: `listen.${safe}` };
 }
 
+// Escape the finished line so redaction still sees the original text. JSON already escapes C0.
+function terminal(text: string) {
+  return text.replace(
+    /[\x7f-\x9f\u2028\u2029\p{Bidi_Control}]/gu,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 function listen(config: Options) {
   const { event, key, count, timeout } = config;
   const { line, where } = format(config);
@@ -264,7 +272,7 @@ function listen(config: Options) {
   channel.on((data) => {
     if (client.clock.now() >= due) return expired();
     pending++;
-    process.stdout.write(line(data) + "\n", flushed);
+    process.stdout.write(terminal(line(data)) + "\n", flushed);
     if (++seen === count) finish(0);
     else if (process.stdout.writableLength > 1024 * 1024)
       finish(1, `Output for ${where} is falling behind. Use a faster reader or select one event.`);

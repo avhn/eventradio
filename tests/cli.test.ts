@@ -146,6 +146,97 @@ test("JSON output keeps public route names but hides credentials echoed by the s
   }
 });
 
+test("listen escapes terminal controls after redaction in text and JSON", async () => {
+  const codes = [
+    ...Array.from({ length: 33 }, (_, i) => 0x7f + i),
+    0x61c,
+    0x200e,
+    0x200f,
+    0x2028,
+    0x2029,
+    0x202a,
+    0x202b,
+    0x202c,
+    0x202d,
+    0x202e,
+    0x2066,
+    0x2067,
+    0x2068,
+    0x2069,
+  ];
+  const controls = String.fromCharCode(...codes);
+  const escaped = codes.map((n) => `\\u${n.toString(16).padStart(4, "0")}`).join("");
+  const prefix = 'é "\\u009b" \\';
+  const data = `${prefix}${controls}2J\x1b[31m`;
+  const host = await events((_, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end(`data: ${data}\n\ndata: echoed\u009b\n\n`);
+  });
+  try {
+    for (const json of [false, true]) {
+      const { code, out, error } = await run(
+        "listen",
+        host.url + "?q=echoed%C2%9B",
+        ...(json ? ["--json"] : []),
+        "--count",
+        "2",
+        "--timeout",
+        "3000",
+      ).result;
+      expect({ code, error }).toEqual({ code: 0, error: "" });
+      expect([...controls, "\x1b"].some((c) => out.includes(c))).toBe(false);
+      expect(out).toContain(escaped);
+      if (json) {
+        const [first, second] = out.split("\n");
+        expect(JSON.parse(first!)).toEqual({ event: "message", data });
+        expect(JSON.parse(second!)).toEqual({ event: "message", data: "[redacted]" });
+      } else expect(out).toBe(`${prefix}${escaped}2J\\u001b[31m\n[redacted]\n`);
+    }
+  } finally {
+    host.stop();
+  }
+});
+
+test("listen escapes the joined event, key and nested JSON strings without changing values", async () => {
+  const event = "quote\u202e";
+  const key = "NOVA\u2069";
+  const data = { "price\u2028": ["\u009dtitle\u009c", "\\u2028"] };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, host) {
+      if (!host.upgrade(request)) return new Response(null, { status: 400 });
+    },
+    websocket: {
+      message(socket, message) {
+        const { id } = JSON.parse(String(message)) as { id: number };
+        socket.send(JSON.stringify({ type: "joined", id }));
+        socket.send(JSON.stringify({ event, key, data }));
+      },
+    },
+  });
+  try {
+    for (const json of [true, false]) {
+      const { code, out, error } = await run(
+        "listen",
+        `ws://127.0.0.1:${server.port}`,
+        "--join",
+        `${event}:${key}`,
+        ...(json ? ["--json"] : []),
+        "--count",
+        "1",
+        "--timeout",
+        "3000",
+      ).result;
+      expect({ code, error }).toEqual({ code: 0, error: "" });
+      expect(/[\u202e\u2069\u2028\u009d\u009c]/.test(out)).toBe(false);
+      expect(JSON.parse(out)).toEqual(json ? { event, key, data } : data);
+    }
+  } finally {
+    await server.stop(true);
+  }
+});
+
 test("listen makes the keyed WebSocket join, waits for the answer and filters other channels", async () => {
   const headers: unknown[] = [];
   let joinFrame: unknown;
@@ -363,7 +454,7 @@ test("listen identifies a denied join without printing the key or a private even
     },
   });
   try {
-    for (const event of ["quote", "private", "\x1b[31munsafe"]) {
+    for (const event of ["quote", "private", "\x1b[31munsafe", "unsafe\u009b\u2028\u202e"]) {
       const { code, out, error } = await run(
         "listen",
         `ws://127.0.0.1:${server.port}?token=private`,
