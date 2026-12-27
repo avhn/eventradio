@@ -61,21 +61,23 @@ function display(recorder: Pick<Recorder, "read">, { clock = defaults }: PanelOp
   let next = -Infinity;
 
   function cancelPoll() {
-    generation++;
-    cancel?.();
+    const turn = ++generation;
+    const release = cancel;
     cancel = undefined;
+    release?.();
+    return turn;
   }
 
   function poll() {
-    cancelPoll();
-    if (!view || !visible) return;
+    const turn = cancelPoll();
+    if (turn !== generation || !view || !visible) return;
     const owner = view;
     const { node } = owner;
     const doc = node.ownerDocument;
     if (doc.hidden || doc.visibilityState === "hidden") return;
-    const turn = generation;
     try {
       const now = clock.now();
+      if (turn !== generation) return;
       if (now >= next || next - now > 250) {
         next = now + 250;
         // A tab can be hidden with CSS without another call to render.
@@ -88,7 +90,10 @@ function display(recorder: Pick<Recorder, "read">, { clock = defaults }: PanelOp
           if (turn === generation) owner.paint(fresh);
         }
       }
-      if (turn === generation) cancel = clock.after(next - now, poll);
+      if (turn !== generation) return;
+      const release = clock.after(next - now, poll);
+      if (turn === generation) cancel = release;
+      else release();
     } catch (error) {
       if (owner === view) stop();
       throw error;
@@ -96,16 +101,19 @@ function display(recorder: Pick<Recorder, "read">, { clock = defaults }: PanelOp
   }
 
   function stop() {
-    cancelPoll();
     view?.node.ownerDocument.removeEventListener("visibilitychange", poll);
     view?.node.remove();
     view = undefined;
     visible = false;
+    cancelPoll();
   }
 
   function render(host: HTMLElement, props: unknown) {
     if (view?.node.parentNode !== host) {
+      // Cancelling the old timer can destroy the plugin or mount a replacement.
+      const turn = generation + 1;
       stop();
+      if (turn !== generation) return;
       view = historyView(host);
       host.ownerDocument.addEventListener("visibilitychange", poll);
     }

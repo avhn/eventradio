@@ -130,6 +130,93 @@ test("a reader can stop its own display during a poll", () => {
   expect(clock.pending()).toBe(0);
 });
 
+test("stopping while the clock schedules a poll leaves no timer behind", () => {
+  const { clock, reader } = setup();
+  const target = host();
+  const plugin = panelPlugin(reader, {
+    clock: {
+      ...clock,
+      after(ms, run) {
+        const cancel = clock.after(ms, run);
+        plugin.destroy(plugin.id);
+        return cancel;
+      },
+    },
+  });
+  plugin.render(target, {});
+  expect(target.childElementCount).toBe(0);
+  expect(clock.pending()).toBe(0);
+});
+
+for (const action of ["destroy", "move"]) {
+  test(`destroying the plugin during ${action} cancels just once and takes precedence`, () => {
+    const { clock, reader, reads } = setup();
+    const first = host();
+    const second = host();
+    let cancellations = 0;
+    const plugin = panelPlugin(reader, {
+      clock: {
+        ...clock,
+        after(ms, run) {
+          const cancel = clock.after(ms, run);
+          return () => {
+            cancel();
+            if (++cancellations === 1) plugin.destroy(plugin.id);
+          };
+        },
+      },
+    });
+    try {
+      plugin.render(first, {});
+      if (action === "move") plugin.render(second, {});
+      else plugin.destroy(plugin.id);
+      clock.advance(500);
+      expect(cancellations).toBe(1);
+      expect([
+        first.childElementCount,
+        second.childElementCount,
+        clock.pending(),
+        reads,
+      ]).toStrictEqual([0, 0, 0, [0]]);
+    } finally {
+      plugin.destroy(plugin.id);
+    }
+  });
+}
+
+test("a replacement panel opened by timer cleanup survives the old stop", () => {
+  const { clock, reader, trace } = setup();
+  const replacement = host();
+  let move = true;
+  const plugin = panelPlugin(reader, {
+    clock: {
+      ...clock,
+      after(ms, run) {
+        const cancel = clock.after(ms, run);
+        return () => {
+          cancel();
+          if (move) {
+            move = false;
+            plugin.render(replacement, {});
+          }
+        };
+      },
+    },
+  });
+  plugin.render(host(), {});
+  plugin.destroy(plugin.id);
+  try {
+    trace({ source: "desk", code: "open" });
+    clock.advance(250);
+    expect(replacement.firstElementChild?.shadowRoot?.querySelector("li")?.textContent).toContain(
+      "The connection opened.",
+    );
+  } finally {
+    plugin.destroy(plugin.id);
+  }
+  expect(clock.pending()).toBe(0);
+});
+
 for (const outcome of ["returns", "throws"]) {
   test(`a read that ${outcome} after moving hosts cannot affect the new display`, () => {
     const { clock, reader, reads, trace } = setup();
@@ -159,6 +246,37 @@ for (const outcome of ["returns", "throws"]) {
     expect(clock.pending()).toBe(0);
   });
 }
+
+test("filters wait for the first report when the panel moves between polls", () => {
+  const { clock, reader, trace } = setup();
+  const plugin = panelPlugin(reader, { clock });
+  trace({ source: "desk", code: "open" });
+  const target = host();
+  plugin.render(host(), {});
+  plugin.render(target, {});
+  const root = target.firstElementChild!.shadowRoot!;
+  try {
+    const filters = [...root.querySelectorAll("select")];
+    expect(filters.map((field) => field.disabled)).toEqual([true, true, true]);
+    clock.advance(250);
+    expect(filters.map((field) => field.disabled)).toEqual([false, false, false]);
+    expect(root.querySelector("li")?.textContent).toContain("The connection opened.");
+  } finally {
+    plugin.destroy(plugin.id);
+  }
+});
+
+test("the unstyled decisions list keeps its accessible role and keyboard stop", () => {
+  const { clock, reader, trace } = setup();
+  const target = host();
+  trace({ source: "desk", code: "open" });
+  const stop = mountPanel(target, reader, { clock });
+  const list = target.firstElementChild!.shadowRoot!.querySelector("ol")!;
+  expect(list.tabIndex).toBe(0);
+  expect(list.getAttribute("aria-label")).toBe("Decisions, newest first");
+  stop();
+  expect(list.getAttribute("role")).toBe("list");
+});
 
 test("updating just the theme during a read keeps the frame and one timer", () => {
   const { clock, reader, reads, trace } = setup();

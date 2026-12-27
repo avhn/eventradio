@@ -110,7 +110,9 @@ export function historyView(host: HTMLElement) {
     const field = el("label", label);
     const select = el("select");
     select.name = label.toLowerCase();
+    select.disabled = true;
     select.onchange = () => {
+      if (!report) return;
       rows.replaceChildren();
       rows.scrollTop = 0;
       showRows();
@@ -124,6 +126,8 @@ export function historyView(host: HTMLElement) {
   const channel = filter("Channel");
   const rows = el("ol");
   rows.tabIndex = 0;
+  // Safari drops list semantics when CSS hides the markers.
+  rows.setAttribute("role", "list");
   rows.setAttribute("aria-label", "Decisions, newest first");
   const headings = el("div", "", "headings");
   for (const label of ["Elapsed", "Source / event", "Channel", "Code", "Decision"])
@@ -198,6 +202,7 @@ export function historyView(host: HTMLElement) {
     if (fresh.evicted === report?.evicted && fresh.rows.length === report.rows.length) return;
     report = fresh;
     copy.disabled = save.disabled = false;
+    source.disabled = code.disabled = channel.disabled = false;
     const { rows: entries, evicted } = report;
     count.textContent = `${entries.length} retained, ${evicted} evicted`;
     const sources = new Map<string, Row[]>();
