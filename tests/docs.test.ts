@@ -89,7 +89,9 @@ test(
     const sources: string[] = [];
     for (const path of documents) {
       if (path === "docs/api.md" || path === "docs/recipes.md") continue;
-      const snippets = blocks(await read(path), path);
+      const snippets = blocks(await read(path), path).filter(
+        (code) => path !== "docs/moving.md" || /^(?:import|export) /m.test(code),
+      );
       if (path === "README.md" || path === "llms.txt")
         expect(snippets.length, path).toBeGreaterThan(3);
       sources.push(...snippets);
@@ -98,6 +100,30 @@ test(
   },
   patience,
 );
+
+test("the excerpts in the moving guide are lines of programs that the example runs", async () => {
+  const lines = (code: string) =>
+    code
+      .split("\n")
+      .map((line) => line.trim().replace(/^export (?=const)/, ""))
+      .filter((line) => line && !line.startsWith("//"));
+  const programs = new Set<string>();
+  for (const path of new Bun.Glob("examples/moving/*/*.ts").scanSync(root))
+    if (!path.includes("node_modules"))
+      for (const line of lines(await read(path))) programs.add(line);
+  const excerpts = blocks(await read("docs/moving.md"), "docs/moving.md").filter(
+    (code) => !/^(?:import|export) /m.test(code),
+  );
+  expect(excerpts.length).toBeGreaterThan(10);
+  // The programs spread these over several lines, for a local server or with a handle for commands.
+  expect(excerpts.flatMap(lines).filter((line) => !programs.has(line))).toEqual([
+    "const inbox = webSocket(url, { unread: latest(count), mail });",
+    "const inbox = webSocket(url, { unread: latest(count) }, { protocol: notices });",
+    "return { url: `wss://${host}/parties/main/inbox?${query}` };",
+    'const inbox = sse("/events", {',
+    "{ protocol },",
+  ]);
+});
 
 test(
   "the quick start receives the count from its own server",

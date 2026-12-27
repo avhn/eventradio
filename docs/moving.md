@@ -1,88 +1,337 @@
 # Moving an app that already has a socket
 
-Start with one event on one source. Here the inbox and the menu both show an unread count. Each message gives the whole count, not an instruction to add one. Keep your outgoing commands and login code.
+Move one piece at a time. Keep your screen, your payload checks and your commands, and change who reads the connection.
 
-Install `eventradio`. Pick the first step for [Socket.IO](#borrow-a-socketio-socket) or [WebSocket](#keep-a-websocket-client). Both give the rest of the app the same `unread` channel. Keep the initial count you already load. Adding a listener cannot bring back a message sent before it attached.
+Each guide has two steps. In **step one** the old connection stays and eventradio only receives its messages. You can stop there. In **step two** eventradio owns the connection.
+
+| You use today                                 | Guide                                                  |
+| --------------------------------------------- | ------------------------------------------------------ |
+| `socket.io-client`                            | [Borrow a Socket.IO socket](#borrow-a-socketio-socket) |
+| `reconnecting-websocket` or `partysocket`     | [Keep a WebSocket client](#keep-a-websocket-client)    |
+| The browser's `EventSource`                   | [Keep an EventSource](#keep-an-eventsource)            |
+| `@microsoft/fetch-event-source`               | [Keep fetch-event-source](#keep-fetch-event-source)    |
+| A wrapper around `WebSocket` written in house | [Keep your own wrapper](#keep-your-own-wrapper)        |
+
+## What was tested
+
+Every guide is a set of programs in [examples/moving](https://github.com/avhn/eventradio/blob/main/examples/moving/moving.test.ts): before, step one and step two. Each release compiles all of them against the packed package and runs them against one [local server](https://github.com/avhn/eventradio/blob/main/examples/moving/server.ts) that plays one [recorded session](https://github.com/avhn/eventradio/blob/main/examples/moving/shared/transcript.ts). The server drops the connection halfway and sends one broken message. Each program must show these lines, once each and in this order: `unread 3`, `mail Ada: Lunch`, `rejected unread`, `mail Bo: Invoice`, `unread 5`, `mail Cy: Ticket`.
+
+The WebSocket and Socket.IO programs also give a command before the connection is open and one after the session. Both must reach the server once. The stream programs must send `Last-Event-ID` when they return.
+
+The programs check this and no more. The tables below say what differs. To run the programs yourself, use `bun install`, `bun check` and `bun test` in `examples/moving`. `bun browser.ts` checks EventSource and fetch-event-source in Google Chrome.
+
+## A broken message
+
+A decoder that throws or returns `undefined` skips only that message: `onError` gets one `decode` problem with the event name. The last value stays, marked `stale`, and the next message arrives as usual. The programs pass `onError: showProblem(show)` from [inbox.ts](https://github.com/avhn/eventradio/blob/main/examples/moving/shared/inbox.ts) to `createClient` to show these rejections.
+
+## What is the same everywhere in step two
+
+- Nothing opens until the first listener subscribes, and the connection closes shortly after the last one leaves. Watching only the status opens nothing.
+- eventradio never gives up on its own. A failure is retried with a doubling delay and jitter: 125 to 250 ms first, at most 30 seconds. `retryMinMs` and `retryMaxMs` change that. The count starts over after 30 seconds of a working connection.
+- A connection attempt may take 10 seconds (`connectTimeoutMs`).
+- `live.status.inbox` replaces your open, close and error handlers. Each channel's `status` says whether its value is current. A new connection alone never makes an old value current.
+- `live.end()` replaces `close()`. Make a new client for the next login.
+
+Step one has a smaller change: a [local input](api.md#local) sees payloads, not the connection. Keep your old connection indicator and reload logic until step two.
 
 ## Borrow a Socket.IO socket
 
-The rest of the app keeps using the socket as before, including commands with acknowledgements. If the server asks the client to acknowledge an event, keep your own listener for the answer. eventradio reads the event but never answers it.
+Programs: [before](https://github.com/avhn/eventradio/blob/main/examples/moving/socket-io/before.ts), [step one](https://github.com/avhn/eventradio/blob/main/examples/moving/socket-io/step.ts), [step two](https://github.com/avhn/eventradio/blob/main/examples/moving/socket-io/after.ts). Tested with `socket.io-client` and `socket.io` 4.8.4.
 
-Replace the badge listener, not the socket. The server emits `unread` with a number as its first argument. Call `startMail(socket, showBadge)` once per login instead of `oldBadge(socket, showBadge)`. If the old listener is already running, call its stop function first.
+Before:
 
 ```ts
-import { createClient, latest } from "eventradio";
-import { socketIO } from "eventradio/socket-io";
-import type { Socket } from "socket.io-client";
-
-function count(raw: unknown) {
-  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0)
-    throw new Error("mail.unread: Send a nonnegative integer.");
-  return raw;
-}
-
-type Show = (n: number) => void;
-
-// Before: the badge owns a socket listener.
-export function oldBadge(socket: Socket, show: Show) {
-  const receive = (raw: unknown) => show(count(raw));
-  socket.on("unread", receive);
-  return () => socket.off("unread", receive);
-}
-
-// After: the app owns the client. The badge owns one subscription.
-export function startMail(socket: Socket, show: Show) {
-  const mail = socketIO(socket, { unread: latest(count) });
-  const live = createClient({ mail });
-  const unread = live.events.mail.unread;
-  const stopBadge = unread.on(show);
-  return { live, unread, stopBadge };
-}
+socket.on("unread", (raw: unknown) => {
+  try {
+    show(unreadLine(count(raw)));
+  } catch {
+    show("rejected unread");
+  }
+});
 ```
 
-The menu can keep its old listener. The socket still connects, sends and retries as before. `stopBadge()` removes only the badge. `live.end()` detaches eventradio without closing the socket or changing its Manager. The app must still close the old socket on logout. Use a separate socket for the next login.
+Step one. Pass the socket itself. eventradio listens on it and owns nothing:
 
-Keep the socket object as the first argument. Wrapping it in `() => socket` would give eventradio ownership of a socket the app still uses. If the server disconnects the namespace, your app decides whether to reconnect. Use [needsOwner](api.md#socketiooptions) to hear when the socket becomes inactive.
+```ts
+const inbox = socketIO(socket, { unread: latest(count), mail });
+const live = createClient({ inbox }, { onError: showProblem(show) });
+live.events.inbox.unread.on(showUnread(show));
+live.events.inbox.mail.on(showMail(show));
+```
+
+Keep sending with `socket.emit` and `emitWithAck`. If the server asks for an acknowledgement, keep your own listener for the answer: eventradio reads the event and never calls the callback. `live.end()` removes eventradio's listeners and leaves the socket open, so your app still closes it on logout.
+
+Step two. Pass a factory. It returns a new socket with its own Manager for each attempt:
+
+```ts
+const inbox = socketIO(
+  () => {
+    socket = io(url, { transports: ["websocket"], forceNew: true, autoConnect: false });
+    return socket;
+  },
+  { unread: latest(count), mail },
+);
+```
+
+A command emitted on a socket that never connects is lost with that socket. Hold commands until a socket connects, as the [step two program](https://github.com/avhn/eventradio/blob/main/examples/moving/socket-io/after.ts) does. When the app stops, reject the commands it still holds, or their promises never settle. The factory may be async: read a fresh token there.
+
+| What                         | socket.io-client      | Step one                             | Step two                                |
+| ---------------------------- | --------------------- | ------------------------------------ | --------------------------------------- |
+| Who reconnects               | The Manager           | The Manager                          | eventradio, with a new socket each time |
+| Delay between attempts       | 1 to 5 s              | 1 to 5 s                             | 125 ms to 30 s                          |
+| Server calls `disconnect()`  | Stays disconnected    | Stays disconnected, see `needsOwner` | Connects again                          |
+| Commands while offline       | Buffered              | Buffered                             | Hold them yourself                      |
+| Acknowledging a server event | Your callback         | Your callback                        | Your listener on each socket            |
+| Closing                      | `socket.disconnect()` | `live.end()`, then disconnect        | `live.end()`                            |
+
+To hear that a borrowed socket needs attention, use [needsOwner](api.md#socketiooptions). If your events carry more than one argument or a room key, [describe the protocol](api.md#socketprotocol).
 
 ## Keep a WebSocket client
 
-`webSocket` always owns the socket it opens. Do not return your existing socket from `make`. Instead, keep the old `message` handler and reconnect loop. Let them pass one event to a [local input](api.md#local).
+Programs: [before](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/before.ts), [before on partysocket](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/before-partysocket.ts), [step one](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/step.ts), [step two](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/after.ts). For the `PartySocket` class with a room: [before](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/party-before.ts), [step one](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/party-step.ts), [step two](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/party-after.ts). Tested with `reconnecting-websocket` 4.4.0 and `partysocket` 1.3.0.
 
-Suppose the handler already parses `{"event":"unread","data":3}` and calls `receive(packet.data)` for `unread`. Replace just that callback. Keep the same callback when your app replaces the underlying WebSocket.
+Before:
 
 ```ts
-import { createClient } from "eventradio";
-import { local } from "eventradio/local";
-
-function count(raw: unknown) {
-  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0)
-    throw new Error("mail.unread: Send a nonnegative integer.");
-  return raw;
-}
-
-type Show = (n: number) => void;
-
-// Before: use oldReceiver(showBadge) as receive.
-export function oldReceiver(show: Show) {
-  return (raw: unknown) => show(count(raw));
-}
-
-// After: use the receive function returned by startMail(showBadge).
-export function startMail(show: Show) {
-  const input = local({ unread: count });
-  const live = createClient({ mail: input.source });
-  const unread = live.events.mail.unread;
-  const stopBadge = unread.on(show);
-  const receive = (raw: unknown) => input.raw("unread", raw);
-  return { live, unread, stopBadge, receive };
-}
+socket.addEventListener("message", ({ data }) => {
+  const { event, data: raw } = JSON.parse(String(data)) as { event: string; data: unknown };
+  try {
+    if (event === "unread") show(unreadLine(count(raw)));
+    if (event === "mail") show(mailLine(mail(raw)));
+  } catch {
+    show(`rejected ${event}`);
+  }
+});
 ```
 
-The local input sees the payload, not the connection. Keep using the old disconnect indicator and refresh logic. A plain decoder leaves freshness `unknown`. On logout, remove the callback and call `live.end()`. Make a fresh input for the next login.
+Step one. Keep the socket and hand each payload to a local input. `webSocket` always owns the socket it opens, so do not return your old one from `make`:
+
+```ts
+const input = local({ unread: latest(count), mail });
+const live = createClient({ inbox: input.source }, { onError: showProblem(show) });
+
+socket.addEventListener("message", ({ data }) => {
+  const { event, data: raw } = JSON.parse(String(data)) as { event: string; data: unknown };
+  if (event === "unread" || event === "mail") input.raw(event, raw);
+});
+```
+
+Step two. Without a protocol, `webSocket` reads JSON frames of the form `{"event":"unread","key":"optional","data":3}`. A frame with `data` and no `event` can name its event in `type`. If it has both, `type` is ignored:
+
+```ts
+const inbox = webSocket(url, { unread: latest(count), mail });
+```
+
+This reader checks every frame, also those for events that nothing listens to. A frame without `data`, such as `{"event":"notice"}`, counts as broken and the connection is retried. So does a `ready` control frame that has `data` and no `event`. Your old handler probably passed over such frames. If your server sends them, skip them with a [protocol](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/notices.ts):
+
+```ts
+const notices: Protocol<string | ArrayBuffer> = {
+  read: (frame) => {
+    const { event, data } = JSON.parse(frame as string) as { event: string; data?: unknown };
+    return data === undefined ? undefined : { event, data };
+  },
+};
+
+const inbox = webSocket(url, { unread: latest(count) }, { protocol: notices });
+```
+
+For any other format, [describe the protocol](recipes.md#your-own-protocol) too.
+
+### A PartySocket room
+
+`PartySocket` builds the address for you: `/parties/main/<room>`, then `_pk`, an ID that stays the same across reconnects, then your `query`. In step one it keeps doing that. In step two you write the same address in the endpoint function, which runs before each attempt:
+
+```ts
+const id = crypto.randomUUID();
+const inbox = webSocket(
+  () => {
+    const query = new URLSearchParams({ _pk: id, token: token() });
+    return { url: `wss://${host}/parties/main/inbox?${query}` };
+  },
+  { unread: latest(count), mail },
+);
+```
+
+This is the address for `host`, `room` and `query`. If you set `party`, `path`, `prefix` or `basePath`, log `socket.url` in the old app and copy what it shows.
+
+eventradio has no `send`. If the app sends commands, keep a handle on each socket with `make` and hold commands while it is closed, with a limit, as the [step two program](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/after.ts) does.
+
+| What                    | reconnecting-websocket, partysocket   | Step two                                           |
+| ----------------------- | ------------------------------------- | -------------------------------------------------- |
+| First retry             | 1 to 5 s at random (partysocket: 3 s) | 125 to 250 ms                                      |
+| Later retries           | Grow by 1.3, at most 10 s             | Double, at most 30 s                               |
+| Time allowed to connect | 4 s                                   | 10 s                                               |
+| Delay resets after      | 5 s open                              | 30 s working                                       |
+| `send` while closed     | Queued without a limit                | Your queue                                         |
+| Close codes             | All reconnect                         | All reconnect unless `close` says refused          |
+| Opens                   | When constructed                      | On the first listener                              |
+| Credentials per attempt | A URL function                        | An endpoint function, with a login frame           |
+| Silent connection       | Not detected                          | Not detected unless you set `silenceMs` and `ping` |
+
+See [SocketOptions](api.md#socketoptions) and [a token that expires](recipes.md#a-token-that-expires).
+
+## Keep an EventSource
+
+Programs: [before](https://github.com/avhn/eventradio/blob/main/examples/moving/eventsource/before.ts), [step one](https://github.com/avhn/eventradio/blob/main/examples/moving/eventsource/step.ts), [step two](https://github.com/avhn/eventradio/blob/main/examples/moving/eventsource/after.ts). Tested with the `EventSource` of Google Chrome 159 and, under Bun, with the `eventsource` package 4.1.0.
+
+Step one hands the text of each event to a local input:
+
+```ts
+for (const name of ["unread", "mail"] as const)
+  source.addEventListener(name, (message) =>
+    input.raw(name, (message as MessageEvent<string>).data),
+  );
+```
+
+Step two. Decoders receive the text of the event, not parsed JSON. Events without a name go to `message`:
+
+```ts
+const json =
+  <T>(decode: (raw: unknown) => T) =>
+  (raw: unknown): T =>
+    decode(JSON.parse(String(raw)));
+
+const inbox = sse("/events", {
+  unread: latest(json(count)),
+  mail: json(mail),
+});
+```
+
+| What                           | EventSource                    | Step two                                          |
+| ------------------------------ | ------------------------------ | ------------------------------------------------- |
+| Address                        | Relative or absolute           | The same. Without a page, absolute only           |
+| Request headers                | None of your own               | An endpoint function returns them on each attempt |
+| Cookies                        | `withCredentials`              | `credentials: "include"` in the returned plan     |
+| HTTP error, wrong content type | Closes for good                | Retries, unless `classify` says refused           |
+| HTTP 204                       | Closes for good                | Stops                                             |
+| `retry:` from the server       | The delay                      | The shortest delay, capped at 5 minutes           |
+| `lastEventId` on each message  | Available                      | Not passed to decoders: put the id in the data    |
+| `Last-Event-ID` on reconnect   | Sent                           | Sent. Heartbeats and `retry:` lines keep the ID   |
+| Runs where there is no DOM     | Needs a polyfill on many hosts | Needs a `fetch` that streams                      |
+
+If you add request headers, check the [stream redirect rules](recipes.md#server-sent-events).
+
+On React Native, pass the `fetch` of `expo/fetch`. See [StreamOptions](api.md#streamoptions).
+
+## Keep fetch-event-source
+
+Programs: [before](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/before.ts), [step one](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/step.ts), [step two](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/after.ts). Tested with `@microsoft/fetch-event-source` 2.0.1 under Bun and in Google Chrome 159.
+
+Step one is the same as for EventSource: call `input.raw(event, data)` in `onmessage`.
+
+Step two. Headers go in the endpoint function. A `fetch` of your own keeps the method and the body:
+
+```ts
+const inbox = sse(
+  () => ({
+    url,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  }),
+  {
+    unread: latest(json(count)),
+    mail: json(mail),
+  },
+  {
+    fetch: (address, init) =>
+      fetch(address, { ...init, method: "POST", body: JSON.stringify({ folder: "inbox" }) }),
+  },
+);
+```
+
+**Check this before moving a request that does something.** eventradio treats the end of a stream as a lost connection and asks again, which sends your POST again. fetch-event-source without an `onclose` stops there.
+
+The old request can repeat too. Unless you set `openWhenHidden: true`, fetch-event-source aborts when the page is hidden and sends the request again when it is shown, even if `onerror` throws. Set it on a request that must be sent once.
+
+In step two, for one request with one answer, end the client at the last event and at the first problem. HTTP 204 ends a stream without reporting a problem, so watch the status as well:
+
+```ts
+const live = createClient(
+  { reply },
+  {
+    onError: (problem) => {
+      live.end();
+      reject(new Error(problem.message, { cause: problem.cause }));
+    },
+  },
+);
+live.events.reply.done.on(() => {
+  resolve(text);
+  live.end();
+});
+live.status.reply.subscribe(() => {
+  if (live.status.reply.getSnapshot().phase === "ended")
+    reject(new Error("The server ended the stream without an answer."));
+});
+```
+
+The tests count the requests for a complete answer, a cut one and a page that is hidden while waiting, and check that HTTP 204 fails: [once-before.ts](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/once-before.ts) and [once-after.ts](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/once-after.ts).
+
+| What                   | fetch-event-source                  | Step two                                                  |
+| ---------------------- | ----------------------------------- | --------------------------------------------------------- |
+| End of stream          | Done, unless `onclose` throws       | Asks again                                                |
+| Delay between attempts | 1 s, or `retry:`                    | 125 ms to 30 s before server minimums                     |
+| Stop retrying          | Throw from `onerror`                | `classify`, or return `"refused"` from the endpoint       |
+| Check the response     | `onopen`                            | Status 200 and the content type are required              |
+| Hidden page            | Closes, and asks again when visible | Stays open unless you add a [page lifecycle](api.md#page) |
+| Method and body        | Options                             | Your `fetch`                                              |
+| Stop                   | `AbortController`                   | `live.end()`, or remove the last listener                 |
+
+The client caps `retry:` at five minutes and `Retry-After` at 24 hours. A custom `fetch` must pass through `init.redirect`, as the spread above does.
+
+A page lifecycle pauses every source of the client, not only this one.
+
+## Keep your own wrapper
+
+Programs: [the wrapper](https://github.com/avhn/eventradio/blob/main/examples/moving/home-made/wrapper.ts), [before](https://github.com/avhn/eventradio/blob/main/examples/moving/home-made/before.ts), [step one](https://github.com/avhn/eventradio/blob/main/examples/moving/home-made/step.ts), [step two](https://github.com/avhn/eventradio/blob/main/examples/moving/home-made/after.ts). The wrapper logs in with a first frame, subscribes by topic, retries after 250 ms and pings every 30 seconds.
+
+Step one. Its handlers feed a local input:
+
+```ts
+socket.subscribe("unread", (body) => input.raw("unread", body));
+socket.subscribe("mail", (body) => input.raw("mail", body));
+```
+
+Step two. Write the server's messages down once, as a protocol. Then delete the wrapper:
+
+```ts
+const protocol: Protocol<string | ArrayBuffer> = {
+  read: (frame) => {
+    const message = JSON.parse(frame as string) as { op: string; topic: string; body: unknown };
+    if (message.op === "ready" || message.op === "pong") return { type: message.op };
+    if (message.op === "msg") return { event: message.topic, data: message.body };
+    return undefined;
+  },
+  join: ({ event }) => JSON.stringify({ op: "sub", topic: event }),
+  leave: ({ event }) => JSON.stringify({ op: "unsub", topic: event }),
+  heartbeat: {
+    everyMs: 30_000,
+    frame: () => JSON.stringify({ op: "ping" }),
+    confirms: true,
+  },
+};
+
+const inbox = webSocket(
+  () => ({ url, login: JSON.stringify({ op: "auth", token }) }),
+  { unread: latest(count), mail },
+  { protocol },
+);
+```
+
+With a login frame, subscriptions wait for a `ready` packet. Commands stay yours: the program holds them until the connection phase is `open`. The phase changes just before the topics are joined, so it sends them one microtask later. They then follow the subscriptions, as they did in the wrapper.
+
+| What                   | The wrapper here              | Step two                              |
+| ---------------------- | ----------------------------- | ------------------------------------- |
+| Retry delay            | 250 ms, always                | 125 ms to 30 s                        |
+| Unanswered ping        | Ignored                       | Reconnects after 10 s                 |
+| Unsubscribe            | Not supported                 | Sends `leave` after the last listener |
+| Two handlers per topic | The second replaces the first | Both receive                          |
+| Commands before login  | Queued                        | Your queue                            |
+
+Your wrapper differs from this one. Compare it point by point, and add a line to your own table for each thing it does that is not listed here.
 
 ## Move the menu
 
-Remove the menu's old socket listener. Pass `unread` from `startMail` to the menu instead. `unread.on(show)` sees only future events. A menu that opens after the first count can read the value immediately.
+A second reader needs no second connection. `unread.on(show)` sees only future events. A menu that opens later can read the value at once:
 
 ```ts
 import type { Channel } from "eventradio";
@@ -98,65 +347,23 @@ export function watchMenu(unread: Channel<number>, show: (n: number) => void) {
 }
 ```
 
-Call the returned function when the menu closes. The badge keeps receiving counts. Reopen the menu and check that it shows the latest count, including zero. In React, [useValue](api.md#usevalue) does the reading and cleanup for you.
-
-Repeat for other events on this source. Add their rules to the same event map. If the app still uses the socket to send commands, you can stop here.
-
-## Hand over reconnects when the source is ready
-
-Only take this step when nothing else needs the old connection. At the next login, skip the old socket setup and retry loop for mail. Choose the replacement below for your server. Call `startMail(count, showBadge)` with the same decoder and badge. The menu needs no change.
-
-**Socket.IO:** Instead of passing the existing socket, pass a factory. It returns a new socket with its own Manager on each attempt. The adapter disables Manager reconnection and installs listeners before connecting.
-
-```ts
-import { createClient, latest, type Decoder } from "eventradio";
-import { socketIO } from "eventradio/socket-io";
-import { io } from "socket.io-client";
-
-export function startMail(count: Decoder<number>, show: (n: number) => void) {
-  const mail = socketIO(
-    () => io("https://inbox.example/mail", { forceNew: true, autoConnect: false }),
-    { unread: latest(count) },
-  );
-  const live = createClient({ mail });
-  const unread = live.events.mail.unread;
-  const stopBadge = unread.on(show);
-  return { live, unread, stopBadge };
-}
-```
-
-**WebSocket:** Replace the local input and the old `message` handler with `webSocket`. It already reads the JSON shape above. Now it can detect a break, so use `latest` for the full count.
-
-```ts
-import { createClient, latest, type Decoder } from "eventradio";
-import { webSocket } from "eventradio/websocket";
-
-export function startMail(count: Decoder<number>, show: (n: number) => void) {
-  const mail = webSocket("wss://inbox.example/mail", { unread: latest(count) });
-  const live = createClient({ mail });
-  const unread = live.events.mail.unread;
-  const stopBadge = unread.on(show);
-  return { live, unread, stopBadge };
-}
-```
-
-For a server that needs a token, use the [Socket.IO login](recipes.md#a-socketio-session) or [WebSocket login](recipes.md#a-token-that-expires) instead. For other frames, [describe the protocol](recipes.md#your-own-protocol).
+Call the returned function when the menu closes. In React, [useValue](api.md#usevalue) does the reading and cleanup. Keep the initial value you already load: adding a listener cannot bring back a message sent before it attached.
 
 ## Check a disconnect
 
-Replace the old connection indicator with a check on the count itself. Keep the value subscriptions. Watching status alone does not start a connection.
+After step two, replace the old connection indicator with a check on the value itself:
 
 ```ts
 import type { Channel } from "eventradio";
 
-export function watchFreshness(unread: Channel<number>, markOutdated: (outdated: boolean) => void) {
+export function watchFreshness<T>(channel: Channel<T>, markOutdated: (outdated: boolean) => void) {
   function render() {
-    markOutdated(unread.status.getSnapshot().freshness !== "current");
+    markOutdated(channel.status.getSnapshot().freshness !== "current");
   }
-  const stop = unread.status.subscribe(render);
+  const stop = channel.status.subscribe(render);
   render();
   return stop;
 }
 ```
 
-Disconnect mail while the badge and menu are visible. The count should stay marked out of date until a complete count arrives, even if the socket reconnects first. If the server sends only changes, fetch a new count on return instead. Check that chat still works. Then move the next source.
+Watching status alone opens nothing, so keep the value or event listeners. Disconnect while the screen is visible. The value should stay marked until a complete one arrives. A plain decoder cannot tell whether it missed something, so its freshness stays `unknown`. If the server sends only changes, fetch the value again after a return, or [number the changes](ordered.md).
