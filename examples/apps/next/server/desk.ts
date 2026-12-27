@@ -110,9 +110,7 @@ export function createDesk({
       // The stream ends with the request, with the login and with a lost connection.
       const signal = AbortSignal.any([request.signal, login.ended.signal, cut.signal]);
       const { url, headers } = request;
-      const stream = new Request(url, { headers, signal });
-      // Keep the Request alive. Node can detach its signal when it collects the Request.
-      return feeds[login.user].respond(stream, () => !stream.signal.aborted);
+      return feeds[login.user].respond(new Request(url, { headers, signal }));
     },
     snapshot: (user: UserId) => feeds[user].snapshot(() => inboxes[user]),
     changes: (user: UserId, after: Position) => feeds[user].replay(after),

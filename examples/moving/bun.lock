@@ -6,7 +6,7 @@
       "name": "eventradio-moving",
       "dependencies": {
         "@microsoft/fetch-event-source": "2.0.1",
-        "eventradio": "0.8.0",
+        "eventradio": "0.9.0",
         "partysocket": "1.3.0",
         "reconnecting-websocket": "4.4.0",
         "socket.io-client": "4.8.4",
@@ -50,7 +50,7 @@
 
     "event-target-polyfill": ["event-target-polyfill@0.0.4", "", {}, "sha512-Gs6RLjzlLRdT8X9ZipJdIZI/Y6/HhRLyq9RdDlCsnpxr/+Nn6bU2EFGuC94GjxqhM+Nmij2Vcq98yoHrU8uNFQ=="],
 
-    "eventradio": ["eventradio@0.8.0", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-YirBkzf0kwYEFAKFXpqlGN2KasHURiKWc5fWezFW3YnYpdQ1riaN0Dd6+SxsgVQJqZ2BgdhGFTLA1OeNz+GsDw=="],
+    "eventradio": ["eventradio@0.9.0", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-RTbH63+Y0yJuCugRptzstz9InxFAEXSu5eYO7wEihNpB/cXdDwabIfAC7a3Th7huj1gyPs9ZKjfjUsoR5NPBTg=="],
 
     "eventsource": ["eventsource@4.1.0", "", { "dependencies": { "eventsource-parser": "^3.0.1" } }, "sha512-2GuF51iuHX6A9xdTccMTsNb7VO0lHZihApxhvQzJB5A03DvHDd2FQepodbMaztPBmBcE/ox7o2gqaxGhYB9LhQ=="],
 

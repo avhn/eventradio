@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@expo/metro-runtime": "58.0.19",
-    "eventradio": "0.8.0",
+    "eventradio": "0.9.0",
     "expo": "58.1.2",
     "expo-network": "58.0.6",
     "expo-notifications": "58.1.11",
