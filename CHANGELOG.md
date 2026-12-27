@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.0
+
+- The public API is stable. You can upgrade within 1.x without rewriting code that uses it. [Compatibility](docs/compatibility.md) lists what needs a major version, which names are deprecated and what CI runs on.
+- Slow down what a component shows without writing a selector: `useValue(channel, { everyMs: 200 })` in React, Vue and Svelte, and `createValue` in Solid. The form with a selector stays the same.
+- Changed: the age limit of a message counts from the moment it arrives. Before, time spent in your protocol reader or in an earlier listener did not count, so an old message could still be delivered.
+- Changed: `ordered` channels with `linked` changes remember every position they have seen across a reconnect. They stay `stale` until a snapshot covers all of them. Before, a server that skipped a change it had already sent could make a value `current`.
+- Changed: `eventradio listen --count` exits with 1 when the stream ends before that many events arrive.
+- Fixed: an event that a listener or status watcher sends while an earlier one is being delivered can no longer overtake it.
+- Fixed: in Vue, a selector that throws after an account switch no longer leaves the previous account's result on the screen.
+- Fixed: when several Supabase filters get the same id from the server, the changes for all of them arrive. Before, only those for the last one did.
+- Fixed: a Supabase channel that loses its permission during a rate limit clears its private value and stops. Before, it joined again.
+- Fixed: a Laravel Reverb cache miss no longer reconnects the source.
+- Fixed: a SignalR message in the same frame as the handshake no longer reaches listeners that were added later.
+- Fixed: a polling listener that is replaced during delivery no longer holds back the other events of that answer.
+- Fixed: a hub join that was replaced or withdrawn no longer gets a late `denied` for the join that took its place.
+- Fixed: an event stream whose request was aborted no longer sends the events that were still waiting.
+- The [guide for moving](docs/moving.md#one-request-with-one-answer) shows how to stop a redirect from sending a POST twice. The [server guide](docs/server.md#history-and-recovery) asks for a counter as the history epoch, because `Date.now()` can repeat within a millisecond.
+- Existing code needs no change. There are no new runtime dependencies.
+
 ## 0.9.0
 
 - Move an app that already has a socket. The [guide](docs/moving.md) goes in two steps, first next to your old connection and then in place of it. It covers socket.io-client, reconnecting-websocket, partysocket, EventSource, fetch-event-source and a wrapper of your own. Every step is a tested program.
