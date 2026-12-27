@@ -8,13 +8,13 @@
   <a href="https://www.npmjs.com/package/eventradio"><img alt="npm" src="https://img.shields.io/npm/v/eventradio?color=0a7f7d"></a>
   <a href="https://github.com/avhn/eventradio/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/avhn/eventradio/ci.yml?branch=main&label=ci&color=0a7f7d"></a>
   <a href="https://github.com/avhn/eventradio/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/avhn/eventradio?color=0a7f7d"></a>
-  <a href="#size"><img alt="Core: 7.8 kB gzip" src="https://img.shields.io/badge/core-7.8%20kB%20gzip-0a7f7d"></a>
+  <a href="#size"><img alt="Core: 7.9 kB gzip" src="https://img.shields.io/badge/core-7.9%20kB%20gzip-0a7f7d"></a>
   <a href="#size"><img alt="Runtime dependencies: 0" src="https://img.shields.io/badge/dependencies-0-0a7f7d"></a>
 </p>
 
 Use `live.events.mail.unread.on(showCount)` whether the count comes from a WebSocket, Socket.IO, server-sent events or polling. The inbox and its badge share one subscription. Both can see when the count goes stale.
 
-Other sources keep running when mail drops. It also [works with GraphQL, Phoenix, Pusher and SignalR servers](docs/protocols.md). On the server, [the hub and the event stream](docs/server.md) publish to the same event map. [Try the demo](https://avhn.github.io/eventradio/), [find your import](#size) or [start with an existing socket](docs/moving.md).
+Other sources keep running when mail drops. It also [works with GraphQL, Phoenix, Pusher and SignalR servers](docs/protocols.md). On the server, [the hub and the event stream](docs/server.md) publish to the same event map. [Try the demo](https://avhn.github.io/eventradio/), [find your import](#size), [read an example app](#example-apps) or [move an app that already has a socket](docs/moving.md).
 
 ## Install
 
@@ -81,39 +81,39 @@ Choose the imports you need. Sizes are minified and gzipped with framework peers
 
 | Import                        |        Size | Use it to                                                                                                                                    |
 | ----------------------------- | ----------: | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `eventradio`                  |  7786 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                                         |
-| `eventradio/websocket`        |  2823 bytes | [Listen on a WebSocket](#quick-start) with `webSocket(url, events)`.                                                                         |
-| `eventradio/socket-io`        |  2606 bytes | [Borrow a socket](docs/moving.md) with `socketIO(socket, events)` or pass a factory.                                                         |
-| `eventradio/sse`              |  2852 bytes | [Read an HTTP stream](docs/recipes.md#server-sent-events) with `sse(url, events)`.                                                           |
-| `eventradio/poll`             |  1764 bytes | [Choose the next delay](docs/recipes.md#from-polling-to-server-sent-events) with `poll(request, events)`.                                    |
-| `eventradio/graphql`          |  3757 bytes | [Listen to GraphQL subscriptions](docs/protocols.md#graphql-subscriptions) with `graphql(url, subscriptions)`.                               |
-| `eventradio/phoenix`          |  4307 bytes | [Join Phoenix or Supabase channels](docs/protocols.md#phoenix-channels-and-supabase-realtime) with `phoenix(url, events)`.                   |
-| `eventradio/pusher`           |  3785 bytes | [Listen over Pusher protocol 7](docs/protocols.md#pusher-laravel-reverb-and-soketi) with `pusher(url, events)`.                              |
-| `eventradio/signalr`          |  4030 bytes | [Listen to a SignalR hub](docs/protocols.md#aspnet-core-signalr) with `signalR(url, events)`.                                                |
+| `eventradio`                  |  7944 bytes | [Create a client](docs/api.md#createclient) and describe the events.                                                                         |
+| `eventradio/websocket`        |  2821 bytes | [Listen on a WebSocket](#quick-start) with `webSocket(url, events)`.                                                                         |
+| `eventradio/socket-io`        |  2605 bytes | [Borrow a socket](docs/moving.md) with `socketIO(socket, events)` or pass a factory.                                                         |
+| `eventradio/sse`              |  2990 bytes | [Read an HTTP stream](docs/recipes.md#server-sent-events) with `sse(url, events)`.                                                           |
+| `eventradio/poll`             |  1779 bytes | [Choose the next delay](docs/recipes.md#from-polling-to-server-sent-events) with `poll(request, events)`.                                    |
+| `eventradio/graphql`          |  3838 bytes | [Listen to GraphQL subscriptions](docs/protocols.md#graphql-subscriptions) with `graphql(url, subscriptions)`.                               |
+| `eventradio/phoenix`          |  4348 bytes | [Join Phoenix or Supabase channels](docs/protocols.md#phoenix-channels-and-supabase-realtime) with `phoenix(url, events)`.                   |
+| `eventradio/pusher`           |  3786 bytes | [Listen over Pusher protocol 7](docs/protocols.md#pusher-laravel-reverb-and-soketi) with `pusher(url, events)`.                              |
+| `eventradio/signalr`          |  4085 bytes | [Listen to a SignalR hub](docs/protocols.md#aspnet-core-signalr) with `signalR(url, events)`.                                                |
 | `eventradio/local`            |   429 bytes | [Send local events](#local-events) with `local(events)`.                                                                                     |
-| `eventradio/store`            |  1045 bytes | [Read a snapshot](docs/recipes.md#borrowing-a-store) with `fromStore(store)`.                                                                |
-| `eventradio/server`           |  3692 bytes | [Serve your WebSocket](#send-from-your-server) with `createHub(options)`.                                                                    |
-| `eventradio/server/sse`       |  3092 bytes | [Serve server-sent events](docs/server.md#event-streams) with `createStream(options)`.                                                       |
-| `eventradio/ordered`          |  3586 bytes | [Recover missing changes](docs/ordered.md) with `ordered(options)`.                                                                          |
+| `eventradio/store`            |  1046 bytes | [Read a snapshot](docs/recipes.md#borrowing-a-store) with `fromStore(store)`.                                                                |
+| `eventradio/server`           |  3988 bytes | [Serve your WebSocket](#send-from-your-server) with `createHub(options)`.                                                                    |
+| `eventradio/server/sse`       |  3203 bytes | [Serve server-sent events](docs/server.md#event-streams) with `createStream(options)`.                                                       |
+| `eventradio/ordered`          |  3757 bytes | [Recover missing changes](docs/ordered.md) with `ordered(options)`.                                                                          |
 | `eventradio/schema`           |   735 bytes | [Use a schema as a decoder](docs/recipes.md#validating-with-a-schema) with `schema(Price)`.                                                  |
-| `eventradio/worker`           |  6710 bytes | [Move the connection off the page](docs/recipes.md#running-a-source-in-a-worker) with `fromWorker(open, events)` and `serveWorker(sources)`. |
-| `eventradio/tabs`             | 15678 bytes | [Share a connection across tabs](docs/recipes.md#sharing-a-connection-between-tabs) with `tabs(source, { name })`.                           |
-| `eventradio/react`            |  1392 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                                          |
+| `eventradio/worker`           |  6708 bytes | [Move the connection off the page](docs/recipes.md#running-a-source-in-a-worker) with `fromWorker(open, events)` and `serveWorker(sources)`. |
+| `eventradio/tabs`             | 16121 bytes | [Share a connection across tabs](docs/recipes.md#sharing-a-connection-between-tabs) with `tabs(source, { name })`.                           |
+| `eventradio/react`            |  1393 bytes | [Show a value](docs/recipes.md#sharing-a-client-in-react) with `useValue(channel)`.                                                          |
 | `eventradio/vue`              |  1728 bytes | [Read a Vue ref](docs/recipes.md#sharing-a-client-in-vue) with `useValue(() => props.unread)`.                                               |
-| `eventradio/svelte`           |  2660 bytes | [Read a Svelte store](docs/recipes.md#sharing-a-client-in-svelte) with `useValue(channel)`.                                                  |
-| `eventradio/solid`            |  1690 bytes | [Read a Solid accessor](docs/recipes.md#sharing-a-client-in-solid) with `createValue(() => props.unread)`.                                   |
-| `eventradio/angular`          |  1720 bytes | [Read an Angular signal](docs/recipes.md#sharing-a-client-in-angular) with `injectValue(channel)`.                                           |
+| `eventradio/svelte`           |  2661 bytes | [Read a Svelte store](docs/recipes.md#sharing-a-client-in-svelte) with `useValue(channel)`.                                                  |
+| `eventradio/solid`            |  1689 bytes | [Read a Solid accessor](docs/recipes.md#sharing-a-client-in-solid) with `createValue(() => props.unread)`.                                   |
+| `eventradio/angular`          |  1722 bytes | [Read an Angular signal](docs/recipes.md#sharing-a-client-in-angular) with `injectValue(channel)`.                                           |
 | `eventradio/resume`           |   909 bytes | [Follow a page or app](docs/recipes.md#returning-to-the-app) with `page` or `native(AppState)`.                                              |
-| `eventradio/push`             |   938 bytes | [Listen for hints](docs/recipes.md#push-hints) with `push(listen, { audience })`.                                                            |
+| `eventradio/push`             |   978 bytes | [Listen for hints](docs/recipes.md#push-hints) with `push(listen, { audience })`.                                                            |
 | `eventradio/push/worker`      |   462 bytes | [Forward a hint](docs/recipes.md#in-the-service-worker) with `handlePush` and `forwardPush`.                                                 |
 | `eventradio/query`            |  2309 bytes | [Refresh TanStack Query 5 keys](docs/recipes.md#refreshing-a-tanstack-query-key) with `refetch(channel, cache, key)`.                        |
-| `eventradio/trace`            |   934 bytes | [Keep a history of decisions](docs/debugging.md) with `createRecorder()`.                                                                    |
+| `eventradio/trace`            |   935 bytes | [Keep a history of decisions](docs/debugging.md) with `createRecorder()`.                                                                    |
 | `eventradio/devtools`         |  5271 bytes | [Inspect a timeline](docs/debugging.md#open-the-panel) with `mountPanel(host, recorder)` or `panelPlugin(recorder)`.                         |
-| `eventradio/mcp`              |  4691 bytes | [Serve a report](docs/debugging.md#share-a-report-over-mcp) with `serveTrace(read)`.                                                         |
-| `eventradio/testing`          |  3988 bytes | [Test a reconnect](#testing-without-a-network) or [repeat a failure](docs/recipes.md#repeating-a-failure).                                   |
-| `eventradio/testing/contract` |  9429 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                                                     |
-| CLI                           | 18709 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                                                 |
-| `createClient` + `webSocket`  |  9616 bytes | Build a basic WebSocket client.                                                                                                              |
+| `eventradio/mcp`              |  4695 bytes | [Serve a report](docs/debugging.md#share-a-report-over-mcp) with `serveTrace(read)`.                                                         |
+| `eventradio/testing`          |  3987 bytes | [Test a reconnect](#testing-without-a-network) or [repeat a failure](docs/recipes.md#repeating-a-failure).                                   |
+| `eventradio/testing/contract` |  9568 bytes | [Test your adapter](docs/api.md#checkadapter) with `checkAdapter(make)`.                                                                     |
+| CLI                           | 19041 bytes | [Inspect a stream](docs/debugging.md#listen-in-a-terminal) with `npx eventradio listen URL`.                                                 |
+| `createClient` + `webSocket`  |  9788 bytes | Build a basic WebSocket client.                                                                                                              |
 
 CI checks these sizes and that unused imports add nothing to the core. See the [API reference](docs/api.md), [protocols](docs/protocols.md), [recipes](docs/recipes.md) and [delivery benchmarks](docs/benchmarks.md).
 
@@ -226,6 +226,19 @@ On logout, call `live.end()`. It clears values and aborts `live.signal`. Remove 
 Pass `onError` to `createClient` to handle [problems](docs/api.md#problem). Otherwise the message and cause go to `console.error`. The cause can contain private data.
 
 To [trace decisions](docs/debugging.md), make a recorder with `createRecorder()` and pass `{ trace: recorder.trace }` to `createClient`. Read `recorder.read()` or open the panel. Save a report for `npx eventradio mcp report.json`. Without `trace` the client records nothing.
+
+## Example apps
+
+Each app has its own server, sign-in and tests. Clone the repository, then use `bun install` and `bun run dev` in its folder. The people and the data are invented.
+
+| App                                                                                  | Built with                              | Look here for                                                               |
+| ------------------------------------------------------------------------------------ | --------------------------------------- | --------------------------------------------------------------------------- |
+| [Operations board](https://github.com/avhn/eventradio/tree/main/examples/apps/react) | React, Vite, TanStack Query and the hub | An expired session, one connection for all tabs and a list that loads again |
+| [Team chat](https://github.com/avhn/eventradio/tree/main/examples/apps/vue)          | Vue, Vite and the hub                   | Permissions per room, missed messages and drafts that stay with their owner |
+| [Shared inbox](https://github.com/avhn/eventradio/tree/main/examples/apps/next)      | Next.js and the event stream            | A page rendered on the server, then live, that survives a deployment        |
+| [Market app](https://github.com/avhn/eventradio/tree/main/examples/apps/expo)        | Expo for iOS, Android and the web       | Hundreds of prices in a list, order fills and push hints                    |
+
+The Expo app is tested on the web and bundled for iOS and Android. It has not run on a phone.
 
 ## React Native
 

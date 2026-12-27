@@ -128,7 +128,7 @@ const live = createClient({ chat });
 live.events.chat.line("room:lobby").on(console.log);
 ```
 
-**Login and private channels.** Pass a function instead of the URL to read a token on every attempt. `params` returns the join payload of a topic. The client sends a heartbeat every 25 seconds. If your server closes quiet sockets sooner, set `heartbeatIntervalMs`.
+**Login and private channels.** Pass a function instead of the URL to read a token on every attempt. `params` returns the join payload of a topic. The client sends a heartbeat every 25 seconds. If your server closes quiet sockets sooner, set `heartbeatMs`.
 
 **Supabase Realtime.** Topics that start with `realtime:` follow Supabase Realtime. Listen for `broadcast`, `postgres_changes` or `system`. This listener receives each row that is added to `public.notes`.
 

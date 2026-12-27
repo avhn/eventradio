@@ -49,6 +49,7 @@ export const balanceEvents = { delta: keyed(numberedAmount) };
 export function balances(epoch: number) {
   return createHub<typeof balanceEvents, string>({
     authorize: (account, event, key) => event === "delta" && key === account,
+    pendingPerUser: { id: (account) => account, limit: 64 },
     history: {
       epoch,
       pageSize: 1,

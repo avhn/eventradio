@@ -2,7 +2,7 @@
 
 Each block is a complete file from the repository. Replace the example addresses and the meaning of each server reply with your own. The [API reference](api.md) lists the options.
 
-- Already connected? [Move one listener at a time](moving.md), or [borrow a store](#borrowing-a-store).
+- Already connected? [Move to eventradio in two steps](moving.md), or [borrow a store](#borrowing-a-store).
 - Match a server's messages with [WebSocket](#your-own-protocol) or [Socket.IO](#socketio-prices-in-rooms).
 - Start with [polling](#from-polling-to-server-sent-events) or [read an HTTP stream](#server-sent-events).
 - [Validate a payload](#validating-with-a-schema), [move a source to a worker](#running-a-source-in-a-worker) or [share a connection across tabs](#sharing-a-connection-between-tabs).
@@ -559,6 +559,7 @@ export const balanceEvents = { delta: keyed(numberedAmount) };
 export function balances(epoch: number) {
   return createHub<typeof balanceEvents, string>({
     authorize: (account, event, key) => event === "delta" && key === account,
+    pendingPerUser: { id: (account) => account, limit: 64 },
     history: {
       epoch,
       pageSize: 1,
@@ -1047,7 +1048,7 @@ export function counters(refetch: (key: string) => void, options: Options = {}, 
 
 Start with `createClient({ inbox: pollInbox(fetch) })`. This inbox sends one or more full counts in a header, for example `X-Unread: 3, 4, 0`. The listener sees them in order. `equal: Object.is` skips consecutive equal inputs. A `HEAD` request needs no response body.
 
-The app chooses `nextMs` after each answer. Here it waits five seconds after a change and thirty after a 304. Pass through `Retry-After` on success or failure so the server can ask for a longer wait. To stop polling while hidden, pass `{ lifecycle: page({ pauseAfterMs: 0 }) }` to `createClient`. The next request waits for the aborted one to settle.
+The app chooses `nextMs` after each answer. Here it waits five seconds after a change and thirty after a 304. Pass through `Retry-After` on success or failure. The client caps that header at 24 hours, not `nextMs`. To stop polling while hidden, pass `{ lifecycle: page({ pauseAfterMs: 0 }) }` to `createClient`. The next request waits for the aborted one to settle.
 
 Use `conditional: true` for a snapshot. After release, a new subscription needs the full count, not a 304 for an old `ETag`. A 304 or a response without `change` cannot set or clear the ETag. Leave `conditional` off for a stream cursor that must survive release.
 
@@ -1151,6 +1152,8 @@ export function alerts(
 ```
 
 The client sets `Accept` and `Last-Event-ID` itself. An empty id clears the previous one. A server can use the id to resume the feed, but the app still needs a way to fetch fresh data after a break. For JSON in `data:`, parse the text in your decoder and check the result before returning it.
+
+By default `sse` blocks redirects only when the plan adds its own headers, not for `Last-Event-ID` or `credentials: "include"` alone. Set `redirect: "error"` to block all redirects or `redirect: "follow"` only if you trust every destination. A blocked redirect is reported and retried unless `classify` says otherwise.
 
 ## Validating with a schema
 
@@ -1285,6 +1288,8 @@ Web Locks choose one owner and BroadcastChannel carries raw input that supports 
 
 When the owner closes, freezes or stops answering, another listening tab can take over and rejoin. The old connection can overlap the new one until it closes. A retained value stays stale until a complete value arrives or ordered recovery proves it current.
 
+Each tab can show the state of the shared connection with `live.status.market`. After a failure they all read `waiting` and the same `retryAt`.
+
 The price decoder rejects malformed input. The optional predicate passed to [latest](api.md#latest) decides whether a decoded value is complete, not whether to deliver it.
 
 [examples/recipes/tabs.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/tabs.ts)
@@ -1369,7 +1374,7 @@ export function phone(AppState: NativeState, NetInfo: Network) {
 }
 ```
 
-A return checks deadlines and can shorten a local retry delay. It cannot undo `live.pause()` or a server's minimum wait. Use `live.resume()` to lift a manual pause. Set `silenceMs` or a heartbeat if a quiet connection after sleep could mean the server is gone.
+A return checks deadlines and can shorten a local retry delay. It cannot undo `live.pause()` or shorten a [minimum wait](architecture.md#retries-and-minimum-waits). The client caps `retry:` at five minutes and `Retry-After` at 24 hours. Use `live.resume()` to lift a manual pause. Set `silenceMs` or a heartbeat if a quiet connection after sleep could mean the server is gone.
 
 ## Push hints
 

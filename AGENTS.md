@@ -47,6 +47,11 @@ This guide is for changing the repository. For using the package in an app, star
 | `docs/protocols.md`                                          | Servers people already run, their logins, refusals and limits            |
 | `docs/api.md`, `scripts/api.ts`                              | Generated reference. Edit the comments in `src` and run `bun run docs`   |
 | `examples/recipes/`, `docs/recipes.md`                       | Checked examples and their exact copies                                  |
+| `examples/apps/`, `examples/moving/`, `docs/moving.md`       | Whole apps, programs before and after a move, and the guide to them      |
+| `tests/history/`, `scripts/verify-history.ts`                | Programs written for each earlier release that must still work           |
+| `scripts/verify-declarations.ts`, `scripts/declaration-*`    | Public types against the last release and the accepted differences       |
+| `scripts/verify-apps.ts`, `scripts/verify-browser.ts`        | Example apps on the packed package and the browser scripts in `tests/`   |
+| `tests/input/`                                               | Generated input for the parsers, protocols and options                   |
 | `site/`, `scripts/site.ts`, `scripts/browser.ts`             | Demo, document pages and browser checks                                  |
 
 ## What must stay true

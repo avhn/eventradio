@@ -44,6 +44,8 @@ By default the worker sends raw samples for the page to decode. Raw samples must
 
 On HTTPS or localhost, open the same app in two tabs in the same browser. For one [source and account](recipes.md#sharing-a-connection-between-tabs) in that storage partition, Web Locks elect one owner. The owner shares upstream joins for the same channel and relays raw input over BroadcastChannel. Every tab, including the owner, decodes its own inputs and keeps its values, channel status, recovery and listeners. This also applies when the shared connection runs in a worker. If either browser API is missing, each tab connects directly.
 
+The owner also tells the other tabs where its connection stands. After a failure every tab reads `waiting` with the same `retryAt`. While a tab looks for an owner it reads `connecting`. It reads `offline` after the user leaves its page or the browser freezes it, until the page returns.
+
 When the owner closes, freezes or stops answering, another listening tab can take over and rejoin. The old connection can overlap the new one until it closes. A retained value stays stale until a complete value arrives or ordered recovery proves it current.
 
 ## Phase and freshness
@@ -93,7 +95,7 @@ Dense and linked modes keep a position and state together. They also remember th
 
 `src/recovery.ts` starts one request after the join is confirmed. With a usable pair and a history reader it can ask for a replay. Otherwise it asks for a snapshot. Live changes wait by position. Linked changes also point back to their predecessors. The channel can follow these links without visiting every number between two positions.
 
-`src/replay.ts` checks each page independently against the first page's head. A live change cannot hide a missing page item. Each complete page can commit changes in order and free space for the next one. A snapshot replaces the pair without sending a change. A snapshot behind a known change needs an unbroken chain of waiting changes to reach it.
+`src/replay.ts` checks each page independently against the first page's head. A live change cannot hide a missing page item. Each complete page can commit changes in order and free space for the next one. If 256 pages and the waiting live changes leave a gap, the channel backs off and requests a snapshot. A snapshot replaces the pair without sending a change. A snapshot behind a known change needs an unbroken chain of waiting changes to reach it.
 
 Replies and live changes use the same queue in `src/dispatch.ts`. The channel checks for more input after each delivery. Only after reaching every known position without another gap does it become `active` and `current`. A disconnect cancels the request. A late answer cannot replace a newer recovery. Release clears the pair but keeps the known positions until the session ends.
 
@@ -101,7 +103,7 @@ Replies and live changes use the same queue in `src/dispatch.ts`. The channel ch
 
 One [polling source](recipes.md#from-polling-to-server-sent-events) runs one request at a time. Each call has its own signal and `connectTimeoutMs`. Pause or timeout aborts the request. Even if it ignores the signal, the next call waits for it to settle. While it holds that slot, `retryAt` can be null. A late answer frees the slot but cannot publish a value.
 
-The first successful answer opens the source, even on a 304. Later answers keep the same `ready` number. `nextMs` counts from the answer, not the start of the request. A longer `Retry-After` wins. Returning from sleep cannot shorten this wait or cause a burst of missed polls.
+The first successful answer opens the source, even on a 304. Later answers keep the same `ready` number. `nextMs` counts from the answer, not the start of the request. The client caps `Retry-After` at 24 hours and uses the longer of that wait and `nextMs`. Returning from sleep cannot shorten this wait or cause a burst of missed polls.
 
 One cursor covers the whole source. Changes go to subscribed channels in list order. The cursor can advance past an unsubscribed event without decoding it. Adding a listener later does not recover that event. Keep a listener for each event you need. A listener's promise is not an acknowledgement. If you need to record which operations finished, keep that position in your app.
 
@@ -133,7 +135,7 @@ A planned break can miss data too. A retained channel still needs a fresh value.
 
 - A failed owned connection backs off: each failure doubles the retry window up to `retryMaxMs`. The actual delay is random in the upper half of that window. The defaults start at 125 to 250 ms and cap the window at 30000 ms. `retryAt` is the earliest next attempt while waiting.
 - `now` asks for another attempt with changed credentials. `refresh` also tells the endpoint to refresh them. They share one chance to skip the local delay. Repeated failures back off. A stable connection restores that chance after `stableMs` (30000 ms), incoming traffic and active subscriptions for the wanted channels.
-- A server can set a floor, the shortest wait it will accept. SSE `retry:` sets a minimum after each failure, capped at 300000 ms. Zero clears it. HTTP `Retry-After` sets a separate deadline from the response. The latest applicable deadline wins, even for a credential change. Removing and adding a listener cannot shorten it.
+- SSE `retry:` sets a minimum after each failure, capped at five minutes. Zero clears it. For `sse` and `poll`, HTTP `Retry-After` sets a separate deadline up to 24 hours from the response. This cap applies to both seconds and HTTP dates, not to `nextMs` or a custom adapter's `attempt.retryAfter`. The latest applicable deadline wins. A credential change, pause or new subscription cannot shorten it.
 - A failed channel has its own retry delay. Publishing a value resets that channel's failure count. If a join times out before its answer, an owned source can also plan a replacement to clear uncertain server state.
 - A permanent refusal stops retries for that source or channel. The app decides which server replies mean refusal. A missing WebSocket close code or 1006 is always retried. SSE retries an ordinary end of stream. HTTP 204 ends it cleanly. An unsupported transport ends with a problem.
 
@@ -145,7 +147,7 @@ An `ordered` channel starts again, because the position of the rejected change i
 
 ## Limits
 
-The default [policy](api.md#policy) allows 4096 items, 262144 bytes and 5000 ms of age per queue. These are separate limits. One large input can fail on its own. They do not bound total memory in the app, the network stack or code you supply.
+The default [policy](api.md#policy) allows 4096 items, 262144 bytes and 5000 ms of age per queue. These are separate limits, and you can set just one of them. One large input can fail on its own. They do not bound total memory in the app, the network stack or code you supply.
 
 - Early socket events count once per packet and charge the frame size once. Later, the values of one frame share its size, but text and binary values always count in full. A protocol must also limit the work it does when expanding one frame. WebSocket writes include bytes already queued when the socket reports them. Socket.IO adds the estimated sizes of the name and each argument unless you supply `bytes` for incoming frames.
 - A polling answer can contain at most `limits.count` changes. Bound the response body in the request function before building that list. The push worker ignores payloads over 4096 bytes but still calls the notification policy.

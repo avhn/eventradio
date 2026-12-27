@@ -2,7 +2,7 @@
 
 These are the exports of each entry point. The descriptions come from the comments your editor shows. Each example includes its imports and is checked separately.
 
-- `eventradio`: [`createClient`](#createclient), [`source`](#source), [`keyed`](#keyed), [`latest`](#latest), [`sampled`](#sampled), [`Stop`](#stop), [`Clock`](#clock), [`Limits`](#limits), [`Scope`](#scope), [`Session`](#session), [`Store`](#store), [`Connection`](#connection), [`Health`](#health), [`Channel`](#channel), [`Decoder`](#decoder), [`Safe`](#safe), [`Valid`](#valid), [`Projection`](#projection), [`Rule`](#rule), [`Keyed`](#keyed-type), [`Events`](#events), [`Checked`](#checked), [`Payload`](#payload), [`Source`](#source-type), [`Policy`](#policy), [`Problem`](#problem), [`Lifecycle`](#lifecycle), [`TraceEntry`](#traceentry), [`Trace`](#trace), [`Options`](#options), [`Client`](#client), [`Route`](#route), [`Sink`](#sink), [`Online`](#online), [`Decision`](#decision), [`Failure`](#failure), [`Attempt`](#attempt), [`Link`](#link), [`Adapter`](#adapter)
+- `eventradio`: [`createClient`](#createclient), [`source`](#source), [`keyed`](#keyed), [`latest`](#latest), [`sampled`](#sampled), [`Stop`](#stop), [`Clock`](#clock), [`Limits`](#limits), [`Scope`](#scope), [`Session`](#session), [`Store`](#store), [`Connection`](#connection), [`Health`](#health), [`Channel`](#channel), [`Decoder`](#decoder), [`Safe`](#safe), [`Valid`](#valid), [`Projection`](#projection), [`Rule`](#rule), [`Keyed`](#keyed-type), [`Events`](#events), [`Checked`](#checked), [`Payload`](#payload), [`Source`](#source-type), [`Policy`](#policy), [`Problem`](#problem), [`Lifecycle`](#lifecycle), [`TraceEntry`](#traceentry), [`Trace`](#trace), [`Options`](#options), [`Client`](#client), [`Route`](#route), [`Sink`](#sink), [`Online`](#online), [`Decision`](#decision), [`Failure`](#failure), [`CredentialRequest`](#credentialrequest), [`Attempt`](#attempt), [`Link`](#link), [`Adapter`](#adapter)
 - `eventradio/devtools`: [`mountPanel`](#mountpanel), [`panelPlugin`](#panelplugin), [`PanelOptions`](#paneloptions)
 - `eventradio/angular`: [`injectEvent`](#injectevent), [`injectStatus`](#injectstatus), [`injectValue`](#injectvalue)
 - `eventradio/graphql`: [`subscription`](#subscription), [`graphql`](#graphql), [`GraphQLOptions`](#graphqloptions)
@@ -19,7 +19,7 @@ These are the exports of each entry point. The descriptions come from the commen
 - `eventradio/resume`: [`page`](#page), [`native`](#native), [`NativeState`](#nativestate)
 - `eventradio/schema`: [`schema`](#schema)
 - `eventradio/server`: [`createHub`](#createhub), [`HubMemory`](#hubmemory), [`HubReply`](#hubreply), [`HubStore`](#hubstore), [`HistoryOptions`](#historyoptions), [`ServerData`](#serverdata), [`ServerPosition`](#serverposition), [`HubSocket`](#hubsocket), [`HubConnection`](#hubconnection), [`HubOptions`](#huboptions), [`Hub`](#hub)
-- `eventradio/server/sse`: [`createStream`](#createstream), [`StreamEntry`](#streamentry), [`StreamStore`](#streamstore), [`StreamServerOptions`](#streamserveroptions), [`Stream`](#stream)
+- `eventradio/server/sse`: [`createStream`](#createstream), [`HistoryOptions`](#historyoptions-serversse), [`ServerPosition`](#serverposition-serversse), [`StreamEntry`](#streamentry), [`StreamStore`](#streamstore), [`StreamServerOptions`](#streamserveroptions), [`Stream`](#stream)
 - `eventradio/signalr`: [`signalR`](#signalr), [`HubCall`](#hubcall), [`SignalROptions`](#signalroptions)
 - `eventradio/socket-io`: [`socketIO`](#socketio), [`SocketFrame`](#socketframe), [`SocketProtocol`](#socketprotocol), [`Socket`](#socket), [`SocketIOOptions`](#socketiooptions)
 - `eventradio/solid`: [`createEvent`](#createevent), [`createStatus`](#createstatus), [`createValue`](#createvalue)
@@ -288,7 +288,11 @@ This describes the connection, not whether its data is current.
 
 ```ts
 interface Connection {
-  /** A planned replacement shows as rebuilding, not as an outage. */
+  /** A planned replacement shows as rebuilding, not as an outage. Waiting means that a retry is
+   * planned. Offline means that a client the app controls is down and reconnects by itself. It
+   * does not say whether the device has a network. A source shared with tabs shows where the
+   * connection of the owning tab stands. It also reads offline after the user leaves the page
+   * or the browser freezes it, until the page returns. */
   readonly phase:
     | "idle"
     | "connecting"
@@ -574,8 +578,9 @@ interface Policy {
   readonly retryMinMs?: number;
   /** Stop doubling the retry delay here. The default is 30000. */
   readonly retryMaxMs?: number;
-  /** By default each queue allows 4096 items, 256 KiB and 5000 milliseconds. */
-  readonly limits?: Limits;
+  /** By default each queue allows 4096 items, 256 KiB and 5000 milliseconds. Set only the
+   * limits you want to change. */
+  readonly limits?: Partial<Limits>;
   /** Limit the event name and key pairs kept by this source. The default is 4096. */
   readonly maxKeys?: number;
 }
@@ -894,6 +899,30 @@ Example:
 import { type Failure } from "eventradio";
 
 const badFrame: Failure = "decode";
+```
+
+### `CredentialRequest`
+
+Name this type in a function that reads credentials for several sources. Each connection attempt calls it again.
+
+```ts
+interface CredentialRequest {
+  /** Stop looking up credentials when this attempt ends. */
+  readonly signal: AbortSignal;
+  /** Get new credentials when this is true. The last attempt ended because the
+   * previous ones no longer worked. */
+  readonly refresh: boolean;
+}
+```
+
+Example:
+
+```ts
+import { type CredentialRequest } from "eventradio";
+
+declare function readToken(options: { fresh: boolean; signal: AbortSignal }): Promise<string>;
+export const token = ({ signal, refresh }: CredentialRequest) =>
+  readToken({ fresh: refresh, signal });
 ```
 
 ### `Attempt`
@@ -1297,7 +1326,7 @@ Authenticate each socket and choose how to handle a server close. The default fo
 interface GraphQLOptions extends Omit<SocketOptions, "protocol" | "ping" | "close"> {
   /** Provide the connection_init payload on each attempt. Return "refused" to stop. */
   readonly connectionParams?: (
-    request: Pick<Attempt, "signal" | "refresh">,
+    request: CredentialRequest,
   ) => Fields | "refused" | PromiseLike<Fields | "refused">;
   /** Return nothing to keep the default for this code. A missing code or 1006 always retries. */
   readonly close?: (code: number) => Decision | undefined;
@@ -1328,7 +1357,7 @@ Make a local input for one session. Attach its source to the client before sendi
 ```ts
 declare function local<const E extends Readonly<Record<string, InputRule>>>(
   events: Checked<E>,
-  limits?: Limits,
+  limits?: Partial<Limits>,
 ): {
   /** Add this source to one client. Create a new input for the next login. */
   readonly source: Source<E>;
@@ -1556,12 +1585,14 @@ type Order<T, S> = (
   readonly readSnapshot: Decoder<Snapshot<S>> & Valid<S>;
   /** Return a new state synchronously without changing either argument. */
   readonly apply: (state: NoInfer<Safe<S>>, event: Safe<T>) => NoInfer<S>;
-  /** Fetch one page of changes. Without history, a gap requests a snapshot. */
+  /** Fetch one page of changes. Without history, a gap requests a snapshot.
+   * If 256 pages do not close all known gaps, the channel backs off and requests a snapshot. */
   readonly replay?: (request: Recovery) => Promise<Replay>;
   /** Restore a validated pair for this login and key. It stays stale until checked. */
   readonly seed?: (key: string | undefined) => Snapshot<NoInfer<S>> | undefined;
-  /** Override the source limits for this channel, including pending recovery work. */
-  readonly limits?: Limits;
+  /** Override some or all of the source limits for this channel, including pending recovery
+   * work. */
+  readonly limits?: Partial<Limits>;
 };
 ```
 
@@ -1592,7 +1623,7 @@ Receive Phoenix Channels messages. Give the full WebSocket URL with vsn=2.0.0. U
 
 Topics starting with `realtime:` use Supabase Realtime. The decoder receives the full broadcast or postgres_changes payload. Put all requested filters in config.postgres_changes. Identical filters share a binding. A change must match a confirmed binding's operation and any schema and table named in the change. Listen for system messages to see database subscription errors. The server can retry those while broadcasts continue.
 
-A heartbeat needs a matching answer within answerTimeoutMs. Set heartbeatIntervalMs to change the default interval of 25000 ms. A crash retries the whole topic together. An unmatched topic or permission denial erases its values and stops all its events for this login. A final system message still reaches listeners but is not cached. Other join errors back off unless joinError says otherwise. A clean channel close ends that topic. A socket close retries unless close says otherwise. An expired Realtime token asks the endpoint for fresh credentials before rejoining.
+A heartbeat needs a matching answer within answerTimeoutMs. Set heartbeatMs to change the default interval of 25000 ms. A crash retries the whole topic together. An unmatched topic or permission denial erases its values and stops all its events for this login. A final system message still reaches listeners but is not cached. Other join errors back off unless joinError says otherwise. A clean channel close ends that topic. A socket close retries unless close says otherwise. An expired Realtime token asks the endpoint for fresh credentials before rejoining.
 
 ```ts
 declare function phoenix<const E extends Events>(
@@ -1643,6 +1674,9 @@ interface PhoenixOptions extends Omit<SocketOptions, "protocol" | "ping" | "sile
   /** Join this topic for unkeyed events. The default is the event name. */
   readonly topic?: string;
   /** Send a heartbeat this often in milliseconds. Use a positive integer. The default is 25000. */
+  readonly heartbeatMs?: number;
+  /** This is the earlier name of heartbeatMs, which wins if you set both.
+   * @deprecated Use heartbeatMs, the name in every source that has this option. */
   readonly heartbeatIntervalMs?: number;
   /** Return the join payload for each new subscription, including after reconnecting.
    * For Supabase Realtime, include config and the current access_token here. Throw to retry
@@ -1731,7 +1765,7 @@ type Change<N extends string> = {
 };
 
 type Answer<N extends string> = {
-  /** Pass the Retry-After header on success or failure. It sets a minimum wait. */
+  /** Pass the Retry-After header on success or failure. Its minimum wait is capped at 24 hours. */
   readonly retryAfter?: string | null;
 } & (
   | {
@@ -1822,7 +1856,7 @@ declare function push(
     /** Accept only hints for this login. End the client before switching accounts. */
     readonly audience: string;
     /** Limit recent hints and pending deliveries. Defaults are 256 hints, 64 KiB and ten minutes. */
-    readonly limits?: Limits;
+    readonly limits?: Partial<Limits>;
   },
 ): Source<{
   /** Listen for operations to check with the server. */
@@ -2733,6 +2767,14 @@ type HubOptions<User = unknown, Numbered extends boolean = boolean> = {
     key: string | undefined,
     signal: AbortSignal,
   ) => boolean | Promise<boolean>;
+  /** Limit one user's share of limits.pending across sockets and HTTP requests.
+   * Without this option only the socket and hub limits apply. */
+  readonly pendingPerUser?: {
+    /** Return the same nonempty string for every request and socket of one authenticated user. */
+    readonly id: (user: User) => string;
+    /** Allow this many outstanding joins and history reads. Use a positive integer below limits.pending. */
+    readonly limit: number;
+  };
   /** Forward each serialized publication to the other processes, never back to this one.
    * Preserve order, use a shared store for history and reconnect clients if the link loses events. */
   readonly broadcast?: (frame: string) => void | Promise<void>;
@@ -2841,6 +2883,53 @@ import { createStream } from "eventradio/server/sse";
 const notices = createStream<{ note: string }>({ history: { epoch: 3, count: 100 } });
 const serve = (request: Request) => notices.respond(request);
 notices.publish("note", "Ready");
+```
+
+### `HistoryOptions` (server/sse)
+
+Keep one bounded log per WebSocket channel or one for the entire SSE stream.
+
+```ts
+interface HistoryOptions {
+  /** Choose a greater epoch after losing the log, including on a restart. */
+  readonly epoch: number;
+  /** Keep up to this many changes per log, by default 256. */
+  readonly count?: number;
+  /** Keep up to this many UTF-8 bytes per log, by default 262144. Count the JSON and any
+   * stored event names. A single change larger than this limit cannot be published. */
+  readonly bytes?: number;
+  /** Replay changes younger than this many milliseconds, by default 300000. */
+  readonly ageMs?: number;
+}
+```
+
+Example:
+
+```ts
+import { type HistoryOptions } from "eventradio/server/sse";
+
+const history: HistoryOptions = { epoch: 3, count: 64 };
+```
+
+### `ServerPosition` (server/sse)
+
+Identify one change in a channel or stream. Both numbers are nonnegative safe integers.
+
+```ts
+interface ServerPosition {
+  /** Increase the epoch whenever the numbering is reset. */
+  readonly epoch: number;
+  /** Start at zero and add one for each publication. */
+  readonly seq: number;
+}
+```
+
+Example:
+
+```ts
+import { type ServerPosition } from "eventradio/server/sse";
+
+const start: ServerPosition = { epoch: 3, seq: 0 };
 ```
 
 ### `StreamEntry`
@@ -3050,10 +3139,9 @@ Choose how to sign in, join groups and start server streams.
 interface SignalROptions
   extends Omit<Policy, "answerTimeoutMs">, Pick<SocketOptions, "make" | "close"> {
   /** Supply a short-lived token for the access_token query parameter on every attempt.
-   * Use a secure URL and keep query strings out of logs. Return null to refuse the connection. */
-  readonly accessToken?: (
-    request: Pick<Attempt, "signal" | "refresh">,
-  ) => string | null | PromiseLike<string | null>;
+   * Use a secure URL and keep query strings out of logs. Return null to refuse the connection.
+   * Any string is sent as a token. */
+  readonly accessToken?: (request: CredentialRequest) => string | null | PromiseLike<string | null>;
   /** Call a method and wait for its completion. Values that the hub sends before that are
    * kept in order and delivered after it. A completion with an error refuses only this
    * channel. Return nothing for unsolicited broadcasts. */
@@ -3066,7 +3154,10 @@ interface SignalROptions
   /** Call this method to leave a group. A new join for the same channel waits for its
    * completion. Without it, leaving a group reconnects. Streams always send a cancellation. */
   readonly leave?: (route: Route) => HubCall | undefined;
-  /** Send a ping this often in milliseconds. The default is 15000. */
+  /** Send a ping this often in milliseconds. Use a positive integer. The default is 15000. */
+  readonly heartbeatMs?: number;
+  /** This is the earlier name of heartbeatMs, which wins if you set both.
+   * @deprecated Use heartbeatMs, the name in every source that has this option. */
   readonly keepAliveMs?: number;
 }
 ```
@@ -3093,13 +3184,7 @@ A factory gives eventradio ownership. Return a fresh socket with a dedicated Man
 ```ts
 declare function socketIO<const E extends InputEvents>(
   endpoint:
-    | Socket
-    | ((request: {
-        /** Stop looking up credentials when the attempt ends. */
-        readonly signal: AbortSignal;
-        /** Refresh the credentials before making this socket. */
-        readonly refresh: boolean;
-      }) => Socket | "refused" | PromiseLike<Socket | "refused">),
+    Socket | ((request: CredentialRequest) => Socket | "refused" | PromiseLike<Socket | "refused">),
   events: Checked<E>,
   options?: SocketIOOptions,
 ): Source<E>;
@@ -3342,14 +3427,14 @@ function createLast(quote: () => Channel<{ last: number }> | undefined) {
 
 ### `sse`
 
-Share one server-sent event stream across names. Unnamed events go to `message`. Decoders receive text, not parsed JSON. Return a new plan on each attempt to rotate a token. Relative addresses use the page base. Without a page base, use an absolute HTTP(S) address. The client retries network failures, unexpected responses and end of stream unless refused. It respects Retry-After and treats `retry:` as a minimum delay capped at five minutes. A shared Last-Event-ID helps the server resume but does not prove that no events were missed.
+Share one server-sent event stream across names. Unnamed events go to `message`. Decoders receive text, not parsed JSON. Return a new plan on each attempt to rotate a token. Relative addresses use the page base. Without a page base, use an absolute HTTP(S) address. The client retries network failures, unexpected responses and end of stream unless refused. It caps Retry-After at 24 hours from the response and `retry:` at five minutes. See the [stream redirect rules](recipes.md#server-sent-events) before adding headers. A shared Last-Event-ID helps the server resume but does not prove that no events were missed.
 
 ```ts
 declare function sse<const E extends Readonly<Record<string, InputRule>>>(
   endpoint:
     | string
     | ((
-        request: Pick<Attempt, "signal" | "refresh">,
+        request: CredentialRequest,
       ) => StreamPlan | "refused" | PromiseLike<StreamPlan | "refused">),
   events: Checked<E>,
   options?: StreamOptions,
@@ -3394,12 +3479,16 @@ type StreamFetch = (
     readonly headers: Record<string, string>;
     /** Choose when the request includes credentials. */
     readonly credentials: "same-origin" | "include" | "omit";
+    /** Honor manual by returning the redirect without contacting its target. */
+    readonly redirect?: "manual" | "follow";
     /** Never serve the stream from a cache. */
     readonly cache: "no-store";
   },
 ) => Promise<{
-  /** Return the HTTP status after redirects. */
+  /** Return the HTTP status, or zero for an opaque redirect. */
   readonly status: number;
+  /** Tell the client if the request followed a redirect. */
+  readonly redirected?: boolean;
   /** Look up a response header by name, ignoring case. */
   readonly headers: {
     get(name: string): string | null;
@@ -3447,6 +3536,8 @@ interface StreamPlan {
   readonly headers?: Readonly<Record<string, string>>;
   /** Send cookies only to the same origin by default. */
   readonly credentials?: "same-origin" | "include" | "omit";
+  /** Default to error with custom headers and follow otherwise. */
+  readonly redirect?: "error" | "follow";
 }
 ```
 
@@ -3475,7 +3566,8 @@ interface StreamOptions extends Policy {
    * By default the client tries UTF-8 but drops a non-ASCII ID if fetch throws a TypeError
    * before returning headers. Set false to keep the ID on network errors instead. */
   readonly asciiIds?: boolean;
-  /** Decide which HTTP failures to retry. A 204 always stops. A rejected ID is cleared on 431. */
+  /** Decide which HTTP failures to retry. Browsers report a blocked redirect as status 0.
+   * A 204 stops the stream. A rejected ID is cleared on 431. */
   readonly classify?: (status: number) => Decision;
 }
 ```
@@ -3581,6 +3673,8 @@ Elect one owner for listening tabs on the same site and in the same browser stor
 Any script on the same origin in that partition can discover the name, read subscriptions and raw events, and send messages. This is not an access control boundary. Never put credentials in the name. Inputs must support structured cloning. Use raw inputs only. Keep local and test emitters in one tab. With fromWorker, each tab checks the raw input itself, even if you selected worker decoding for a dedicated connection.
 
 If either Web Locks or BroadcastChannel is missing, each tab connects directly. When the owner closes, freezes or stops answering, a listening tab can take over and rejoin. The old connection can overlap the new one until it closes. A retained value stays stale until a complete value arrives or ordered recovery proves it current. Repeated relay messages are ignored. The server must number events to recognize repeats across connections.
+
+Each tab shows where the shared connection stands. After a failure all of them read waiting with the same retryAt. While a tab opens the connection or looks for an owner, it reads connecting. Offline means that a client the app controls is down, or that the user left this page or the browser froze it. The tab then gives up its connection until the page returns. Each tab counts ready for itself, and failures stays at zero because the owner does the retrying.
 
 ```ts
 declare function tabs<E extends Events>(
@@ -4430,12 +4524,9 @@ Open one socket when the first listener subscribes. By default each JSON message
 declare function webSocket<const E extends InputEvents>(
   endpoint:
     | string
-    | ((request: {
-        /** Stop looking up credentials when this attempt ends. */
-        readonly signal: AbortSignal;
-        /** Refresh the credential before opening this connection. */
-        readonly refresh: boolean;
-      }) => SocketPlan | "refused" | PromiseLike<SocketPlan | "refused">),
+    | ((
+        request: CredentialRequest,
+      ) => SocketPlan | "refused" | PromiseLike<SocketPlan | "refused">),
   events: Checked<E>,
   options?: SocketOptions,
 ): Source<E>;
@@ -4712,7 +4803,7 @@ interface WorkerOptions extends Policy {
   readonly decode?: "page" | "worker";
   /** Supply one token on request for this attempt. Use signal to cancel the lookup and get
    * a fresh credential when refresh is true. The worker never receives this function. */
-  readonly token?: (request: Pick<Attempt, "signal" | "refresh">) => string | PromiseLike<string>;
+  readonly token?: (request: CredentialRequest) => string | PromiseLike<string>;
 }
 ```
 

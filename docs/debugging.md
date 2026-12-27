@@ -81,6 +81,8 @@ Run `npx eventradio listen ws://127.0.0.1:3000 --count 1` against the [quick sta
     {"event":"message","data":"{\"event\":\"unread\",\"data\":3}"}
     {"event":"quote","key":"NOVA","data":42}
 
+Both output modes escape terminal controls, Unicode line and paragraph separators and bidirectional controls. For example, `listen` prints `\u009b` instead of sending that control to the terminal. Parsing a `--json` line restores the original characters in event names, keys and data.
+
 This is stream output, not a trace. Some echoed headers and query values are hidden, but payloads can contain private data. Keep secrets out of command arguments and shell history.
 
 `--count` stops after that many events. `--timeout` is a total deadline in milliseconds, including connection time. A stream that ends before the requested count is a stream failure. Run `npx eventradio --help` for usage. Exit codes are 0 for success, 1 for a file or stream failure, 2 for bad arguments, 124 for timeout and 130 for an interrupt.

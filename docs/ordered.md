@@ -110,6 +110,8 @@ For example, the first request has `after: 41` and `through: 43`. The server ret
 
 Each checked page can update the value while it is stale. The channel becomes `current` only after it covers the head and every known later change. If another gap remains, it asks again.
 
+The channel can read up to 256 pages in a row. A new gap during recovery does not reset the count. If page 256 still has a `next` token or the waiting live changes leave another gap, the channel reports `recovery`, waits with the usual backoff and asks for a snapshot. It keeps the last verified state and the highest position it must reach.
+
 ## Resume from saved state
 
 Save the validated pair together, not just the position. Keep it separate for each account and channel. Return it from `seed(key)` on the first join. The app sees it as stale until replay or a snapshot confirms coverage. The seed never goes to `on`.

@@ -74,6 +74,7 @@ import { createHub } from "eventradio/server";
 const events = { inbox: keyed(Number) };
 export const hub = createHub<typeof events, { id: string }>({
   authorize: (user, event, key) => event === "inbox" && key === user.id,
+  pendingPerUser: { id: (user) => user.id, limit: 64 },
 });
 ```
 
@@ -132,6 +133,7 @@ const events = {
 // Server
 const hub = createHub<typeof events, string>({
   authorize: (account, event, key) => event === "delta" && key === account,
+  pendingPerUser: { id: (account) => account, limit: 64 },
   history: {
     epoch: Date.now(),
     initial: 0,
@@ -183,7 +185,7 @@ When `respond` cannot serve a read, it answers with one of these statuses. The c
 |    404 | The hub has no history.                                                                  |
 |    400 | The request is not a GET, its query is malformed or its URL is longer than `frameBytes`. |
 |    403 | `authorize` returned `false`.                                                            |
-|    503 | The request was aborted, `pending` or `ageMs` was reached, or a check or read failed.    |
+|    503 | The request was aborted, a work limit was reached, or a check or read failed.            |
 
 The client compares epochs before numbers. After the history is lost, for example on a restart with the memory store, the new epoch has to be larger than every earlier one. An old epoch makes new changes look like repeats. `Date.now()` at startup works as long as the clock is not set back. Otherwise keep a counter in durable storage and add one on each reset.
 
@@ -202,6 +204,12 @@ By default the memory store keeps 256 changes, 262144 bytes and five minutes per
 | `ageMs`             |   10000 | A join closes with 4000. An HTTP read gets 503.  |
 
 The close codes are 4000 for a timeout, 4002 for invalid input, 4008 for overload and 4011 for a failed check or write. `publish` rejects a publication that cannot fit in `bytes` with a `RangeError` and closes no socket. Without history or `broadcast`, it checks this only while a socket has joined the channel.
+
+`limits.pending` counts unfinished joins and history reads across the whole hub. By default one user can take every slot by opening enough sockets. Limit sockets per account before you accept an upgrade. Set `pendingPerUser` as in [Permission](#permission) to cap how many joins and reads one account can have in progress across all its sockets and HTTP requests.
+
+Return the same nonempty string from `id` for that account on every connection and request. Use the authenticated account ID, not a socket ID or a key from the client. If `id` throws or returns an invalid ID, a join closes with 4011 and a read gets 503. Choose a positive `limit` below `limits.pending`. When that account reaches its limit, a new join closes with 4008 and a new read gets 503.
+
+Stop `authorize` and `HubStore.read` when their signal aborts. Even after a socket closes, a request is cancelled or `ageMs` passes, the work counts against both limits until it finishes. Give the underlying database or service a timeout too.
 
 The hub keeps no send queue of its own. It reads the queued bytes from the socket. If a socket cannot report them, only each single write is bounded.
 
@@ -261,6 +269,21 @@ setInterval(() => void stream.publish("note", "Ready"), 1000);
 ```
 
 Call `respond` only after you check the login. A resume id proves nothing about who is asking. Use one stream for each audience. `respond(request, filter)` sends a reader only the events the filter approves.
+
+The stream ends when the signal of its request aborts. A login can end sooner than the connection, so give the stream both signals:
+
+```ts
+import { createStream } from "eventradio/server/sse";
+
+const inbox = createStream<{ note: string }>();
+
+/** Abort `ended` when the user signs out or the login runs out. */
+export function serve(request: Request, ended: AbortSignal) {
+  const { url, headers } = request;
+  const signal = AbortSignal.any([request.signal, ended]);
+  return inbox.respond(new Request(url, { headers, signal }));
+}
+```
 
 The filter works only in `respond`. `replay` returns every event in its range, and `snapshot` returns whatever your callback returns. Never serve either one to a reader who may see only part of the stream. Give each audience its own stream instead, and check that audience on the recovery route too.
 
