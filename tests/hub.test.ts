@@ -182,6 +182,75 @@ test("a replacement during a queue read retires both the old answer and its publ
   ]);
 });
 
+function interruptDenial(command: typeof join, delay = 0, during: "read" | "write" = "read") {
+  const clock = fakeClock();
+  const socket = wire();
+  let first = true;
+  const hub = createHub<typeof events>({
+    clock,
+    limits: { channels: 1, ageMs: 20 },
+    authorize: () => !first,
+  });
+  function interrupt() {
+    if (!first) return;
+    first = false;
+    clock.jump(delay);
+    client.message(command);
+  }
+  const client = hub.open(
+    {
+      close: socket.close,
+      get bufferedAmount() {
+        if (during === "read") interrupt();
+        return 0;
+      },
+      send(text) {
+        socket.send(text);
+        if (during === "write") interrupt();
+      },
+    },
+    null,
+  );
+  client.message(join);
+  return { hub, client, socket, clock };
+}
+
+test("a replacement during the queue read retires the denial and its deadline", async () => {
+  const replace = channels.join!({ ...route, id: 2 });
+  for (const delay of [0, 20]) {
+    const { hub, client, socket, clock } = interruptDenial(replace, delay);
+    await hub.publish("quote", "NOVA", 42);
+    client.close();
+    expect(socket.codes).toEqual([]);
+    expect(socket.sent.map(channels.read)).toEqual([
+      { type: "joined", id: 2 },
+      { event: "quote", key: "NOVA", data: 42 },
+    ]);
+    expect(clock.pending()).toBe(0);
+  }
+});
+
+test("a leave during the queue read retires a denial", () => {
+  const { client, socket } = interruptDenial(channels.leave!(route));
+  client.close();
+  expect(socket.sent).toEqual([]);
+  expect(socket.codes).toEqual([]);
+});
+
+test("a denial does not occupy a channel when the transport starts a different join", () => {
+  const note = channels.join!({ event: "note", id: 2 });
+  for (const during of ["read", "write"] as const) {
+    const { client, socket } = interruptDenial(note, 0, during);
+    client.close();
+    expect(socket.codes).toEqual([]);
+    const denied = { type: "denied", id: 1 } as const;
+    const joined = { type: "joined", id: 2 } as const;
+    expect(socket.sent.map(channels.read)).toEqual(
+      during === "read" ? [joined, denied] : [denied, joined],
+    );
+  }
+});
+
 test("a join covers publications from the answer write, not the preceding queue read", async () => {
   const hub = createHub<typeof events>({ authorize: allow });
   const socket = wire();
@@ -232,6 +301,33 @@ test("a heartbeat can expire during the queue read even if its timer has not run
   expect(socket.sent.map(channels.read)).toEqual([{ type: "joined", id: 1 }]);
   expect(socket.codes).toEqual([4000]);
   expect(clock.pending()).toBe(0);
+});
+
+test("a join cannot answer after its deadline passes while checking the socket queue", async () => {
+  for (const allowed of [true, false]) {
+    const clock = fakeClock();
+    const hub = createHub<typeof events>({
+      clock,
+      limits: { ageMs: 20 },
+      authorize: () => allowed,
+    });
+    const socket = wire();
+    const client = hub.open(
+      {
+        ...socket,
+        get bufferedAmount() {
+          clock.jump(20);
+          return 0;
+        },
+      },
+      null,
+    );
+    client.message(join);
+    await hub.publish("quote", "NOVA", 42);
+    expect(socket.codes).toEqual([4000]);
+    expect(socket.sent).toEqual([]);
+    expect(clock.pending()).toBe(0);
+  }
 });
 
 test("a queued write keeps its socket until too much is waiting", async () => {
@@ -389,6 +485,30 @@ test("a missed heartbeat closes before delivery even if the timer runs late", as
   expect(idle.codes).toEqual([4000]);
 });
 
+test("a ping after clock rollback frees the idle socket's slot at the new deadline", () => {
+  const clock = fakeClock([], 10000);
+  const hub = createHub<typeof events>({
+    clock,
+    authorize: allow,
+    heartbeatMs: 100,
+    limits: { maxClients: 1 },
+  });
+  const idle = wire();
+  const client = hub.open(idle, null);
+  clock.jump(-5000);
+  client.message("ping");
+  expect(idle.sent).toEqual(["pong"]);
+  clock.advance(99);
+  expect(idle.codes).toEqual([]);
+  expect(clock.pending()).toBe(1);
+  clock.advance(1);
+  const replacement = wire();
+  hub.open(replacement, null).close();
+  expect(idle.codes).toEqual([4000]);
+  expect(replacement.codes).toEqual([]);
+  expect(clock.pending()).toBe(0);
+});
+
 test("an authorization cannot win by finishing after its deadline", async () => {
   for (const late of [true, false]) {
     const clock = fakeClock();
@@ -436,6 +556,26 @@ test("cancelling a check that ignores abort does not free unlimited work", async
   expect(socket.sent).toHaveLength(0);
 });
 
+test("a pending permission check cannot keep its timer when a socket closes", async () => {
+  const clock = fakeClock();
+  const job = Promise.withResolvers<boolean>();
+  const hub = createHub<typeof events>({
+    clock,
+    authorize(_, _event, _key, signal) {
+      signal.addEventListener("abort", (event) => event.stopImmediatePropagation());
+      return job.promise;
+    },
+  });
+  const socket = wire();
+  const client = hub.open(socket, null);
+  client.message(join);
+  client.close();
+  expect(clock.pending()).toBe(0);
+  job.resolve(true);
+  await job.promise;
+  expect(socket.sent).toEqual([]);
+});
+
 test("aborting an old join cannot spend the replacement's last permission check", async () => {
   const clock = fakeClock();
   const job = Promise.withResolvers<boolean>();
@@ -462,6 +602,28 @@ test("aborting an old join cannot spend the replacement's last permission check"
   await Promise.resolve();
   expect(checks - 1).toBeLessThanOrEqual(2);
   expect(socket.codes).toEqual([4008]);
+  expect(clock.pending()).toBe(0);
+});
+
+test("retiring an old join cannot restart the deadline for its replacement", () => {
+  const clock = fakeClock();
+  const socket = wire();
+  let checks = 0;
+  const hub = createHub<typeof events>({
+    clock,
+    limits: { ageMs: 20 },
+    authorize(_, _event, _key, signal) {
+      checks++;
+      signal.addEventListener("abort", () => clock.jump(20));
+      return true;
+    },
+  });
+  const client = hub.open(socket, null);
+  client.message(join);
+  client.message(channels.join!({ ...route, id: 2 }));
+  expect(checks).toBe(1);
+  expect(socket.codes).toEqual([4000]);
+  expect(socket.sent).toHaveLength(1);
   expect(clock.pending()).toBe(0);
 });
 
@@ -645,6 +807,31 @@ test("a burst of pings or repeated joins is limited before calling the applicati
   client.message(channels.join!({ ...route, id: 3 }));
   expect(socket.codes).toEqual([4008]);
   expect(checks).toBe(2);
+});
+
+test("a clock rollback neither clears the command limit nor stretches it beyond another second", () => {
+  const clock = fakeClock([], 10000);
+  const hub = createHub<typeof events>({
+    clock,
+    authorize: allow,
+    limits: { commandsPerSecond: 2 },
+  });
+  const steady = wire();
+  const burst = wire();
+  const one = hub.open(steady, null);
+  const two = hub.open(burst, null);
+  one.message("ping");
+  two.message("ping");
+  clock.jump(-5000);
+  one.message("ping");
+  two.message("ping");
+  two.message("ping");
+  expect(burst.codes).toEqual([4008]);
+  clock.advance(1000);
+  one.message("ping");
+  expect(steady.sent).toEqual(["pong", "pong", "pong"]);
+  expect(steady.codes).toEqual([]);
+  one.close();
 });
 
 test("a closed socket frees its slot and bad or duplicate tickets never move membership", () => {

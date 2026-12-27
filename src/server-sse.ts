@@ -137,6 +137,20 @@ function encode(event: string, data: unknown): StreamEntry {
   }
 }
 
+// A stored fragment must form one JSON value before it can go inside an envelope.
+function checkEntry({ event, json }: StreamEntry) {
+  checkName(event);
+  if (typeof json === "string" && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(json)) {
+    try {
+      JSON.parse(json);
+      return;
+    } catch {
+      // Do not include the stored data in the error.
+    }
+  }
+  throw new TypeError(`Store the original JSON for SSE.${event}.`);
+}
+
 function payload({ event, json }: StreamEntry, at: ServerPosition) {
   return `{"at":${JSON.stringify(at)},"event":${JSON.stringify(event)},"data":${json}}`;
 }
@@ -145,10 +159,10 @@ function expired(head: ServerPosition) {
   return `id: ${id(head)}\nevent: expired\ndata: ${JSON.stringify({ head })}\n\n`;
 }
 
-function synchronous<T>(value: T): T {
+function synchronous<T>(value: T, message = "Read SSE state and notify synchronously."): T {
   if (thenable(value)) {
     Promise.resolve(value).catch(noop);
-    throw new TypeError("Read SSE state and notify synchronously.");
+    throw new TypeError(message);
   }
   return value;
 }
@@ -188,7 +202,7 @@ export function createStream<E extends object>(
   const encoder = new TextEncoder();
   let seen = head();
 
-  function head(position = store.head()) {
+  function head(position = synchronous(store.head())) {
     if (!valid(position)) throw new RangeError("Check the SSE history epoch and sequence.");
     return { epoch: position.epoch, seq: position.seq };
   }
@@ -202,8 +216,10 @@ export function createStream<E extends object>(
   function cut(after: ServerPosition, through: ServerPosition) {
     if (!valid(after) || after.epoch !== through.epoch || after.seq > through.seq) return "expired";
     if (after.seq === through.seq) return [];
-    const items = store.read({ epoch: after.epoch, seq: after.seq }, through);
-    return items !== "expired" && items.length === through.seq - after.seq ? items : "expired";
+    const items = synchronous(store.read({ epoch: after.epoch, seq: after.seq }, through));
+    if (items === "expired" || items.length !== through.seq - after.seq) return "expired";
+    if (shared) for (const item of items) checkEntry(item);
+    return items;
   }
   // Stage the whole cut before delivering any of it, both on resume and on a delayed refresh.
   // A partial response would disconnect at exactly the same cursor on every retry.
@@ -214,11 +230,6 @@ export function createStream<E extends object>(
     const frames: StreamFrame[] = [];
     let total = 0;
     for (const [i, entry] of entries.entries()) {
-      if (shared) {
-        checkName(entry.event);
-        if (/[\p{Cc}\u2028\u2029]/u.test(entry.json))
-          throw new TypeError(`Store the original JSON for SSE.${entry.event}.`);
-      }
       const block = frame(entry, { epoch: through.epoch, seq: after.seq + i + 1 });
       if (!block || total + block.bytes.length > bytes) return;
       total += block.bytes.length;
@@ -248,6 +259,8 @@ export function createStream<E extends object>(
       if (!block)
         throw new RangeError(`SSE.${event} exceeds the byte limit. Publish a smaller event.`);
       let at = store.append(entry);
+      if (shared)
+        synchronous(at, "Append SSE history synchronously. Check the store before retrying.");
       let delivery: Error | undefined;
       try {
         at = head(at);

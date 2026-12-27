@@ -140,6 +140,7 @@ interface Member {
 interface Join {
   id: number;
   controller: AbortController;
+  denied?: boolean;
   member?: Member;
 }
 
@@ -186,7 +187,7 @@ export function createHub<User>(options: HubOptions<User>) {
     throw new TypeError("server.history: Use a shared store.");
   const store = history && ("append" in history ? history : memory(history, clock));
   const local = !store && !broadcast;
-  const run = work(clock, ageMs, pending, options.pendingPerUser);
+  const run = work(clock, pending, options.pendingPerUser);
   const groups = new Map<string, Group>();
   let serial = 0,
     openCount = 0;
@@ -231,13 +232,20 @@ export function createHub<User>(options: HubOptions<User>) {
     function heartbeat() {
       if (live()) cancel = clock.after(due - clock.now(), heartbeat);
     }
-    function send(text: string, length: number, signal?: AbortSignal, activate?: () => void) {
+    function send(
+      text: string,
+      length: number,
+      signal?: AbortSignal,
+      deadline?: number,
+      activate?: () => void,
+    ) {
       if (!live()) return;
       try {
         const queued = socket.bufferedAmount ?? socket.getBufferedAmount?.() ?? 0;
         const write = socket.send;
         // Reading the transport can synchronously close the socket or replace this join.
         if (!live() || signal?.aborted) return;
+        if (deadline !== undefined && clock.now() >= deadline) return drop(4000);
         if (!natural(queued) || queued + length > limit) return drop(4008);
         // A publication from the answer write is covered. One from the queue read is not.
         activate?.();
@@ -255,10 +263,18 @@ export function createHub<User>(options: HubOptions<User>) {
       if (now >= reset) {
         reset = now + 1000;
         commands = 0;
-      }
+      } else if (reset > now + 1000) reset = now + 1000;
       if (++commands > commandsPerSecond) return drop(4008);
       if (typeof frame !== "string" || !fits(frame, frameBytes)) return drop(4002);
-      if (heartbeatMs) due = now + heartbeatMs;
+      if (heartbeatMs) {
+        const previous = due;
+        due = now + heartbeatMs;
+        // Extensions can wait for the old timer, but a clock rollback can move it too late.
+        if (due < previous) {
+          cancel?.();
+          heartbeat();
+        }
+      }
       if (frame === "ping") return send("pong", 4);
       let input;
       try {
@@ -276,8 +292,12 @@ export function createHub<User>(options: HubOptions<User>) {
         return;
       }
       // A client can start a second join from a status listener before it sends the first one.
-      for (const active of joins.values()) if (active.id === id) return drop(4002);
-      if ((!old && joins.size >= channels) || checking >= channels) return drop(4008);
+      let occupied = 0;
+      for (const active of joins.values()) {
+        if (active.id === id) return drop(4002);
+        if (active !== old && !active.denied) occupied++;
+      }
+      if (occupied >= channels || checking >= channels) return drop(4008);
       const join: Join = { id, controller: new AbortController() };
       const { signal } = join.controller;
       joins.set(name, join);
@@ -288,19 +308,24 @@ export function createHub<User>(options: HubOptions<User>) {
         checking--;
         return;
       }
+      const deadline = now + ageMs;
       run(
         user,
         join.controller,
+        deadline,
         () => authorize(user, event, key, signal),
         (allowed, failure) => {
           if (!live() || joins.get(name) !== join) return;
           if (typeof allowed !== "boolean") return drop(failure ?? 4011);
           const answer = JSON.stringify({ type: allowed ? "joined" : "denied", id });
           if (!allowed) {
-            release(name, join);
-            return send(answer, answer.length);
+            // Keep the ticket cancellable through the queue read without holding a channel.
+            join.denied = true;
+            send(answer, answer.length, signal, deadline);
+            if (!signal.aborted) release(name, join);
+            return;
           }
-          send(answer, answer.length, signal, () => {
+          send(answer, answer.length, signal, deadline, () => {
             let group = groups.get(name);
             if (!group) {
               group = { prefix: envelope(event, key), members: new Set() };
@@ -386,13 +411,14 @@ export function createHub<User>(options: HubOptions<User>) {
         controller.abort();
         resolve(failed());
       };
-      request.signal.addEventListener("abort", abort, { once: true });
+      request.signal.addEventListener("abort", abort, { capture: true, once: true });
       run(
         user,
         controller,
+        clock.now() + ageMs,
         async (live) => {
           const allowed = await authorize(user, event, key, controller.signal);
-          if (!live() || typeof allowed !== "boolean") return;
+          if (!live() || request.signal.aborted || typeof allowed !== "boolean") return;
           const result = allowed
             ? await store.read(event, key, controller.signal, after, head, next)
             : "refused";
@@ -400,8 +426,8 @@ export function createHub<User>(options: HubOptions<User>) {
           return Response.json(result, { status: result === "refused" ? 403 : 200, headers });
         },
         (response) => {
-          request.signal.removeEventListener("abort", abort);
-          resolve(response ?? failed());
+          request.signal.removeEventListener("abort", abort, { capture: true });
+          resolve(response && !request.signal.aborted ? response : failed());
         },
         noop,
       );

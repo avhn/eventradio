@@ -383,6 +383,27 @@ test("invalid recovery parameters and duplicate fields fail before authorization
   expect(checks).toBe(0);
 });
 
+test("another abort listener cannot keep a history read alive after sign-out", async () => {
+  const clock = fakeClock();
+  const login = new AbortController();
+  const input = new Request(request().url, { signal: login.signal });
+  input.signal.addEventListener("abort", (event) => event.stopImmediatePropagation(), true);
+  let reads = 0;
+  const hub = createHub<typeof events>({
+    clock,
+    authorize: allow,
+    history: {
+      append: () => at(1),
+      read: () => ({ at: at(1), state: ++reads }),
+    },
+  });
+  const reply = hub.respond(input, null);
+  login.abort();
+  expect((await reply).status).toBe(503);
+  expect(reads).toBe(0);
+  expect(clock.pending()).toBe(0);
+});
+
 test("a disconnected reader aborts its work and a transient failure never becomes a refusal", async () => {
   const clock = fakeClock();
   const job = Promise.withResolvers<boolean>();

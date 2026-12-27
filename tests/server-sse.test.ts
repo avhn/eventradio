@@ -191,12 +191,35 @@ test("a request abort releases a reader immediately, including before and during
   expect(clock.pending()).toBe(0);
 });
 
-test("aborting after a reader releases a pending pull discards the orphaned block", async () => {
+test("an earlier request listener cannot keep a signed-out reader subscribed", async () => {
+  const clock = fakeClock();
+  const stream = createStream<{ note: number }>({ clock, limits: { maxClients: 1 } });
+  for (const capture of [false, true]) {
+    const login = new AbortController();
+    const input = request(undefined, login);
+    input.signal.addEventListener("abort", (event) => event.stopImmediatePropagation(), capture);
+    const peer = read(stream.respond(input));
+    await peer.block();
+    stream.publish("note", 1);
+    login.abort();
+    if (!capture) expect(clock.pending()).toBe(0);
+    // Even an earlier capture listener cannot make an already queued block readable.
+    expect(await peer.block()).toBe("");
+    expect(clock.pending()).toBe(0);
+  }
+});
+
+async function handoff({ locked = false, intercept = false } = {}) {
   const clock = fakeClock();
   const stream = createStream<{ x: number }>({ clock, limits: { ageMs: 10 } });
   const controller = new AbortController();
+  const input = request(undefined, controller);
+  if (intercept)
+    input.signal.addEventListener("abort", (event) => event.stopImmediatePropagation(), true);
   const filtered = Promise.withResolvers<void>();
-  const body = stream.respond(request(undefined, controller), () => {
+  let checks = 0;
+  const body = stream.respond(input, () => {
+    checks++;
     filtered.resolve();
     return true;
   }).body!;
@@ -206,18 +229,53 @@ test("aborting after a reader releases a pending pull discards the orphaned bloc
   await Promise.resolve();
   reader.releaseLock();
   await pending;
+  // A replacement may have acquired the lock without requesting its first block yet.
+  const next = locked ? body.getReader() : undefined;
   stream.publish("x", 1);
   await filtered.promise;
-  controller.abort();
-  clock.advance(20);
-  const replacement = body.getReader();
-  try {
-    const result = await replacement.read().catch((cause: unknown) => cause);
-    expect(result).toBeInstanceOf(Error);
-    expect(clock.pending()).toBe(0);
-  } finally {
-    replacement.releaseLock();
-  }
+  return {
+    clock,
+    controller,
+    stream,
+    replacement: () => next ?? body.getReader(),
+    checks: () => checks,
+  };
+}
+
+for (const reason of ["abort", "intercepted abort", "expiry", "expiry with a late timer"]) {
+  test(`a replacement reader cannot receive an orphaned block after ${reason}`, async () => {
+    for (const locked of [false, true]) {
+      const { clock, controller, replacement } = await handoff({
+        locked,
+        intercept: reason === "intercepted abort",
+      });
+      if (reason === "expiry") clock.advance(10);
+      else if (reason === "expiry with a late timer") clock.jump(10);
+      else controller.abort();
+      const reader = replacement();
+      try {
+        const result = await reader.read().catch((cause: unknown) => cause);
+        expect(result).toBeInstanceOf(Error);
+        expect(clock.pending()).toBe(0);
+      } finally {
+        reader.releaseLock();
+      }
+    }
+  });
+}
+
+test("a replacement reader can take a fresh block without repeating the filter", async () => {
+  const { clock, stream, replacement, checks } = await handoff();
+  clock.advance(9);
+  const reader = replacement();
+  const decoder = new TextDecoder();
+  expect(decoder.decode((await reader.read()).value)).toContain("data: 1");
+  expect(checks()).toBe(1);
+  stream.publish("x", 2);
+  expect(decoder.decode((await reader.read()).value)).toContain("data: 2");
+  expect(checks()).toBe(2);
+  await reader.cancel();
+  expect(clock.pending()).toBe(0);
 });
 
 test("history is immutable and the same audience check covers replay, reentrant publication and live events", async () => {
@@ -287,6 +345,26 @@ test("slow readers are bounded independently by count, UTF-8 bytes and wall time
     expect(clock.pending()).toBe(1);
     await fast.cancel();
     expect(clock.pending()).toBe(0);
+  }
+});
+
+test("a clock rollback cannot hide an expired block behind one with a later deadline", async () => {
+  for (const late of [false, true]) {
+    const clock = fakeClock([], 1000);
+    const feed = createStream<{ n: number }>({ clock, limits: { ageMs: 100, maxClients: 1 } });
+    const peer = read(feed.respond(request()));
+    await peer.block();
+    feed.publish("n", 1);
+    clock.jump(-50);
+    feed.publish("n", 2);
+    if (late) clock.jump(100);
+    else clock.advance(100);
+    if (!late) expect(clock.pending()).toBe(0);
+    expect(await peer.block()).toBe("");
+    expect(clock.pending()).toBe(0);
+    const next = feed.respond(request());
+    expect(next.status).toBe(200);
+    await next.body!.cancel();
   }
 });
 
@@ -502,16 +580,16 @@ test("a delayed shared cut that cannot fit an empty queue sends one expiry befor
 test("a bad tail in shared history cannot leak a partial cut before a retry", async () => {
   const clock = fakeClock();
   const history = sharedHistory();
-  let damaged = true;
+  let damaged: string | undefined;
   const feed = createStream<{ n: number }>({
     clock,
     history: {
       ...history,
       read(after, through) {
-        if (!damaged) return history.read(after, through);
+        if (damaged === undefined) return history.read(after, through);
         return [
           { event: "n", json: "1" },
-          { event: "n", json: "2\n\nevent: forged" },
+          { event: "n", json: damaged },
         ];
       },
     },
@@ -520,8 +598,12 @@ test("a bad tail in shared history cannot leak a partial cut before a retry", as
   await peer.block();
   history.append({ event: "n", json: "1" });
   history.append({ event: "n", json: "2" });
-  expect(feed.refresh).toThrow(TypeError);
-  damaged = false;
+  for (const json of ["2\n\nevent: forged", '2,"event":"other"']) {
+    damaged = json;
+    expect(() => feed.replay({ epoch: 1, seq: 0 })).toThrow(TypeError);
+    expect(feed.refresh).toThrow(TypeError);
+  }
+  damaged = undefined;
   feed.refresh();
   for (const n of [1, 2]) expect(await peer.change()).toMatchObject({ data: n });
   await peer.cancel();
@@ -689,19 +771,22 @@ test("the fixed opening block cannot consume a one-event replay budget or hide e
 });
 
 test("a filter that suppresses every event cannot postpone the next heartbeat", async () => {
-  const clock = fakeClock();
-  const stream = createStream<{ x: number }>({ clock, heartbeatMs: 10 });
-  const peer = read(stream.respond(request(), () => false));
-  await peer.block();
-  const next = peer.block();
-  clock.advance(9);
-  stream.publish("x", 1);
-  await Promise.resolve();
-  clock.advance(1);
-  await Promise.resolve();
-  await peer.cancel();
-  expect(await next).toStartWith(":");
-  expect(clock.pending()).toBe(0);
+  for (const rollback of [false, true]) {
+    const clock = fakeClock([], 1000);
+    const stream = createStream<{ x: number }>({ clock, heartbeatMs: 10 });
+    const peer = read(stream.respond(request(), () => false));
+    await peer.block();
+    const next = peer.block();
+    if (rollback) clock.jump(-100);
+    else clock.advance(9);
+    stream.publish("x", 1);
+    await Promise.resolve();
+    clock.advance(rollback ? 10 : 1);
+    await Promise.resolve();
+    await peer.cancel();
+    expect(await next).toStartWith(":");
+    expect(clock.pending()).toBe(0);
+  }
 });
 
 test("a rejecting filter cannot feed itself indefinitely inside one pull", async () => {
@@ -719,6 +804,56 @@ test("a rejecting filter cannot feed itself indefinitely inside one pull", async
   feed.publish("n", 0);
   expect(await reader.block()).toBe("");
   expect(calls).toBe(3);
+  expect(clock.pending()).toBe(0);
+});
+
+test("a promise from a shared store cannot certify a position or leave an unhandled rejection", async () => {
+  const history = sharedHistory();
+  const unavailable = () => Promise.reject(new Error("No store position."));
+  // @ts-expect-error The store must return a position synchronously.
+  const pendingHead: StreamStore = { ...history, head: unavailable };
+  const issues: unknown[] = [];
+  try {
+    createStream({ history: pendingHead });
+  } catch (cause) {
+    issues.push(cause);
+  }
+  // @ts-expect-error An asynchronous append cannot report a commit synchronously.
+  const pendingAppend: StreamStore = { ...history, append: unavailable };
+  let notices = 0;
+  const stream = createStream<{ n: number }>({ history: pendingAppend, notify: () => notices++ });
+  try {
+    stream.publish("n", 1);
+  } catch (cause) {
+    issues.push(cause);
+  }
+  await Promise.resolve();
+  expect(notices).toBe(0);
+  expect(issues).toHaveLength(2);
+  for (const issue of issues) expect(issue).toBeInstanceOf(TypeError);
+});
+
+test("an asynchronous store read cannot turn a recoverable cut into an expiry", async () => {
+  const clock = fakeClock();
+  const history = sharedHistory();
+  let asyncRead = true;
+  const store: StreamStore = {
+    ...history,
+    // @ts-expect-error A shared store must finish each read synchronously.
+    read(after, through) {
+      const rows = history.read(after, through);
+      return asyncRead ? Promise.resolve(rows) : rows;
+    },
+  };
+  const feed = createStream<{ n: number }>({ clock, history: store });
+  const peer = read(feed.respond(request()));
+  await peer.block();
+  history.append({ event: "n", json: "1" });
+  expect(feed.refresh).toThrow("synchronously");
+  asyncRead = false;
+  feed.refresh();
+  expect(await peer.change()).toMatchObject({ data: 1 });
+  await peer.cancel();
   expect(clock.pending()).toBe(0);
 });
 

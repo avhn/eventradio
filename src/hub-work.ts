@@ -6,7 +6,6 @@ import type { Clock, Stop } from "./types.js";
 // Reserve space until the application actually stops, even if it ignores cancellation.
 export function work<User>(
   clock: Clock,
-  ageMs: number,
   limit: number,
   perUser?: HubOptions<User>["pendingPerUser"],
 ) {
@@ -22,6 +21,7 @@ export function work<User>(
   return function run<T>(
     user: User,
     controller: AbortController,
+    deadline: number,
     start: (live: () => boolean) => T | Promise<T>,
     finish: (result: T | undefined, failure?: 4000 | 4008) => void,
     release: Stop,
@@ -34,7 +34,7 @@ export function work<User>(
     }
     // Reserve before calling id. It can start another check or close this socket.
     if (++pending > limit) return reject(4008);
-    const deadline = clock.now() + ageMs;
+    if (clock.now() >= deadline) return reject(4000);
     let owner: string | undefined;
     if (id) {
       try {
@@ -52,7 +52,7 @@ export function work<User>(
     let cancel: Stop | undefined;
     function stop() {
       cancel?.();
-      signal.removeEventListener("abort", stop);
+      signal.removeEventListener("abort", stop, { capture: true });
     }
     function timeout() {
       finish(undefined, 4000);
@@ -77,13 +77,12 @@ export function work<User>(
       else timeout();
     }
     let value: T | Promise<T>;
+    // Cancel the timer before application listeners can stop the abort event.
+    signal.addEventListener("abort", stop, { capture: true });
     try {
       value = start(live);
       if (thenable(value)) {
-        if (!signal.aborted) {
-          signal.addEventListener("abort", stop);
-          expire();
-        }
+        if (!signal.aborted) expire();
         void Promise.resolve(value).then(settle, () => settle());
         return;
       }

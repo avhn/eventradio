@@ -42,6 +42,7 @@ export function streamReader(
     const pending = [{ frame: opening, due: clock.now() + limits.ageMs }];
     let bytes = 0,
       initial = true,
+      held = false,
       heartbeat = 0,
       closed = false;
     let timer: Stop | undefined, wake: Stop | undefined;
@@ -51,15 +52,12 @@ export function streamReader(
       if (closed) return;
       closed = true;
       readers.delete(send);
-      // Keep the request itself. Node drops the abort of a request that it has collected.
-      request.signal.removeEventListener("abort", abort);
+      request.signal.removeEventListener("abort", abort, { capture: true });
       timer?.();
       pending.length = 0;
       wake?.();
       if (cancelled) return;
-      // Releasing a pending read can strand a block in the stream's own queue.
-      // With a zero high water mark only that case needs an error to discard it.
-      if (controller.desiredSize === 0) controller.close();
+      if (!held && controller.desiredSize === 0) controller.close();
       else controller.error(new Error("SSE closed with unread data. Reconnect to resume."));
     }
     function abort() {
@@ -85,8 +83,12 @@ export function streamReader(
       )
         return stop();
       bytes += frame.bytes.length;
-      pending.push({ frame, due: now + limits.ageMs });
-      if (pending.length === 1) schedule();
+      const due = now + limits.ageMs;
+      // After a clock rollback the first block must still carry the earliest deadline.
+      const earlier = pending.length && pending[0]!.due > due;
+      for (let i = pending.length - 1; i >= 0 && pending[i]!.due > due; i--) pending[i]!.due = due;
+      pending.push({ frame, due });
+      if (pending.length === 1 || earlier) schedule();
       wake?.();
       wake = undefined;
     }
@@ -98,7 +100,7 @@ export function streamReader(
         start(output) {
           controller = output;
           readers.add(send);
-          request.signal.addEventListener("abort", abort, { once: true });
+          request.signal.addEventListener("abort", abort, { capture: true, once: true });
           if (request.signal.aborted) return stop();
           schedule();
         },
@@ -114,29 +116,42 @@ export function streamReader(
               continue;
             }
             // A rejecting filter can keep filling its own queue without ever yielding.
-            const { frame, due } = pending[0]!;
-            if (++checked > limits.count || clock.now() >= due) return stop();
+            const next = pending[0]!;
+            const { frame } = next;
+            // Keep the request itself. Node drops the abort of a request that it has collected.
+            if (request.signal.aborted || ++checked > limits.count || clock.now() >= next.due)
+              return stop();
             let allowed = true;
-            if (frame.entry && filter !== undefined) {
+            if (!held && frame.entry && filter !== undefined) {
               try {
                 const result = filter(frame.entry.event, JSON.parse(frame.entry.json));
                 if (thenable(result)) {
                   Promise.resolve(result).catch(noop);
                   return stop();
                 }
+                if (request.signal.aborted) return stop();
                 allowed = result === true;
               } catch {
                 return stop();
               }
             }
-            if (closed || clock.now() >= due) return stop();
+            if (closed) return;
+            const now = clock.now();
+            if (now >= next.due) return stop();
+            // A released pull leaves its approved block here, still subject to abort and expiry.
+            held = allowed && !body.locked;
+            if (held) return;
             pending.shift();
             if (initial) initial = false;
             else bytes -= frame.bytes.length;
-            if (allowed) heartbeat = clock.now() + heartbeatMs;
+            const idle = now + heartbeatMs;
+            heartbeat = allowed ? idle : Math.min(heartbeat, idle);
             schedule();
             if (allowed) {
               controller.enqueue(frame.bytes.slice());
+              // A new lock need not have a waiting read. At high water mark zero a queued
+              // block makes desiredSize negative. Only an error can discard it.
+              if (controller.desiredSize !== 0) stop();
               return;
             }
           }
