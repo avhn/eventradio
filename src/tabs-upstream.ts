@@ -5,7 +5,7 @@ import type { Shared } from "./remote.js";
 import { mirror, type RoomGate, settle } from "./rooms.js";
 import { keyed, source, type Definition } from "./rules.js";
 import { entries, gateOf, type Gate, type Outage } from "./source.js";
-import { size } from "./time.js";
+import { policy, size } from "./time.js";
 import type { Attempt, Channel, Link, Online, Scope, Stop } from "./types.js";
 
 type Input = Parameters<Delivery["deliver"]> | { problem: Parameters<Delivery["problem"]> };
@@ -199,7 +199,7 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
       },
     },
     events,
-    { ...spec.policy, keepMs: 0 },
+    { ...policy(spec.policy), keepMs: 0 },
   );
   const client = createClient(
     { [name]: feed },

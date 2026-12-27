@@ -75,6 +75,31 @@ test("the default socket sends nothing and parses and decodes once for all liste
   expect(options.errors).toEqual([]);
 });
 
+test("socket and probe methods run on the options instance", () => {
+  const { make, sockets } = network();
+  class Options {
+    #make = make;
+    #probe = "probe";
+    silenceMs = 50;
+    make(url: string) {
+      return this.#make(url);
+    }
+    ping() {
+      return this.#probe;
+    }
+  }
+  const time = setup();
+  const feed = webSocket(url, { trade: Number }, new Options());
+  const live = createClient({ feed }, time);
+  live.events.feed.trade.on(() => {});
+  expect(sockets).toHaveLength(1);
+  const socket = sockets[0]!;
+  socket.open();
+  time.clock.advance(50);
+  expect(socket.sent).toEqual(["probe"]);
+  live.end();
+});
+
 test("ending during registration removes the exact listeners without adding more", () => {
   const time = setup();
   const { make, sockets } = network();

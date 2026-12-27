@@ -2,7 +2,7 @@ import { asynchronous, asyncResult, decodeError, decodeHint, noop } from "./list
 import { host, remote, type Port } from "./remote.js";
 import type { Definition, Plan } from "./rules.js";
 import { gateOf } from "./source.js";
-import { buffer, defaults } from "./time.js";
+import { buffer, defaults, policy } from "./time.js";
 import type { Attempt, Checked, CredentialRequest, Events, Policy, Source, Stop } from "./types.js";
 
 /** Set connection policy on the page. The page's limits cover all unacknowledged input
@@ -56,8 +56,8 @@ export function fromWorker<const E extends Events>(
   events: Checked<E>,
   options: WorkerOptions = {},
 ): Source<E> {
-  const { decode, token, ...policy } = options;
-  const spec = { "eventradio.v1.source": events, policy };
+  const { decode, token } = options;
+  const spec = { "eventradio.v1.source": events, policy: policy(options) };
   function connect(attempt: Attempt, inWorker: boolean): Port {
     const worker = open();
     if (claimed.has(worker)) {
@@ -69,7 +69,7 @@ export function fromWorker<const E extends Events>(
       close: () => worker.terminate(),
       send: (message) => worker.postMessage(message),
       listen: (receive) =>
-        listen(worker, attempt, inWorker, token, policy.answerTimeoutMs, receive),
+        listen(worker, attempt, inWorker, token, spec.policy.answerTimeoutMs, receive),
     };
   }
   return remote<E>(spec, connect, decode === "worker" && rejected);

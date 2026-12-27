@@ -47,6 +47,29 @@ function fixture(options: PusherOptions = {}, url = endpoint) {
   };
 }
 
+test("Pusher uses a socket factory from the options prototype", () => {
+  const { make, sockets } = network();
+  class Options {
+    #make = make;
+    make(url: string) {
+      return this.#make(url);
+    }
+  }
+  const native = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
+  Object.defineProperty(globalThis, "WebSocket", { value: undefined, configurable: true });
+  const live = createClient({ feed: pusher(endpoint, { note: String }, new Options()) }, setup());
+  try {
+    live.events.feed.note.on(() => {});
+    expect(sockets).toHaveLength(1);
+    sockets[0]!.open();
+    sockets[0]!.message(connected());
+    expect(live.status.feed.getSnapshot().phase).toBe("open");
+  } finally {
+    live.end();
+    Object.defineProperty(globalThis, "WebSocket", native);
+  }
+});
+
 test("the handshake starts one subscription for all events of a channel, until the last leaves", () => {
   const { live, sockets, open, status, clock, errors, price, note, headline } = fixture({
     channel: "news",

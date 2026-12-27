@@ -123,7 +123,7 @@ function session(
     return code >= 4200 && code < 4300 ? "now" : "retry";
   }
 
-  return socketLink(attempt, url.href, { ...options, close }, (write) => {
+  function create(write: (frame: Frame) => void) {
     function send(event: string, data: unknown = {}) {
       if (!live()) return;
       try {
@@ -430,7 +430,8 @@ function session(
         waiting.clear();
       },
     };
-  });
+  }
+  return socketLink(attempt, url.href, options, create, undefined, close);
 }
 
 /** Receive Pusher Channels protocol 7 events. Laravel Reverb and Soketi serve this protocol too.

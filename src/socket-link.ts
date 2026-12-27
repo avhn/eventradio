@@ -1,6 +1,6 @@
 import { socketAddress, unresolved } from "./address.js";
 import { buffer, size } from "./time.js";
-import type { Attempt, Link, Stop } from "./types.js";
+import type { Attempt, Decision, Link, Stop } from "./types.js";
 import type { Frame, SocketOptions, Wire, webSocket } from "./websocket.js";
 
 /** Check a decoded JSON object before reading its fields.
@@ -41,6 +41,7 @@ export function socketLink(
   },
   // Some protocols require a close code. Send it only after detaching the listeners.
   closeWire: (socket: { close(code?: number): void }) => void = (socket) => socket.close(),
+  classify: (code: number) => Decision | undefined = (code) => options.close?.(code),
 ): Link {
   const { live, fail, limits, clock } = attempt;
   const { ping } = options;
@@ -80,7 +81,7 @@ export function socketLink(
     if (closing || !live()) return;
     closing = true;
     try {
-      const decision = code === undefined || code === 1006 ? undefined : options.close?.(code);
+      const decision = code === undefined || code === 1006 ? undefined : classify(code);
       fail(decision ?? "retry");
     } catch (cause) {
       fail("retry", cause);
@@ -127,7 +128,9 @@ export function socketLink(
       const url = make ? plan.url : socketAddress(plan.url);
       if (!url) return fail("unsupported", unresolved);
       const protocols = plan.protocols && [...plan.protocols];
-      const socket: Wire = make ? make(url, protocols) : new WebSocket(url, protocols);
+      const socket: Wire = make
+        ? make.call(options, url, protocols)
+        : new WebSocket(url, protocols);
       if (!live()) return socket.close();
       wire = socket;
       login = plan.login;
@@ -149,7 +152,7 @@ export function socketLink(
       probe: () => {
         if (probing || closing) return;
         probing = true;
-        const frame = ping();
+        const frame = ping.call(options);
         if (live()) write(frame);
       },
     }),

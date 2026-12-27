@@ -229,6 +229,27 @@ test("a token refresh override leaves unrelated close codes alone and can refuse
   f.end();
 });
 
+test("GraphQL keeps an inherited socket factory when classifying closes", () => {
+  const { make, sockets } = network();
+  class Options {
+    #make = make;
+    make(url: string, protocols?: string[]) {
+      return this.#make(url, protocols);
+    }
+  }
+  const time = setup();
+  const feed = graphql("wss://[", { total: subscription(query, { decode: count }) }, new Options());
+  const live = createClient({ feed }, time);
+  live.events.feed.total.on(() => {});
+  expect(sockets).toHaveLength(1);
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(ack);
+  socket.drop(4403);
+  expect(live.status.feed.getSnapshot().phase).toBe("refused");
+  live.end();
+});
+
 test("pings do not extend the login deadline and a late acknowledgement cannot release joins", () => {
   const f = fixture({ connectTimeoutMs: 10 });
   const socket = f.sockets[0]!;

@@ -271,15 +271,18 @@ function connect(attempt: Attempt, url: string, events: Operations, options: Gra
       login: JSON.stringify({ type: "connection_init", payload }),
     };
   }
+  // A GraphQL close handler can defer to the protocol's decision.
+  const wire: Pick<SocketOptions, "make"> = options;
   return socketLink(
     connection,
     (request) => {
       const params = options.connectionParams?.(request);
       return thenable(params) ? Promise.resolve(params).then(plan) : plan(params);
     },
-    { ...options, close: (code) => options.close?.(code) ?? close(code) },
+    wire,
     (write) => subscriptions(connection, events, options, write),
     (socket) => socket.close(closeCode),
+    (code) => options.close?.(code) ?? close(code),
   );
 }
 

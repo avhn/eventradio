@@ -30,29 +30,37 @@ export function whole(owner: string, option: string, value: number) {
   if (!positive(value)) throw new RangeError(`${owner}: Set ${option} to a positive integer.`);
 }
 
+const times = {
+  connectTimeoutMs: 10000,
+  joinTimeoutMs: 10000,
+  answerTimeoutMs: 10000,
+  keepMs: 100,
+  stableMs: 30000,
+  retryMinMs: 250,
+  retryMaxMs: 30000,
+  maxKeys: 4096,
+};
+
+// Read known fields on the original object, including getters inherited from a class.
+export function policy(options: Policy, copy: Policy = {}) {
+  for (const key of [...Object.keys(times), "limits", "silenceMs"] as (keyof Policy)[])
+    if (key in options) Object.assign(copy, { [key]: options[key] });
+  return copy;
+}
+
 export function settings(name: string, options: Policy) {
-  const times = {
-    connectTimeoutMs: 10000,
-    joinTimeoutMs: 10000,
-    answerTimeoutMs: 10000,
-    keepMs: 100,
-    stableMs: 30000,
-    retryMinMs: 250,
-    retryMaxMs: 30000,
-    maxKeys: 4096,
-  };
+  const values = { ...times };
   const { limits: part, silenceMs } = options;
   const limits = bounded(part, { count: 4096, bytes: 262144, ageMs: 5000 });
-  // Read only policy fields, including getters inherited from a class.
   for (const option of Object.keys(times) as (keyof typeof times)[]) {
-    if (option in options) times[option] = options[option]!;
-    if (option !== "keepMs" || times.keepMs !== 0) whole(name, option, times[option]);
+    if (option in options) values[option] = options[option]!;
+    if (option !== "keepMs" || values.keepMs !== 0) whole(name, option, values[option]);
   }
   whole(name, "silenceMs", silenceMs ?? 1);
   for (const option in limits) whole(name, `limits.${option}`, limits[option as keyof Limits]);
-  if (times.retryMaxMs < times.retryMinMs)
+  if (values.retryMaxMs < values.retryMinMs)
     throw new RangeError(`${name}: Set retryMaxMs to at least retryMinMs.`);
-  return { ...times, limits, silenceMs: silenceMs ?? Infinity };
+  return { ...values, limits, silenceMs: silenceMs ?? Infinity };
 }
 
 export type Settings = ReturnType<typeof settings>;

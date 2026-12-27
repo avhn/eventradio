@@ -237,6 +237,21 @@ test("a remote flag cannot bypass a decoder that belongs to the page", async () 
   }
 });
 
+test("a worker source applies inherited key limits on the page", () => {
+  class Options {
+    #max = 1;
+    get maxKeys() {
+      return this.#max;
+    }
+  }
+  const feed = fromWorker(open, { quote: keyed(Number) }, new Options());
+  const live = createClient({ feed }, setup());
+  const { quote } = live.events.feed;
+  quote("red").status.subscribe(() => {});
+  expect(() => quote("blue").status.subscribe(() => {})).toThrow(/maxKeys/);
+  live.end();
+});
+
 test("a worker cannot accept routes before the page sends its opening request", async () => {
   const worker = new WorkerPeer();
   const options = setup();
