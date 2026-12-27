@@ -260,4 +260,11 @@ await eventsAndLogins();
 await keys();
 await collectSessions();
 deadline();
-console.log(`Soak completed in ${((performance.now() - start) / 1000).toFixed(2)} seconds.`);
+console.log(`Heap soak completed in ${((performance.now() - start) / 1000).toFixed(2)} seconds.`);
+
+// Pass the step count after --faults for a longer run with the same seed.
+const flag = Bun.argv.indexOf("--faults");
+const steps = flag < 0 ? 10_000 : Number(Bun.argv[flag + 1]);
+ok(Number.isSafeInteger(steps) && steps > 0, "Soak: Give --faults a positive step count.");
+const { faultRun } = await import("../tests/acceptance/fault-run.js");
+console.log(`Faults over ${steps} steps:`, await faultRun(17, steps));
