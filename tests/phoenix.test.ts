@@ -657,6 +657,26 @@ test("a server-requested Realtime disconnect replaces the socket after backoff",
   live.end();
 });
 
+test("a topic that is stopped by its own warning still passes on the server's disconnect", () => {
+  const { make, sockets } = network();
+  const time = setup();
+  const feed = phoenix(url, { system: keyed((raw) => raw) }, { make, keepMs: 0 });
+  const live = createClient({ feed }, time);
+  const { system } = live.events.feed;
+  const stop = system("realtime:a").on(() => stop());
+  system("realtime:b").on(() => {});
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(reply("realtime:a", "1"));
+  socket.message(reply("realtime:b", "2"));
+  socket.message(
+    '["1",null,"realtime:a","system",{"extension":"system","status":"error","message":"Server requested disconnect"}]',
+  );
+  expect(live.status.feed.getSnapshot()).toMatchObject({ phase: "waiting", retryAt: 125 });
+  expect(socket.closes).toBe(1);
+  live.end();
+});
+
 test("a bare control without its join ref cannot stop a replacement topic", () => {
   const { socket, a, live, errors } = rooms();
   socket.message(reply("room:A", "1"));
