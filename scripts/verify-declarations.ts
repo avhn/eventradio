@@ -2,7 +2,7 @@ import { cp, mkdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { bun, offline, pack, root, run, workspace } from "./verify-workspace.js";
 
-const baseline = "f9acb99f15f96180ef5cdf7b2fe887a576a2612b"; // 0.8.0, before its tag was available.
+const baseline = "bfb56d49dde3054ff58c35379fc84e576678e753"; // 0.9.0, before its tag was available.
 const folder = await workspace("declarations");
 const old = join(folder, "previous");
 const next = join(folder, "package");

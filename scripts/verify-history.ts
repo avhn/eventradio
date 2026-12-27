@@ -5,7 +5,7 @@ import { bun, offline, pack, root, run, workspace } from "./verify-workspace.js"
 
 const folder = await workspace("history");
 pack(folder);
-const versions = ["v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08"];
+const versions = ["v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09"];
 const supported = [22, 24];
 function nodeMajor(binary: string) {
   const version = Bun.spawnSync([binary, "--version"]);
