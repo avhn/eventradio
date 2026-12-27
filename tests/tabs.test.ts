@@ -1,10 +1,12 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import fc from "fast-check";
+import { input, values, runs, unchanged } from "./input/cases.js";
 import {
   createClient,
   keyed,
   latest,
   source,
+  type Adapter,
   type Attempt,
   type Clock,
   type Events,
@@ -17,6 +19,7 @@ import {
 import { local } from "eventradio/local";
 import { poll } from "eventradio/poll";
 import { schema } from "eventradio/schema";
+import { sse, type StreamFetch } from "eventradio/sse";
 import { tabs } from "eventradio/tabs";
 import { fakeClock } from "eventradio/testing";
 import { fromWorker } from "eventradio/worker";
@@ -24,6 +27,7 @@ import { graphql, subscription } from "eventradio/graphql";
 import { phoenix } from "eventradio/phoenix";
 import { pusher } from "eventradio/pusher";
 import { signalR } from "eventradio/signalr";
+import { identity } from "../src/channel.js";
 import { host } from "../src/remote.js";
 import { network } from "./wire.js";
 import { WorkerPeer } from "./worker-peer.js";
@@ -38,7 +42,13 @@ afterEach(() => {
 });
 
 function browser(
-  options: { slow?: boolean; first?: number; maxKeys?: number; fraction?: number } = {},
+  options: {
+    slow?: boolean;
+    first?: number;
+    maxKeys?: number;
+    fraction?: number;
+    oldClient?: boolean;
+  } = {},
 ) {
   const time = fakeClock([], options.fraction);
   const held = new Map<string, Stop>();
@@ -217,6 +227,8 @@ function browser(
         },
       },
     );
+    // A source supplied by another installation can run under a 0.8 client.
+    if (options.oldClient) Reflect.deleteProperty(identity(client.status.feed).host.gate, "follow");
     const quote = client.events.feed.quote(key);
     const seen: number[] = [];
     const stop = quote.on((n) => seen.push(n));
@@ -729,13 +741,82 @@ for (const from of ["now", "failure"] as const) {
   });
 }
 
+for (const [kind, due] of [
+  ["wait", 60000],
+  ["bye", 60000],
+  ["wait", 7000],
+] as const) {
+  test(`a frozen follower checks the deadline ${due} on a stale ${kind} without replaying data`, async () => {
+    const b = browser();
+    const owner = b.open(),
+      next = b.open();
+    await b.tick();
+    next.tab.frozen = true;
+    b.emit("room:A", 1);
+    await b.tick();
+    // Leave just one copy of the minimum in the frozen tab's queue.
+    if (kind === "bye") b.dropNext();
+    [...b.servers][0]!.attempt.retryAfter(due, "now");
+    await b.tick();
+    if (kind === "wait") b.dropNext();
+    owner.client.end();
+    await b.tick(8000);
+    next.tab.wake();
+    await b.tick();
+    const state = next.client.status.feed.getSnapshot();
+    await b.tick(52000);
+    next.client.end();
+    await b.clean();
+    if (due > 8000) expect(state).toMatchObject({ phase: "waiting", retryAt: due });
+    else expect(state.phase).toBe("open");
+    expect(next.factories).toEqual([Math.max(8000, due)]);
+    expect(next.seen).toEqual([]);
+  });
+}
+
+test("stale packets only preserve the longest future wait of the current owner", async () => {
+  const b = browser();
+  const first = b.open(),
+    second = b.open(),
+    third = b.open();
+  await b.tick();
+  const leader = () =>
+    b.packets.filter((p) => (p as { kind: string }).kind === "leader").at(-1) as object;
+  const old = leader();
+  first.client.end();
+  await b.tick();
+  const current = leader();
+  await b.tick(8000);
+  const other = new BroadcastChannel([...b.channels][0]!.name);
+  function send(packet: object, kind: string, body: number) {
+    other.postMessage({ ...packet, kind, at: 0, body });
+  }
+  send(old, "wait", 50000);
+  send(old, "bye", 60000);
+  send(current, "leader", 70000);
+  send(current, "wait", 7000);
+  send(current, "bye", 7000);
+  send(current, "wait", 1e300);
+  send(current, "wait", 12000);
+  send(current, "wait", 11000);
+  await b.tick();
+  other.close();
+  expect(third.client.status.feed.getSnapshot().phase).toBe("open");
+  second.client.end();
+  await b.tick();
+  await b.tick(4000);
+  third.client.end();
+  await b.clean();
+  expect(third.factories).toEqual([12000]);
+});
+
 test("a pause inside the disconnect notification cannot outrun the server minimum", async () => {
   const b = browser();
   const a = b.open(),
     c = b.open();
   await b.tick();
   a.client.status.feed.subscribe(() => {
-    if (a.client.status.feed.getSnapshot().phase === "offline") a.client.pause();
+    if (a.client.status.feed.getSnapshot().phase === "waiting") a.client.pause();
   });
   const { attempt } = [...b.servers][0]!;
   attempt.retryAfter(60000);
@@ -749,15 +830,234 @@ test("a pause inside the disconnect notification cannot outrun the server minimu
   await b.clean();
 });
 
-test("a successful poll's Retry-After survives the polling tab pausing", async () => {
+test("every tab shows the retry time of the connection that another tab holds", async () => {
   const b = browser();
-  const reads: number[] = [];
+  const a = b.open(),
+    c = b.open();
+  await b.tick();
+  const link = (tab: typeof a) => {
+    const { phase, retryAt } = tab.client.status.feed.getSnapshot();
+    return [phase, retryAt];
+  };
+  const seen: unknown[] = [];
+  c.client.status.feed.subscribe(() => seen.push(link(c)[0]));
+  const { attempt } = [...b.servers][0]!;
+  attempt.retryAfter(20000);
+  attempt.fail("retry");
+  await b.tick();
+  const late = b.open();
+  await b.tick();
+  const waiting = [link(a), link(c), link(late)];
+  await b.tick(19999);
+  const before = b.starts.length;
+  await b.tick(1);
+  await b.tick();
+  const back = [link(a), link(c), link(late)];
+  for (const tab of [a, c, late]) tab.client.end();
+  for (const state of waiting) expect(state).toEqual(["waiting", 20000]);
+  expect(before).toBe(1);
+  for (const state of back) expect(state).toEqual(["open", null]);
+  expect(seen).toEqual(["waiting", "connecting", "open"]);
+  b.errors.splice(0);
+  await b.clean();
+});
+
+test("a tab follows a slow reconnect without waking on the old retry time", async () => {
+  const b = browser({ slow: true });
+  const a = b.open(),
+    c = b.open();
+  await b.tick();
+  const first = [a, c].map((tab) => tab.client.status.feed.getSnapshot().phase);
+  [...b.servers][0]!.attempt.fail("retry");
+  await b.tick();
+  const { retryAt } = c.client.status.feed.getSnapshot();
+  await b.tick(retryAt! - b.time.now());
+  await b.tick(1000);
+  const again = [a, c].map((tab) => tab.client.status.feed.getSnapshot());
+  for (const tab of [a, c]) tab.client.end();
+  expect(first).toEqual(["connecting", "connecting"]);
+  for (const state of again)
+    expect(state).toEqual({ phase: "connecting", ready: 0, failures: 0, retryAt: null });
+  b.errors.splice(0);
+  await b.clean();
+});
+
+test("a tab looking for a new owner is connecting, then waits for the server minimum", async () => {
+  const b = browser();
+  const a = b.open(),
+    c = b.open();
+  await b.tick();
+  const seen: unknown[] = [];
+  const { status } = c.client;
+  status.feed.subscribe(() => {
+    const { phase, retryAt } = status.feed.getSnapshot();
+    seen.push([phase, retryAt]);
+  });
+  [...b.servers][0]!.attempt.retryAfter(9000, "now");
+  await b.tick();
+  a.client.end();
+  await b.tick();
+  await b.tick(9000);
+  c.client.end();
+  expect(seen).toEqual([
+    ["connecting", null],
+    ["waiting", 9000],
+    ["connecting", null],
+    ["open", null],
+  ]);
+  b.errors.splice(0);
+  await b.clean();
+});
+
+test("a tab whose owner freezes before the retry stops waiting and finds a new owner", async () => {
+  const b = browser({ slow: true });
+  const a = b.open(),
+    c = b.open();
+  const phase = () => c.client.status.feed.getSnapshot().phase;
+  const first = phase();
+  await b.tick();
+  [...b.servers][0]!.attempt.fail("retry");
+  await b.tick();
+  const waiting = phase();
+  a.tab.frozen = true;
+  // The retry time passes without a word from the owner.
+  await b.tick(5000);
+  const silent = phase();
+  await b.tick(2500);
+  const searching = phase();
+  for (let i = 0; i < 8; i++) await b.tick(1500);
+  const { length } = c.factories;
+  a.tab.wake();
+  for (const tab of [a, c]) tab.client.end();
+  expect([first, waiting, silent, searching]).toEqual([
+    "connecting",
+    "waiting",
+    "waiting",
+    "connecting",
+  ]);
+  expect(length).toBeGreaterThan(0);
+  b.errors.splice(0);
+  await b.clean();
+});
+
+test("a tab shows the retry of an owner that runs an earlier version", async () => {
+  const b = browser();
+  b.page();
+  // An owner from 0.8 sends the time of its next retry and never a phase.
+  const owner = new BroadcastChannel("eventradio:tabs:2:room:A");
+  const release = Promise.withResolvers<void>();
+  void navigator.locks.request(
+    "eventradio:tabs:2:room:A",
+    { ifAvailable: true },
+    () => release.promise,
+  );
+  await b.tick();
+  function send(kind: string, body?: unknown) {
+    owner.postMessage({ v: 2, from: "old", to: "", at: b.time.now(), kind, seq: 0, body });
+    return b.tick();
+  }
+  const tab = b.open();
+  const { feed } = tab.client.status;
+  const seen: unknown[] = [];
+  const read = () => {
+    const { phase, retryAt } = feed.getSnapshot();
+    return [phase, retryAt];
+  };
+  feed.subscribe(() => seen.push(read()));
+  await b.tick();
+  await send("leader", -Infinity);
+  const first = read();
+  // A damaged phase must not hide the times that this owner sends.
+  await send("link", { phase: "connecting", retryAt: 1e100 });
+  await send("link", { phase: "waiting", retryAt: 1e100 });
+  await send("link", { phase: "offline", retryAt: 0 });
+  await send("link", { phase: "rebuilding", retryAt: false });
+  await send("link", { phase: "connecting" });
+  await send("wait", 4000.5);
+  const waiting = read();
+  await b.tick(1500);
+  await send("leader", 4000.5);
+  await b.tick(1500);
+  await send("leader", 4000.5);
+  await b.tick(1500);
+  await send("leader", 4000.5);
+  // The retry is due, so the owner is connecting again.
+  const late = read();
+  // A phase from the owner says more than the time of a retry.
+  await send("link", { phase: "rebuilding", retryAt: null });
+  await send("wait", 9000);
+  await send("leader", 9000);
+  const told = read();
+  tab.client.end();
+  owner.close();
+  release.resolve();
+  expect(first).toEqual(["connecting", null]);
+  expect(waiting).toEqual(["waiting", 4000.5]);
+  expect(late).toEqual(["connecting", null]);
+  expect(told).toEqual(["rebuilding", null]);
+  expect(seen).toEqual([waiting, late, told]);
+  expect(b.starts).toEqual([]);
+  await b.clean();
+});
+
+test("a client without follow still shares the connection and shows offline during retries", async () => {
+  const b = browser({ oldClient: true });
+  const both = [b.open(), b.open()];
+  const read = () => both.map(({ client }) => client.status.feed.getSnapshot().phase);
+  await b.tick();
+  const first = read();
+  [...b.servers][0]!.attempt.fail("retry");
+  await b.tick();
+  const down = read();
+  await b.tick(125);
+  const again = read();
+  document.dispatchEvent(new Event("freeze"));
+  for (const { client } of both) client.end();
+  expect(first).toEqual(["open", "open"]);
+  expect(down).toEqual(["offline", "offline"]);
+  expect(again).toEqual(first);
+  expect(b.starts).toHaveLength(2);
+  expect(b.errors.splice(0)).toHaveLength(2);
+  await b.clean();
+});
+
+test("a timed out poll shows waiting without a deadline in every tab until it settles", async () => {
+  const b = browser();
+  const read = Promise.withResolvers<{ nextMs: number }>();
+  const feed = poll(() => read.promise, { count: Number }, { connectTimeoutMs: 100 });
   function open() {
     b.page();
-    const feed = poll(
-      () => {
-        reads.push(b.time.now());
-        return { retryAfter: "60", nextMs: 2000 };
+    const client = createClient(
+      { feed: tabs(feed, { name: "room:A" }) },
+      { clock: b.time, onError() {} },
+    );
+    client.events.feed.count.on(() => {});
+    return client;
+  }
+  const clients = [open(), open()];
+  await b.tick();
+  await b.tick(100);
+  clients.push(open());
+  await b.tick(1000);
+  const waiting = clients.map((client) => client.status.feed.getSnapshot());
+  read.resolve({ nextMs: 10000 });
+  await b.tick();
+  const back = clients.map((client) => client.status.feed.getSnapshot().phase);
+  for (const client of clients) client.end();
+  await b.clean();
+  for (const state of waiting) expect(state).toMatchObject({ phase: "waiting", retryAt: null });
+  expect(back).toEqual(["open", "open", "open"]);
+});
+
+test("a borrowed client that is down reads offline in every tab", async () => {
+  const b = browser();
+  const links: Attempt[] = [];
+  function open() {
+    b.page();
+    const feed = source(
+      {
+        owner: "borrowed",
+        create: () => (attempt) => ({ start: () => void links.push(attempt), stop() {} }),
       },
       { count: Number },
     );
@@ -765,18 +1065,62 @@ test("a successful poll's Retry-After survives the polling tab pausing", async (
     client.events.feed.count.on(() => {});
     return client;
   }
-  const a = open();
+  const both = [open(), open()];
   await b.tick();
-  const c = open();
+  const read = () => both.map((client) => client.status.feed.getSnapshot().phase);
+  const first = read();
+  const online = links[0]!.ready((sink) => {
+    sink.joined();
+    return () => {};
+  });
   await b.tick();
-  await b.tick(5000);
-  a.pause();
+  const ready = read();
+  online.down();
   await b.tick();
-  await b.tick(55000);
-  a.end();
-  c.end();
+  const down = read();
+  for (const client of both) client.end();
+  expect(first).toEqual(["offline", "offline"]);
+  expect(ready).toEqual(["open", "open"]);
+  expect(down).toEqual(["offline", "offline"]);
+  expect(links).toHaveLength(1);
   await b.clean();
-  expect(reads).toEqual([0, 60000]);
+});
+
+test("a successful poll's Retry-After survives the polling tab pausing, up to a day", async () => {
+  for (const [retryAfter, due] of [
+    ["60", 60000],
+    ["99999999999", 86400000],
+  ] as const) {
+    const b = browser();
+    const reads: number[] = [];
+    function open() {
+      b.page();
+      const feed = poll(
+        () => {
+          reads.push(b.time.now());
+          return { retryAfter, nextMs: 2000 };
+        },
+        { count: Number },
+      );
+      const client = createClient({ feed: tabs(feed, { name: "room:A" }) }, { clock: b.time });
+      client.events.feed.count.on(() => {});
+      return client;
+    }
+    const a = open();
+    await b.tick();
+    const c = open();
+    await b.tick();
+    await b.tick(5000);
+    a.pause();
+    await b.tick();
+    expect(c.status.feed.getSnapshot().retryAt).toBe(due);
+    b.time.jump(due - 60000);
+    await b.tick(55000);
+    a.end();
+    c.end();
+    await b.clean();
+    expect(reads).toEqual([0, due]);
+  }
 });
 
 test("a retry waking first can reacquire a free lock before requesting credentials", async () => {
@@ -962,6 +1306,51 @@ test("pagehide and freeze outlive the last listener and a pause", async () => {
   await b.clean();
 });
 
+test("a client without a subscription keeps no page listeners, and end removes them", async () => {
+  const b = browser();
+  b.page();
+  let held = 0;
+  const spies = [window, document].flatMap((target) => [
+    spyOn(target, "addEventListener").mockImplementation(() => void held++),
+    spyOn(target, "removeEventListener").mockImplementation(() => void held--),
+  ]);
+  const adapter: Adapter = { owner: "owned", create: () => () => ({ start() {}, stop() {} }) };
+  const feed = source(adapter, { count: Number });
+  const client = createClient({ feed: tabs(feed, { name: "room:A" }) }, { clock: b.time });
+  try {
+    const { count } = client.events.feed;
+    expect(held).toBe(0);
+    count.on(() => {});
+    await b.tick();
+    expect(held).toBeGreaterThan(0);
+    client.end();
+    expect(held).toBe(0);
+  } finally {
+    client.end();
+    for (const spy of spies) spy.mockRestore();
+  }
+  await b.clean();
+});
+
+test("a client resumed while its page is frozen reads offline until the page returns", async () => {
+  const b = browser();
+  const a = b.open();
+  await b.tick();
+  const phase = () => a.client.status.feed.getSnapshot().phase;
+  const seen: unknown[] = [phase()];
+  a.client.pause();
+  document.dispatchEvent(new Event("freeze"));
+  a.client.resume();
+  await b.tick();
+  seen.push(phase());
+  document.dispatchEvent(new Event("resume"));
+  await b.tick();
+  seen.push(phase());
+  a.client.end();
+  await b.clean();
+  expect(seen).toEqual(["open", "offline", "open"]);
+});
+
 test("fractional wall milliseconds do not cause fresh messages to expire", async () => {
   const b = browser({ fraction: 0.5 });
   const a = b.open(),
@@ -1089,6 +1478,48 @@ function workerPort(
   peer.terminate = () => controller.abort();
   return peer.open();
 }
+
+test("a blocked stream redirect backs off in a worker and across sharing tabs", async () => {
+  for (const sharing of [false, true]) {
+    const b = browser();
+    const requests: Parameters<StreamFetch>[1][] = [];
+    const pending = Promise.withResolvers<Awaited<ReturnType<StreamFetch>>>();
+    const events = { note: String };
+    const feed = sse(
+      () => ({ url: "https://example.org/news", headers: { "X-Api-Key": "example" } }),
+      events,
+      {
+        fetch: (_, init) => {
+          requests.push(init);
+          return pending.promise;
+        },
+      },
+    );
+    const errors: Problem[] = [];
+    function open() {
+      b.page();
+      const source = sharing
+        ? tabs(feed, { name: "news:A" })
+        : fromWorker(() => workerPort(feed, b.time), events);
+      const client = createClient({ source }, { clock: b.time, onError: (p) => errors.push(p) });
+      client.events.source.note.on(() => {});
+      return client;
+    }
+    const clients = sharing ? [open(), open()] : [open()];
+    await b.tick();
+    pending.resolve({ status: 302, headers: { get: () => null }, body: null });
+    await b.tick();
+    await b.tick(124);
+    for (const client of clients) {
+      expect(client.status.source.getSnapshot()).toMatchObject({ phase: "waiting", retryAt: 125 });
+      client.end();
+    }
+    await b.clean();
+    expect(requests).toMatchObject([{ redirect: "manual" }]);
+    expect(errors.map((p) => p.code)).toEqual(clients.map(() => "transport"));
+    expect(errors.some((p) => String(p.cause).includes("redirect"))).toBe(true);
+  }
+});
 
 const protocols = ["GraphQL", "SignalR", "Phoenix", "Pusher"] as const;
 function relay(protocol: (typeof protocols)[number], sharing: boolean, params = () => ({})) {
@@ -1887,3 +2318,139 @@ for (const limit of ["count", "bytes"] as const)
     }
     await b.clean();
   });
+
+test("tab packets need a current address, sequence and a complete batch before local decoding", async () => {
+  await fc.assert(
+    fc.asyncProperty(input, fc.integer({ min: 0, max: 4 }), async (sample, index) => {
+      const b = browser();
+      const owner = b.open(),
+        follower = b.open();
+      await b.tick();
+      const other = new BroadcastChannel([...b.channels][0]!.name);
+      b.dropNext();
+      b.emit("room:A", 7);
+      await b.tick();
+      expect(follower.seen).toEqual([]);
+      const packet = b.packets.at(-1) as { kind: string; seq: number; body: [string, unknown[][]] };
+      expect(packet.kind).toBe("data");
+      expect(packet.body[0]).toBe("batch");
+      const id = packet.body[1][0]![0];
+      const raw = values(sample)[index];
+      const body = ["batch", [[id, "7", 3, 5000, true]]];
+      for (const data of [
+        raw,
+        { ...packet, body, v: 1 },
+        { ...packet, body, to: "unknown" },
+        { ...packet, body, seq: packet.seq - 1 },
+        { ...packet, body, at: -6000 },
+      ])
+        other.postMessage(data);
+      await b.tick();
+      expect(follower.seen).toEqual([]);
+      other.postMessage({ ...packet, body });
+      await b.tick();
+      expect(follower.seen).toEqual([7]);
+      other.postMessage({
+        ...packet,
+        seq: packet.seq + 1,
+        body: ["batch", [[id, "8", 3, 5000, true], raw]],
+      });
+      await b.tick();
+      expect(follower.seen).toEqual([7]);
+      other.close();
+      follower.client.end();
+      owner.client.end();
+      await b.tick();
+      expect(b.time.pending()).toBe(0);
+      unchanged();
+    }),
+    runs(9106),
+  );
+}, 30000);
+
+async function sendTabBody(kind: string, body: unknown) {
+  const b = browser();
+  const owner = b.open(),
+    follower = b.open();
+  await b.tick();
+  const other = new BroadcastChannel([...b.channels][0]!.name);
+  b.dropNext();
+  b.emit("room:A", 7);
+  await b.tick();
+  const packet = b.packets.at(-1) as { kind: string; from: string; to: string };
+  expect(packet.kind).toBe("data");
+  const address =
+    kind === "hello" || kind === "present" ? { from: packet.to, to: packet.from } : packet;
+  other.postMessage({ ...packet, ...address, kind, body });
+  await b.tick();
+  other.close();
+  expect(follower.seen).toEqual([]);
+  owner.client.end();
+  await b.tick();
+  await b.tick(60000);
+  b.emit("room:A", 8);
+  await b.tick();
+  follower.client.end();
+  expect(follower.seen).toEqual([8]);
+  if (kind === "data")
+    expect(b.errors.splice(0)).toEqual(["feed reported decode. Check the input."]);
+  await b.clean();
+}
+
+for (const kind of ["wait", "bye", "leader"]) {
+  test(`an unsafe ${kind} deadline cannot prevent takeover`, () => sendTabBody(kind, 1e300));
+}
+
+test("a new owner waits for the longest delay that a custom adapter can ask for", async () => {
+  const b = browser();
+  const a = b.open(),
+    c = b.open();
+  await b.tick();
+  await b.tick(1000);
+  const { attempt } = [...b.servers][0]!;
+  attempt.retryAfter(Number.MAX_SAFE_INTEGER);
+  attempt.fail("retry");
+  await b.tick();
+  const late = b.open();
+  await b.tick();
+  const waiting = [a, c, late].map((tab) => tab.client.status.feed.getSnapshot());
+  late.client.end();
+  a.client.end();
+  await b.tick();
+  await b.tick(60000);
+  const { phase, retryAt } = c.client.status.feed.getSnapshot();
+  c.client.end();
+  for (const state of waiting)
+    expect(state).toMatchObject({ phase: "waiting", retryAt: Number.MAX_SAFE_INTEGER });
+  expect([b.starts.length, phase, retryAt]).toEqual([1, "waiting", Number.MAX_SAFE_INTEGER]);
+  b.errors.splice(0);
+  await b.clean();
+});
+
+test("a missing or null link body cannot interrupt the follower", async () => {
+  await sendTabBody("link", undefined);
+  await sendTabBody("link", null);
+});
+
+test("arbitrary tab message bodies cannot inject values or prevent takeover", async () => {
+  await fc.assert(
+    fc.asyncProperty(input, fc.integer({ min: 0, max: 4 }), async (sample, index) => {
+      const body = values(sample)[index];
+      for (const kind of [
+        "hello",
+        "present",
+        "leader",
+        "wait",
+        "link",
+        "end",
+        "problem",
+        "data",
+        "reset",
+        "bye",
+      ])
+        await sendTabBody(kind, body);
+      unchanged();
+    }),
+    runs(9107),
+  );
+}, 30000);

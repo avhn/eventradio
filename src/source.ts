@@ -22,7 +22,10 @@ export type Gate = Host["gate"] & {
   slots: Host["slots"];
   prepare?: Stop | undefined;
   borrow: Stop;
+  follow?: (link: Outage) => void;
 };
+// This is where a connection held elsewhere stands while this source waits for it.
+export type Outage = Pick<Connection, "phase" | "retryAt">;
 
 /** Read the binding shared by the attempts of a built-in adapter.
  * @example
@@ -53,7 +56,7 @@ export function entries<T>(map: Readonly<Record<string, T>>): [string, T][] {
   return Reflect.ownKeys(map).map((name) => {
     const field = Object.getOwnPropertyDescriptor(map, name)!;
     if (typeof name !== "string" || !name || !("value" in field))
-      throw new TypeError("Use plain values and nonempty names.");
+      throw new TypeError(`Check "${String(name)}". Use a plain value and a nonempty name.`);
     return [name, field.value as T];
   });
 }
@@ -96,13 +99,18 @@ export function bind(name: string, spec: Definition, run: Run) {
       show("offline");
       schedule();
     },
+    follow(link) {
+      outage = link;
+      if (current && !interval) show("offline");
+    },
   };
   let factory: ReturnType<Adapter["create"]> | undefined;
   let current: AbortController | undefined,
     interval: AbortController | undefined,
     link: Link | undefined,
     join: ((sink: Sink) => Stop) | undefined,
-    snapshot = disconnected;
+    snapshot = disconnected,
+    outage: Outage = { phase: "offline", retryAt: null };
   let ready = 0,
     failures = 0,
     bypass = true,
@@ -128,7 +136,8 @@ export function bind(name: string, spec: Definition, run: Run) {
   const running = () => !run.dead && !run.paused;
   const terminal = () => closed[snapshot.phase];
   function show(phase: Phase, decision?: "attempt" | "open" | "rebuild" | false) {
-    const retryAt = phase === "waiting" && !gate.held ? Math.max(localAt, serverAt) : null;
+    let retryAt = phase === "waiting" && !gate.held ? Math.max(localAt, serverAt) : null;
+    if (phase === "offline") ({ phase, retryAt } = outage);
     const previous = snapshot.phase;
     if (
       previous !== phase ||
@@ -152,7 +161,9 @@ export function bind(name: string, spec: Definition, run: Run) {
     if (joining) return;
     let due = Infinity;
     if (running() && !terminal()) {
-      due = Math.min(deadline, rebuildAt, snapshot.retryAt ?? Infinity, stable);
+      // With a link attached, the retry belongs to whoever holds the connection.
+      const retryAt = current ? null : snapshot.retryAt;
+      due = Math.min(deadline, rebuildAt, retryAt ?? Infinity, stable);
       let settled = failures && evidence && interval && stable === Infinity;
       for (const slot of slots) {
         due = Math.min(due, slot.due(!!join && rebuildAt === Infinity));

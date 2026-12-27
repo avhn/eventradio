@@ -1,8 +1,8 @@
-import { noop, type Report } from "./list.js";
+import { noop } from "./list.js";
 import { host, remote, type Port } from "./remote.js";
 import type { Definition } from "./rules.js";
-import { gateOf } from "./source.js";
-import { upstream } from "./tabs-upstream.js";
+import { gateOf, type Gate, type Outage } from "./source.js";
+import { outages, upstream } from "./tabs-upstream.js";
 import type {
   Adapter,
   Attempt,
@@ -31,6 +31,13 @@ import type {
  * connection can overlap the new one until it closes. A retained value stays stale until a
  * complete value arrives or ordered recovery proves it current. Repeated relay messages are
  * ignored. The server must number events to recognize repeats across connections.
+ *
+ * Each tab shows where the shared connection stands. After a failure all of them read waiting
+ * with the same retryAt. While a tab opens the connection or looks for an owner, it reads
+ * connecting. Offline means that a client the app controls is down, or that the user left this
+ * page or the browser froze it. The tab then gives up its connection until the page returns.
+ * Each tab counts ready for itself, and failures stays at zero because the owner does the
+ * retrying.
  * @example
  * function price(raw: unknown) {
  *   if (typeof raw !== "number" || !Number.isFinite(raw))
@@ -75,15 +82,7 @@ export function tabs<E extends Events>(
           ...feed,
           "eventradio.v1.adapter": { owner: "borrowed", create: () => hub!.attach },
         };
-        return participate(
-          `eventradio:tabs:2:${name}`,
-          locks,
-          shared,
-          hub,
-          page,
-          gate.report,
-          attempt,
-        );
+        return participate(`eventradio:tabs:2:${name}`, locks, shared, hub, page, gate, attempt);
       };
     },
   };
@@ -123,7 +122,10 @@ const problems: readonly Problem["code"][] = [
 const period = 1500;
 const lease = 4 * period;
 let serial = 0;
-type Kind = "hello" | "leader" | "present" | "bye" | "reset" | "data" | "wait" | "end" | "problem";
+const deadline = (at: unknown): at is number =>
+  typeof at === "number" && Math.abs(at) <= Number.MAX_SAFE_INTEGER;
+type Kind =
+  "hello" | "leader" | "present" | "bye" | "reset" | "data" | "wait" | "end" | "problem" | "link";
 interface Packet {
   v: number;
   from: string;
@@ -172,7 +174,7 @@ function participate(
   feed: Source<Events>,
   hub: ReturnType<typeof upstream>,
   page: ReturnType<typeof lifecycle>,
-  report: Report,
+  { follow: show, slots, report }: Gate,
   attempt: Attempt,
 ): Link {
   const { clock } = attempt;
@@ -186,6 +188,8 @@ function participate(
   }
   function start(takeover = false) {
     if (stopped || page.blocked() || close || !attempt.live()) return;
+    // Until an owner answers, this tab is looking for a connection. The network can be fine.
+    show?.({ phase: "connecting", retryAt: null });
     // Serial numbers are local to a realm. Reserve the address before the first
     // broadcast, even when two pages draw exactly the same random numbers.
     const id = `${++serial}:${clock.now()}:${clock.random()}`;
@@ -227,7 +231,8 @@ function participate(
   function connect(id: string, channel: BroadcastChannel, releaseId: Stop, takeover: boolean) {
     const peers = new Map<string, ReturnType<typeof endpoint>>();
     let leader = "",
-      closed = false;
+      closed = false,
+      informed = false;
     let link: Link | undefined,
       online: Online | undefined,
       incoming: ReturnType<typeof endpoint> | undefined;
@@ -299,6 +304,16 @@ function participate(
       });
       link.start();
     }
+    // Owners before 0.9 send the time of a retry, but not the phase. Rely on it until a phase comes.
+    function guess() {
+      if (informed || !active()) return;
+      const at = hub.deadline();
+      show?.(
+        at > clock.now()
+          ? { phase: "waiting", retryAt: at }
+          : { phase: "connecting", retryAt: null },
+      );
+    }
     function forget(from: string) {
       const peer = peers.get(from);
       peers.delete(from);
@@ -340,31 +355,44 @@ function participate(
         !packet.from ||
         !Number.isFinite(packet.at) ||
         !Number.isSafeInteger(packet.seq) ||
-        (packet.to !== "" && packet.to !== id) ||
-        clock.now() - packet.at >= lease ||
-        packet.at > clock.now() + 1000 ||
-        !current()
+        (packet.to !== "" && packet.to !== id)
       )
         return;
       const { kind, from, to, at, body } = packet;
+      const now = clock.now();
+      if (at > now + 1000) return;
+      // A queued minimum can outlive the owner's lease. It does not renew that lease.
+      if (
+        from === leader &&
+        leader !== id &&
+        (kind === "wait" || kind === "bye") &&
+        deadline(body) &&
+        body > now &&
+        active()
+      )
+        hub.wait(body);
+      if (now - at >= lease || !current()) return;
       if (leader === id) {
         if (kind === "hello") {
           // A new reservation can reuse a discarded tab's address. A health
           // check, unlike an initial greeting, names the owner it is probing.
           if (!to) forget(from);
           announce();
+          const link = hub.outage();
+          if (link && active()) post("link", "", 0, link);
         } else if (to === id) accept(packet);
       } else if (kind === "leader") {
         if (leader && leader !== from) return;
         last = at;
-        if (typeof body === "number") hub.wait(body);
+        if (deadline(body)) hub.wait(body);
         if (!leader) follow(from);
         // The port starts in a microtask. The owner cannot renew an unknown peer.
         const seq = incoming?.sent();
         if (seq && active()) post("present", from, seq);
+        guess();
       } else if (from === leader) {
-        if ((kind === "wait" || kind === "bye") && typeof body === "number") hub.wait(body);
-        if (kind === "bye" || kind === "reset") restart();
+        if (kind === "wait") guess();
+        else if (kind === "bye" || kind === "reset") restart();
         else if (kind === "data" && to === id) incoming?.push(packet);
         // These decisions must outlive a pending batch and the owner's last join.
         else if (
@@ -372,11 +400,20 @@ function participate(
           (body === "refused" || body === "complete" || body === "unsupported")
         )
           attempt.fail(body);
-        else if (kind === "problem" && Array.isArray(body)) {
+        else if (kind === "link" && body !== null && typeof body === "object") {
+          const { phase, retryAt } = body as Outage;
+          if (
+            outages.includes(phase) &&
+            (retryAt === null || (phase === "waiting" && deadline(retryAt)))
+          ) {
+            informed = true;
+            show?.({ phase, retryAt });
+          }
+        } else if (kind === "problem" && Array.isArray(body)) {
           const [code, event] = body as [Problem["code"], string | undefined];
           if (!problems.includes(code)) return;
           if (event === undefined) return report(code);
-          for (const slot of gateOf(attempt).slots)
+          for (const slot of slots)
             if (slot.event === event && slot.wants(true)) return report(code, event);
         }
       }
@@ -462,14 +499,17 @@ function participate(
     link.start();
   }
   function change() {
-    if (page.blocked()) leave();
-    else if (close) check?.();
+    if (page.blocked()) {
+      show?.({ phase: "offline", retryAt: null });
+      leave();
+    } else if (close) check?.();
     else start();
   }
   return {
     start() {
       page.change = change;
-      start();
+      // The page can already be frozen, if the app resumes the client before the user returns.
+      change();
     },
     stop() {
       stopped = true;

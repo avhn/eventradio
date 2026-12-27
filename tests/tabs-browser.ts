@@ -62,7 +62,8 @@ async function wait(page: Page, state: string, log: string) {
   );
 }
 
-for (const engine of [chromium, firefox, webkit]) {
+const engines = Bun.argv.includes("--chrome") ? [chromium] : [chromium, firefox, webkit];
+for (const engine of engines) {
   let opens = 0,
     joins = 0;
   let send: (value: number | string) => void = () => {

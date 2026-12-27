@@ -4,12 +4,19 @@ import { noop } from "./list.js";
 import type { Shared } from "./remote.js";
 import { mirror, type RoomGate, settle } from "./rooms.js";
 import { keyed, source, type Definition } from "./rules.js";
-import { entries, gateOf, type Gate } from "./source.js";
+import { entries, gateOf, type Gate, type Outage } from "./source.js";
 import { size } from "./time.js";
 import type { Attempt, Channel, Link, Online, Scope, Stop } from "./types.js";
 
 type Input = Parameters<Delivery["deliver"]> | { problem: Parameters<Delivery["problem"]> };
-type Notice = "wait" | "problem" | "end";
+type Notice = "wait" | "problem" | "end" | "link";
+/** These phases describe a connection that is down without having ended. */
+export const outages: readonly Outage["phase"][] = [
+  "connecting",
+  "waiting",
+  "rebuilding",
+  "offline",
+];
 type Publish = (kind: Notice, body: unknown) => void;
 
 // Mirror the catalog without running the application rules. Only a receiving
@@ -62,10 +69,13 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
   let terminal: { reason: "complete" | "refused" | "unsupported"; cause: unknown } | undefined;
 
   function wait(at: number) {
-    if (Number.isFinite(at) && at > until) {
-      until = at;
-      publish("wait", at);
+    // A custom adapter can ask for a delay that ends past the last safe time.
+    const time = Math.min(at, Number.MAX_SAFE_INTEGER);
+    if (Number.isFinite(at) && time > until) {
+      until = time;
+      publish("wait", time);
     }
+    return time;
   }
   const feed = source(
     {
@@ -199,9 +209,19 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
   );
   scope.signal.addEventListener("abort", client.end, { once: true });
   const status = client.status[name]!;
+  // Every tab shows why there is no connection. It reads open when its own link is ready.
+  let outage: Outage | undefined;
+  function share({ phase, retryAt }: Outage) {
+    outage = undefined;
+    if (!outages.includes(phase)) return;
+    outage = { phase, retryAt: retryAt === null ? null : wait(retryAt) };
+    gate.follow?.(outage);
+    publish("link", outage);
+  }
+  status.subscribe(remember);
   function remember() {
-    const at = status.getSnapshot().retryAt;
-    if (at !== null) wait(at);
+    // Tell the tabs before they lose their links, so none of them shows offline in between.
+    share(status.getSnapshot());
   }
   const channels = client.events[name]!;
   const connection = channels[control] as Channel<Input>;
@@ -341,6 +361,8 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
     function connect() {
       const ms = until - clock.now();
       if (!attempt.live()) return;
+      if (ms > 0) share({ phase: "waiting", retryAt: until });
+      if (!attempt.live()) return;
       const release = ms > 0 ? clock.after(ms, connect) : connection.on(noop);
       if (!attempt.live()) return release();
       stop = release;
@@ -359,5 +381,5 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
       },
     };
   }
-  return { attach, shared, wait, deadline: () => until };
+  return { attach, shared, wait, deadline: () => until, outage: () => outage };
 }

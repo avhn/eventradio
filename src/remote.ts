@@ -406,7 +406,7 @@ export function host(
     group = undefined;
     if (message) send(message);
   }
-  const gate: Relay & Omit<Gate, "slots" | "name" | "report" | "borrow"> = {
+  const gate: Relay & Omit<Gate, "slots" | "name" | "report" | "borrow" | "follow"> = {
     update: noop,
     drain: () => queue?.flush(),
     announce: (reason, cause) => send(["closing", reason, cause]),
