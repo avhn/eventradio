@@ -11,6 +11,17 @@ export function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Stop before opening a socket because a timer cannot use the interval in this option.
+ * @example
+ * const connect = (attempt: Attempt) => badInterval(attempt, "heartbeatMs");
+ */
+export function badInterval(attempt: Attempt, option: string): Link {
+  return {
+    start: () => attempt.fail("unsupported", `Set ${option} to a positive integer.`),
+    stop() {},
+  };
+}
+
 /** Run one session on an owned socket. The session checks incoming frames before decoding them.
  * @example
  * const connect = (attempt: Attempt) => socketLink(attempt, "wss://example.org/feed", {},

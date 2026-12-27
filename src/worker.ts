@@ -3,7 +3,7 @@ import { host, remote, type Port } from "./remote.js";
 import type { Definition, Plan } from "./rules.js";
 import { gateOf } from "./source.js";
 import { buffer, defaults } from "./time.js";
-import type { Attempt, Checked, Events, Policy, Source, Stop } from "./types.js";
+import type { Attempt, Checked, CredentialRequest, Events, Policy, Source, Stop } from "./types.js";
 
 /** Set connection policy on the page. The page's limits cover all unacknowledged input
  * on the port, including data waiting for a decoder. A custom clock must use wall milliseconds.
@@ -18,7 +18,7 @@ export interface WorkerOptions extends Policy {
   readonly decode?: "page" | "worker";
   /** Supply one token on request for this attempt. Use signal to cancel the lookup and get
    * a fresh credential when refresh is true. The worker never receives this function. */
-  readonly token?: (request: Pick<Attempt, "signal" | "refresh">) => string | PromiseLike<string>;
+  readonly token?: (request: CredentialRequest) => string | PromiseLike<string>;
 }
 
 const claimed = new WeakSet<Worker>();

@@ -13,15 +13,15 @@ import {
 } from "./position.js";
 import { charge, overflow, page, type Cut } from "./replay.js";
 import type { Projector, Writer } from "./rules.js";
-import { delay, size } from "./time.js";
-import type { Policy, Stop } from "./types.js";
+import { bounded, delay, size, type Settings } from "./time.js";
+import type { Stop } from "./types.js";
 
 // Only these facts survive a disconnect. A release also drops the value, not the floors.
 export function attach<T, S>(
   order: Order<T, S>,
   key: string | undefined,
   report: (cause: unknown) => void,
-  policy: Required<Policy>,
+  policy: Settings,
   recover: (loss: boolean) => Stop,
 ): Projector {
   let pair: Snapshot<S> | undefined;
@@ -40,7 +40,8 @@ export function attach<T, S>(
     const { clock, limits, trace } = writer;
     const live = new Chain<T>(through);
     let request: AbortController | undefined, cut: Cut | undefined;
-    let failures = 0,
+    let pages = 0,
+      failures = 0,
       retry = Infinity,
       deadline = Infinity;
     let cancel: Stop | undefined,
@@ -224,6 +225,7 @@ export function attach<T, S>(
       try {
         if (!valid()) return;
         cut = result.cut;
+        pages++;
         if (drain(result.chain, result.consume)) covered = !cut;
       } finally {
         result.release();
@@ -303,11 +305,19 @@ export function attach<T, S>(
         if (compare(floor!, through!) >= 0) {
           current = true;
           covered = false;
+          pages = 0;
           schedule();
           writer.publish(pair, "current");
           return;
         }
         covered = false;
+      }
+      // Only current resets the count. A listener can expose a gap even during a snapshot.
+      if (!needSnapshot && pages === 256) {
+        clearCut();
+        needSnapshot = true;
+        retryLater(new RangeError("Too many replay pages. Use larger pages or a newer seed."));
+        return schedule();
       }
       if (writer.count >= limits.count || writer.bytes >= limits.bytes)
         return writer.lost("overflow");
@@ -330,7 +340,7 @@ export function attach<T, S>(
     get retain() {
       return through !== undefined || (seeded && !!order.seed);
     },
-    limits: order.limits,
+    limits: order.limits && bounded(order.limits, policy.limits),
     joined(writer, _, current) {
       work = start(writer, current);
       writer.run(work.begin);

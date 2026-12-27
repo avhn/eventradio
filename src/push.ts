@@ -1,6 +1,7 @@
 import { identifier, readHint } from "./hint.js";
 import { noop } from "./list.js";
 import { projection, source, type Projector } from "./rules.js";
+import { bounded } from "./time.js";
 import type { Limits, Projection, Source, Stop } from "./types.js";
 
 /** A push can ask the app to refresh. It contains no event data or position.
@@ -61,13 +62,14 @@ export function push(
     /** Accept only hints for this login. End the client before switching accounts. */
     readonly audience: string;
     /** Limit recent hints and pending deliveries. Defaults are 256 hints, 64 KiB and ten minutes. */
-    readonly limits?: Limits;
+    readonly limits?: Partial<Limits>;
   },
 ): Source<{
   /** Listen for operations to check with the server. */
   readonly hint: Projection<Hint, Hint>;
 }> {
-  const { audience, limits = { count: 256, bytes: 65536, ageMs: 600000 } } = options;
+  const { audience } = options;
+  const limits = bounded(options.limits, { count: 256, bytes: 65536, ageMs: 600000 });
   if (!identifier(audience))
     throw new TypeError("Push hint: Use 1 to 128 ASCII letters, digits, _ or - for the login.");
   return source(

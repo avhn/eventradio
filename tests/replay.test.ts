@@ -36,6 +36,89 @@ test("each bounded page is checked, applied while stale and released before the 
   }
 });
 
+test("a distant head cannot keep replay running without a report and backoff", async () => {
+  const feed = setupFeed({ seed });
+  const { pages, snapshots, clock, errors, current, status } = feed;
+  const head = Number.MAX_SAFE_INTEGER;
+  for (let i = 0; i < 256; i++) {
+    const end = 42 + i;
+    await pages[i]!.send({ head, end, next: "more", items: [end] });
+  }
+  expect(pages).toHaveLength(256);
+  expect(status()).toMatchObject({ phase: "recovering", freshness: "stale" });
+  expect(errors).toMatchObject([{ code: "recovery", event: "price" }]);
+  expect(String(errors[0]?.cause)).toContain("replay");
+  clock.advance(124);
+  expect(snapshots).toHaveLength(0);
+  clock.advance(1);
+  expect(snapshots[0]).toMatchObject({
+    after: 297,
+    through: head,
+    head: undefined,
+    next: undefined,
+    limits: pages[0]!.limits,
+  });
+  await snapshots[0]!.send(297);
+  clock.advance(249);
+  expect(snapshots).toHaveLength(1);
+  expect(current).toEqual([]);
+  clock.advance(1);
+  await snapshots[1]!.send(head);
+  expect(current).toEqual([head]);
+  expect(pages).toHaveLength(256);
+  feed.end();
+});
+
+test("a long history can finish on page 256 and drain new live events without delay", async () => {
+  const feed = setupFeed({ seed, count: 129 });
+  const { pages, clock, current, changes, snapshots } = feed;
+  const head = 41 + 256 * 128;
+  for (let i = 0; i < 256; i++) {
+    const end = 41 + (i + 1) * 128;
+    const items = Array.from({ length: 128 }, (_, j) => end - 127 + j);
+    if (end === head) feed.send(head + 1);
+    clock.advance(25);
+    await pages[i]!.send({ head, end, items, ...(end < head && { next: String(end) }) });
+  }
+  expect(current).toEqual([head + 1]);
+  expect(changes).toHaveLength(256 * 128 + 1);
+  expect(clock.draws()).toBe(0);
+  feed.send(head + 3);
+  await pages[256]!.send({ head: head + 3, end: head + 3, items: [head + 2, head + 3] });
+  expect(current).toEqual([head + 1, head + 3]);
+  expect(snapshots).toHaveLength(0);
+  expect(feed.errors).toEqual([]);
+  feed.end();
+});
+
+test("new gaps during catch-up share the same page limit even without continuation tokens", async () => {
+  const feed = setupFeed({ seed });
+  for (let i = 0; i < 256; i++) {
+    const head = 43 + 2 * i;
+    feed.send(head + 2);
+    await feed.pages[i]!.send({ head, end: head, items: [head - 1, head] });
+  }
+  expect(feed.pages).toHaveLength(256);
+  expect(feed.current).toEqual([]);
+  feed.clock.advance(125);
+  expect(feed.snapshots[0]).toMatchObject({ after: 553, through: 555 });
+  // A value listener can expose another gap before this snapshot becomes current.
+  feed.price.value.subscribe(() => {
+    if (feed.state()?.at === 554) feed.send(557);
+  });
+  await feed.snapshots[0]!.send(554);
+  expect(feed.current).toEqual([]);
+  expect(feed.pages).toHaveLength(256);
+  feed.clock.advance(125);
+  expect(feed.snapshots[1]).toMatchObject({ after: 555, through: 557 });
+  await feed.snapshots[1]!.send(556);
+  expect(feed.current).toEqual([557]);
+  expect(feed.changes.at(-1)).toBe(557);
+  feed.send(559);
+  expect(feed.pages[256]).toMatchObject({ after: 557, through: 559 });
+  feed.end();
+});
+
 test("a verified prefix frees capacity for input received later in the same page", async () => {
   const feed = setupFeed({ seed, count: 2, bytes: 2048 });
   feed.price.on((n) => {

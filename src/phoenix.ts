@@ -1,7 +1,7 @@
 import type { Delivery } from "./channel.js";
 import { rooms, settle } from "./rooms.js";
 import { source } from "./rules.js";
-import { object, socketLink } from "./socket-link.js";
+import { badInterval, object, socketLink } from "./socket-link.js";
 import { positive, size } from "./time.js";
 import type { Attempt, Checked, Decision, Events, Online, Sink, Source, Stop } from "./types.js";
 import type { Frame, SocketOptions, webSocket } from "./websocket.js";
@@ -14,6 +14,9 @@ export interface PhoenixOptions extends Omit<SocketOptions, "protocol" | "ping" 
   /** Join this topic for unkeyed events. The default is the event name. */
   readonly topic?: string;
   /** Send a heartbeat this often in milliseconds. Use a positive integer. The default is 25000. */
+  readonly heartbeatMs?: number;
+  /** This is the earlier name of heartbeatMs, which wins if you set both.
+   * @deprecated Use heartbeatMs, the name in every source that has this option. */
   readonly heartbeatIntervalMs?: number;
   /** Return the join payload for each new subscription, including after reconnecting.
    * For Supabase Realtime, include config and the current access_token here. Throw to retry
@@ -182,13 +185,13 @@ function session(
   options: PhoenixOptions,
   write: (frame: Frame) => void,
   registry: Registry,
+  interval: number,
 ) {
   const topics = new Map<string, Topic>();
   const gate = registry.bind(attempt, true);
   const requests = new Set<Topic>();
   const { clock, live, fail } = attempt;
   const timeout = options.answerTimeoutMs ?? 10000;
-  const interval = options.heartbeatIntervalMs ?? 25000;
   let online: Online | undefined, cancel: Stop | undefined, pending: string | undefined;
   let pulse = 0,
     next = 0;
@@ -442,7 +445,7 @@ function session(
  * and any schema and table named in the change. Listen for system messages to see database
  * subscription errors. The server can retry those while broadcasts continue.
  *
- * A heartbeat needs a matching answer within answerTimeoutMs. Set heartbeatIntervalMs
+ * A heartbeat needs a matching answer within answerTimeoutMs. Set heartbeatMs
  * to change the default interval of 25000 ms.
  * A crash retries the whole topic together. An unmatched topic or permission denial erases
  * its values and stops all its events for this login. A final system message still reaches
@@ -473,14 +476,12 @@ export function phoenix<const E extends Events>(
       owner: "owned",
       create() {
         const registry = rooms(options.topic);
+        const option = options.heartbeatMs === undefined ? "heartbeatIntervalMs" : "heartbeatMs";
+        const { [option]: interval = 25000 } = options;
         return (attempt) => {
-          if (options.heartbeatIntervalMs !== undefined && !positive(options.heartbeatIntervalMs))
-            return {
-              start: () => attempt.fail("unsupported", "Check heartbeatIntervalMs."),
-              stop() {},
-            };
+          if (!positive(interval)) return badInterval(attempt, option);
           return socketLink(attempt, endpoint, options, (write) =>
-            session(attempt, options, write, registry),
+            session(attempt, options, write, registry, interval),
           );
         };
       },

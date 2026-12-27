@@ -78,7 +78,11 @@ export interface Store<T> {
  * const open = (link: Connection) => link.phase === "open";
  */
 export interface Connection {
-  /** A planned replacement shows as rebuilding, not as an outage. */
+  /** A planned replacement shows as rebuilding, not as an outage. Waiting means that a retry is
+   * planned. Offline means that a client the app controls is down and reconnects by itself. It
+   * does not say whether the device has a network. A source shared with tabs shows where the
+   * connection of the owning tab stands. It also reads offline after the user leaves the page
+   * or the browser freezes it, until the page returns. */
   readonly phase:
     | "idle"
     | "connecting"
@@ -243,8 +247,9 @@ export interface Policy {
   readonly retryMinMs?: number;
   /** Stop doubling the retry delay here. The default is 30000. */
   readonly retryMaxMs?: number;
-  /** By default each queue allows 4096 items, 256 KiB and 5000 milliseconds. */
-  readonly limits?: Limits;
+  /** By default each queue allows 4096 items, 256 KiB and 5000 milliseconds. Set only the
+   * limits you want to change. */
+  readonly limits?: Partial<Limits>;
   /** Limit the event name and key pairs kept by this source. The default is 4096. */
   readonly maxKeys?: number;
 }
@@ -437,6 +442,21 @@ export type Decision = "now" | "refresh" | "retry" | "refused";
  * const badFrame: Failure = "decode";
  */
 export type Failure = Decision | "complete" | "decode" | "overflow" | "unsupported";
+
+/** Name this type in a function that reads credentials for several sources. Each connection
+ * attempt calls it again.
+ * @example
+ * declare function readToken(options: { fresh: boolean; signal: AbortSignal }): Promise<string>;
+ * export const token = ({ signal, refresh }: CredentialRequest) =>
+ *   readToken({ fresh: refresh, signal });
+ */
+export interface CredentialRequest {
+  /** Stop looking up credentials when this attempt ends. */
+  readonly signal: AbortSignal;
+  /** Get new credentials when this is true. The last attempt ended because the
+   * previous ones no longer worked. */
+  readonly refresh: boolean;
+}
 
 /** One attempt includes getting credentials and waiting for the server to be ready.
  * @example

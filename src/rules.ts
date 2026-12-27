@@ -1,4 +1,5 @@
 import type { Probe, Report } from "./list.js";
+import type { Settings } from "./time.js";
 import type {
   Adapter,
   Checked,
@@ -66,7 +67,7 @@ export interface Plan {
     key: string | undefined,
     report: Report,
     event: string,
-    policy: Required<Policy>,
+    policy: Settings,
     recover: (loss: boolean) => Stop,
   ) => Projector;
 }

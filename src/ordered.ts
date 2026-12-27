@@ -1,7 +1,7 @@
 import { attach } from "./recovery.js";
 import { check, compare } from "./position.js";
 import { projection } from "./rules.js";
-import { positive } from "./time.js";
+import { whole } from "./time.js";
 import type { Decoder, Limits, Projection, Safe, Scope, Valid } from "./types.js";
 
 /** Use nonnegative safe integers. A number is a sequence in epoch zero.
@@ -111,12 +111,14 @@ export type Order<T, S> = (
   readonly readSnapshot: Decoder<Snapshot<S>> & Valid<S>;
   /** Return a new state synchronously without changing either argument. */
   readonly apply: (state: NoInfer<Safe<S>>, event: Safe<T>) => NoInfer<S>;
-  /** Fetch one page of changes. Without history, a gap requests a snapshot. */
+  /** Fetch one page of changes. Without history, a gap requests a snapshot.
+   * If 256 pages do not close all known gaps, the channel backs off and requests a snapshot. */
   readonly replay?: (request: Recovery) => Promise<Replay>;
   /** Restore a validated pair for this login and key. It stays stale until checked. */
   readonly seed?: (key: string | undefined) => Snapshot<NoInfer<S>> | undefined;
-  /** Override the source limits for this channel, including pending recovery work. */
-  readonly limits?: Limits;
+  /** Override some or all of the source limits for this channel, including pending recovery
+   * work. */
+  readonly limits?: Partial<Limits>;
 };
 
 /** Share one ordered stream across listeners. Dense and linked streams publish changes
@@ -168,9 +170,10 @@ export function ordered<T, S>(
     callback("apply");
     for (const name of ["bytes", "seed", "replay"] as const)
       if (options[name] !== undefined) callback(name);
-    const { limits } = options;
-    if (limits && ![limits.count, limits.bytes, limits.ageMs].every(positive))
-      throw new RangeError("Ordered events: Set positive integer limits.");
+    const { count = 1, bytes = 1, ageMs = 1 } = options.limits ?? {};
+    whole("ordered", "limits.count", count);
+    whole("ordered", "limits.bytes", bytes);
+    whole("ordered", "limits.ageMs", ageMs);
   }
   return projection({
     decode: options.decode,

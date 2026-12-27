@@ -3,9 +3,18 @@ import type { Host } from "./channel.js";
 import { noop } from "./list.js";
 import { protocol, type Packet } from "./protocol.js";
 import { source } from "./rules.js";
-import { object, socketLink } from "./socket-link.js";
+import { badInterval, object, socketLink } from "./socket-link.js";
 import { positive, size } from "./time.js";
-import type { Attempt, Checked, Events, Policy, Route, Source, Stop } from "./types.js";
+import type {
+  Attempt,
+  Checked,
+  CredentialRequest,
+  Events,
+  Policy,
+  Route,
+  Source,
+  Stop,
+} from "./types.js";
 import type { Frame, SocketOptions } from "./websocket.js";
 
 /** Call a hub method with positional arguments.
@@ -29,10 +38,9 @@ export interface HubCall {
 export interface SignalROptions
   extends Omit<Policy, "answerTimeoutMs">, Pick<SocketOptions, "make" | "close"> {
   /** Supply a short-lived token for the access_token query parameter on every attempt.
-   * Use a secure URL and keep query strings out of logs. Return null to refuse the connection. */
-  readonly accessToken?: (
-    request: Pick<Attempt, "signal" | "refresh">,
-  ) => string | null | PromiseLike<string | null>;
+   * Use a secure URL and keep query strings out of logs. Return null to refuse the connection.
+   * Any string is sent as a token. */
+  readonly accessToken?: (request: CredentialRequest) => string | null | PromiseLike<string | null>;
   /** Call a method and wait for its completion. Values that the hub sends before that are
    * kept in order and delivered after it. A completion with an error refuses only this
    * channel. Return nothing for unsolicited broadcasts. */
@@ -45,7 +53,10 @@ export interface SignalROptions
   /** Call this method to leave a group. A new join for the same channel waits for its
    * completion. Without it, leaving a group reconnects. Streams always send a cancellation. */
   readonly leave?: (route: Route) => HubCall | undefined;
-  /** Send a ping this often in milliseconds. The default is 15000. */
+  /** Send a ping this often in milliseconds. Use a positive integer. The default is 15000. */
+  readonly heartbeatMs?: number;
+  /** This is the earlier name of heartbeatMs, which wins if you set both.
+   * @deprecated Use heartbeatMs, the name in every source that has this option. */
   readonly keepAliveMs?: number;
 }
 
@@ -71,6 +82,7 @@ function hub(
   attempt: Attempt,
   events: Events,
   options: SignalROptions,
+  everyMs: number,
   write: (frame: Frame) => void,
 ) {
   const { fail, limits, live, clock, gate } = attempt as Attempt & {
@@ -196,7 +208,7 @@ function hub(
         return [encode({ protocol: "json", version: 1 })];
       },
       heartbeat: {
-        everyMs: options.keepAliveMs ?? 15000,
+        everyMs,
         frame: () => encode({ type: 6 }),
       },
       confirms: true,
@@ -318,11 +330,14 @@ export function signalR<const E extends Events>(
 ): Source<E> {
   const { accessToken } = options;
   function connect(attempt: Attempt) {
+    const option = options.heartbeatMs === undefined ? "keepAliveMs" : "heartbeatMs";
+    const everyMs = options[option] ?? 15000;
+    if (!positive(everyMs)) return badInterval(attempt, option);
     // An injected wire can supply its own base for a relative hub address.
     const target = options.make ? url : (socketAddress(url) ?? url);
     const address = target.replace(/^http(?=s?:)/i, "ws");
     const endpoint = accessToken
-      ? async (request: Pick<Attempt, "signal" | "refresh">) => {
+      ? async (request: CredentialRequest) => {
           const token = await accessToken(request);
           if (!attempt.live() || token === null) return "refused" as const;
           const url = address.replace(/\?[^#]*|(?=#|$)/, (query) => {
@@ -333,7 +348,9 @@ export function signalR<const E extends Events>(
           return { url };
         }
       : address;
-    return socketLink(attempt, endpoint, options, (write) => hub(attempt, events, options, write));
+    return socketLink(attempt, endpoint, options, (write) =>
+      hub(attempt, events, options, everyMs, write),
+    );
   }
   return source({ owner: "owned", create: () => connect }, events, {
     silenceMs: 30000,

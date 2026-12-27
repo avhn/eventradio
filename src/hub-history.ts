@@ -1,7 +1,7 @@
 import { address, bytes, encode, fits, record } from "./hub-wire.js";
 import { noop, thenable } from "./list.js";
 import { natural, retention, type HistoryOptions, type ServerPosition } from "./server-history.js";
-import { positive } from "./time.js";
+import { whole } from "./time.js";
 import type { Clock } from "./types.js";
 
 /** Give the reader a snapshot, a page of changes or an explicit loss of history.
@@ -90,8 +90,10 @@ export function memory(options: HubMemory, clock: Clock): HubStore {
   const { channels = 1024, pageSize = 64, reduce } = options;
   const { at, bytes: limit, createLog } = retention(clock, options);
   const initial = encode("history", options.initial ?? null);
-  if (!positive(channels) || !positive(pageSize) || !fits(initial, limit))
-    throw new RangeError("server.history: Check the initial state and limits.");
+  whole("history", "channels", channels);
+  whole("history", "pageSize", pageSize);
+  if (!fits(initial, limit))
+    throw new RangeError("history: Raise bytes or use a smaller initial state.");
   const empty = { changes: createLog<string>(), state: initial };
   const logs = new Map<string, typeof empty>();
   return {
@@ -101,8 +103,10 @@ export function memory(options: HubMemory, clock: Clock): HubStore {
       // A reducer can publish to this or another channel. Check capacity on both sides.
       function current() {
         const log = logs.get(name);
-        if ((!log && logs.size >= channels) || length > limit)
-          throw new RangeError(`server.${event}: Check the history limits.`);
+        if (!log && logs.size >= channels)
+          throw new RangeError(`server.${event}: Raise history.channels or use fewer keys.`);
+        if (length > limit)
+          throw new RangeError(`server.${event}: Raise history.bytes or publish fewer bytes.`);
         return log;
       }
       const existing = current();
@@ -114,8 +118,12 @@ export function memory(options: HubMemory, clock: Clock): HubStore {
           throw new TypeError(`server.${event}: Use a synchronous reducer.`);
         }
         state = encode(event, value);
-        if (!fits(state, limit) || current() !== existing)
-          throw new RangeError(`server.${event}: Check the reducer and snapshot size.`);
+        if (!fits(state, limit))
+          throw new RangeError(
+            `server.${event}: Raise history.bytes or reduce to a smaller state.`,
+          );
+        if (current() !== existing)
+          throw new RangeError(`server.${event}: Publish outside the reducer.`);
       }
       const changes = existing?.changes ?? createLog<string>();
       const position = changes.append(event, json, length);

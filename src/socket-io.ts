@@ -1,7 +1,16 @@
 import { protocol, type Protocol } from "./protocol.js";
 import { source, type InputEvents } from "./rules.js";
 import { size } from "./time.js";
-import type { Adapter, Attempt, Checked, Decision, Policy, Source, Stop } from "./types.js";
+import type {
+  Adapter,
+  Attempt,
+  Checked,
+  CredentialRequest,
+  Decision,
+  Policy,
+  Source,
+  Stop,
+} from "./types.js";
 
 /** Keep the event name and all its arguments in one frame.
  * @example
@@ -234,13 +243,7 @@ function connection(
  */
 export function socketIO<const E extends InputEvents>(
   endpoint:
-    | Socket
-    | ((request: {
-        /** Stop looking up credentials when the attempt ends. */
-        readonly signal: AbortSignal;
-        /** Refresh the credentials before making this socket. */
-        readonly refresh: boolean;
-      }) => Socket | "refused" | PromiseLike<Socket | "refused">),
+    Socket | ((request: CredentialRequest) => Socket | "refused" | PromiseLike<Socket | "refused">),
   events: Checked<E>,
   options: SocketIOOptions = {},
 ): Source<E> {

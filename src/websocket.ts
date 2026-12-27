@@ -2,7 +2,15 @@ import { protocol, type Packet, type Protocol } from "./protocol.js";
 import { source, type InputEvents } from "./rules.js";
 import { socketLink } from "./socket-link.js";
 import { positive } from "./time.js";
-import type { Adapter, Checked, Decision, Policy, Source, Stop } from "./types.js";
+import type {
+  Adapter,
+  Checked,
+  CredentialRequest,
+  Decision,
+  Policy,
+  Source,
+  Stop,
+} from "./types.js";
 
 export type { Packet, Protocol } from "./protocol.js";
 
@@ -120,12 +128,9 @@ export const channels: Protocol<Frame> = {
 export function webSocket<const E extends InputEvents>(
   endpoint:
     | string
-    | ((request: {
-        /** Stop looking up credentials when this attempt ends. */
-        readonly signal: AbortSignal;
-        /** Refresh the credential before opening this connection. */
-        readonly refresh: boolean;
-      }) => SocketPlan | "refused" | PromiseLike<SocketPlan | "refused">),
+    | ((
+        request: CredentialRequest,
+      ) => SocketPlan | "refused" | PromiseLike<SocketPlan | "refused">),
   events: Checked<E>,
   options: SocketOptions = {},
 ): Source<E> {

@@ -1,11 +1,12 @@
 import { thenable } from "./list.js";
 import { protocol, type Packet } from "./protocol.js";
 import { keyed, source } from "./rules.js";
-import { object, socketLink } from "./socket-link.js";
+import { badInterval, object, socketLink } from "./socket-link.js";
 import { entries } from "./source.js";
 import { positive, size } from "./time.js";
 import type {
   Attempt,
+  CredentialRequest,
   Checked,
   Decision,
   Decoder,
@@ -129,7 +130,7 @@ export function subscription<Q extends string | Document>(
 export interface GraphQLOptions extends Omit<SocketOptions, "protocol" | "ping" | "close"> {
   /** Provide the connection_init payload on each attempt. Return "refused" to stop. */
   readonly connectionParams?: (
-    request: Pick<Attempt, "signal" | "refresh">,
+    request: CredentialRequest,
   ) => Fields | "refused" | PromiseLike<Fields | "refused">;
   /** Return nothing to keep the default for this code. A missing code or 1006 always retries. */
   readonly close?: (code: number) => Decision | undefined;
@@ -252,6 +253,8 @@ function subscriptions(
 }
 
 function connect(attempt: Attempt, url: string, events: Operations, options: GraphQLOptions) {
+  if (options.heartbeatMs !== undefined && !positive(options.heartbeatMs))
+    return badInterval(attempt, "heartbeatMs");
   let closeCode = 1000;
   const connection: Attempt = {
     ...attempt,

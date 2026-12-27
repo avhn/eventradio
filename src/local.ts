@@ -12,7 +12,7 @@ import type { Checked, Limits, Payload, Source } from "./types.js";
  */
 export function local<const E extends Readonly<Record<string, InputRule>>>(
   events: Checked<E>,
-  limits?: Limits,
+  limits?: Partial<Limits>,
 ): {
   /** Add this source to one client. Create a new input for the next login. */
   readonly source: Source<E>;

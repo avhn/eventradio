@@ -1,4 +1,4 @@
-import { positive } from "./time.js";
+import { positive, whole } from "./time.js";
 import type { Clock, Events, Payload } from "./types.js";
 
 /** Identify one change in a channel or stream. Both numbers are nonnegative safe integers.
@@ -48,8 +48,10 @@ export function natural(value: unknown): value is number {
 // Check the policy once, even if no channel has published yet.
 export function retention(clock: Clock, options?: HistoryOptions) {
   const { epoch, count = 256, bytes = 262144, ageMs = 300000 } = options ?? { epoch: clock.now() };
-  if (!natural(epoch) || ![count, bytes, ageMs].every(positive))
-    throw new RangeError("server.history: Check the epoch and limits.");
+  if (!natural(epoch)) throw new RangeError("history: Set epoch to zero or a positive integer.");
+  whole("history", "count", count);
+  whole("history", "bytes", bytes);
+  whole("history", "ageMs", ageMs);
   const at = (seq: number) => ({ epoch, seq });
 
   function createLog<T>() {
@@ -64,7 +66,7 @@ export function retention(clock: Clock, options?: HistoryOptions) {
       head: () => at(seq),
       append(event: string, value: T, size: number) {
         if (!positive(seq + 1) || size > bytes)
-          throw new RangeError(`server.${event}: Check the sequence and byte limit.`);
+          throw new RangeError(`server.${event}: Raise history.bytes or publish fewer bytes.`);
         if (options) {
           const now = clock.now();
           const until = now + ageMs;
