@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+- Fixed: options that a class defines as getters or methods now count in every source. Before, `signalR`, `fromWorker`, `tabs`, `pusher` and `graphql` ignored some of them, such as an inherited `maxKeys` or `make`. In every socket source, `make` and `ping` can now use `this`.
+- Fixed: when the only listener of a SignalR channel is replaced after the connection opens but before the channel joins, the new one no longer gets events that arrived in the same frame as the handshake, even if you also watch the channel's status. With `fromWorker`, or while several tabs share the connection, it can still get them.
+- Existing code needs no change.
+
 ## 1.0.0
 
 - The public API is stable. You can upgrade within 1.x without rewriting code that uses it. [Compatibility](docs/compatibility.md) lists what needs a major version, which names are deprecated and what CI runs on.
