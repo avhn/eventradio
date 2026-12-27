@@ -147,7 +147,19 @@ export function record<E extends Events>(
     const now = clock.now();
     ms += Math.max(0, now - last);
     while (rows.size && (now < last || ms - rows.get(first)!.ms >= ageMs)) discard();
+    if (now < last) first++; // Retire unfinished rows too.
     last = now;
+  }
+  function insert(index: number, at: number, text: string) {
+    if (index < first || ms - at >= ageMs) {
+      evicted++;
+      return;
+    }
+    // Only inputs nested in redaction or encoding can already occupy this slot.
+    for (let i = first + rows.size; i > index; i--) rows.set(i, rows.get(i - 1)!);
+    rows.set(index, { ms: at, text });
+    used += text.length * 3;
+    while (rows.size > count || used > bytes) discard();
   }
   return {
     source: intercept(source, (scope) => {
@@ -156,6 +168,8 @@ export function record<E extends Events>(
       return (_, { event, key, signal }) =>
         ({ data, send }) => {
           expire();
+          const at = ms,
+            index = first + rows.size;
           try {
             const safe = redact({ event, ...(key !== undefined && { key }), data });
             // Do not probe an untrusted record for a then property. It might be a getter.
@@ -163,10 +177,9 @@ export function record<E extends Events>(
               safe.catch(noop);
               evicted++;
             } else if (safe !== undefined && !signal.aborted) {
-              const text = encode(safe, ms, bytes);
-              used += text.length * 3;
-              while (rows.size >= count || used > bytes) discard();
-              rows.set(first + rows.size, { ms, text });
+              const text = encode(safe, at, bytes);
+              if (signal.aborted) return;
+              insert(index, at, text);
             }
           } catch {
             evicted++;

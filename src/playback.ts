@@ -16,7 +16,7 @@ function check(recording: unknown) {
     )
       throw new TypeError();
     const count = rows.length;
-    if (count > maximum.count) throw new RangeError();
+    if (!Number.isSafeInteger(count) || count < 0 || count > maximum.count) throw new RangeError();
     const result: { ms: number; text: string }[] = [];
     let last = 0,
       bytes = maximum.bytes;
@@ -61,13 +61,14 @@ export function replay(recording: unknown, events?: Events): Source<Events> {
     {
       owner: "borrowed",
       create({ clock }) {
-        const start = clock.now();
+        let opened: number | undefined;
         const bus = input();
         // Only the simulated clock gives a playback task lower priority than a timer.
         const time: Clock & { "eventradio.v1.play"?: Clock["after"] } = clock;
         const after = time["eventradio.v1.play"] ?? clock.after.bind(clock);
         let index = 0;
         return (attempt) => {
+          let start: number;
           let cancel: Stop | undefined;
           function schedule() {
             const row = rows[index];
@@ -84,7 +85,10 @@ export function replay(recording: unknown, events?: Events): Source<Events> {
           }
           return {
             start() {
-              while (rows[index] && rows[index]!.ms < clock.now() - start) index++;
+              const now = clock.now();
+              opened ??= now;
+              start = opened;
+              while (rows[index] && rows[index]!.ms < now - start) index++;
               attempt.ready((sink) => {
                 const leave = bus.join(sink);
                 sink.joined();

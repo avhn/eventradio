@@ -93,6 +93,30 @@ test("invalid probabilities, times, seeds and log bounds fail before the produce
   expect(wire.starts).toBe(0);
 });
 
+test("null fault probabilities and bounds are not omitted options", () => {
+  const wire = testSource({ n: Number });
+  for (const patch of [{ drop: null }, { history: null }, { delayMs: null }])
+    expect(() => faults(wire.source, { seed: 1, ...patch } as never)).toThrow(RangeError);
+});
+
+test("a fault log uses exactly the validated history limit", () => {
+  const wire = testSource({ n: Number });
+  let reads = 0;
+  const noisy = faults(wire.source, {
+    seed: 1,
+    drop: 1,
+    get history() {
+      return ++reads === 1 ? 1 : Infinity;
+    },
+  });
+  const live = createClient({ feed: noisy.source }, setup());
+  live.events.feed.n.on(() => {});
+  wire.at(0).open();
+  for (const n of [1, 2, 3]) wire.emit("n", n);
+  expect(noisy.read()).toEqual([{ n: 3, event: "n", action: "drop" }]);
+  live.end();
+});
+
 test("reordering is local to a join, times out, and never logs a key or value", () => {
   const time = setup();
   const wire = testSource({ post: keyed(String) });
@@ -278,6 +302,29 @@ test("each delay releases its bytes and an unmeasured object costs 1024 bytes", 
   expect(time.clock.pending()).toBe(0);
 });
 
+test("ending during size estimation leaves no delayed input behind", () => {
+  const time = setup();
+  const wire = testSource({ n: Number });
+  const noisy = faults(wire.source, { seed: 1, delay: 1 });
+  const live = createClient({ feed: noisy.source }, time);
+  live.events.feed.n.on(() => {});
+  wire.at(0).open();
+  wire.raw(
+    "n",
+    new Proxy(
+      {},
+      {
+        has() {
+          live.end();
+          return false;
+        },
+      },
+    ),
+  );
+  expect(live.events.feed.n.status.getSnapshot().phase).toBe("ended");
+  expect(time.clock.pending()).toBe(0);
+});
+
 test("a swap checks its held input's age again after the other listener runs", () => {
   const time = setup();
   const bus = local({ n: Number }, { count: 2, bytes: 2048, ageMs: 10 });
@@ -343,6 +390,21 @@ test("a real WebSocket adapter preserves the deadline of a delayed early message
   expect(time.errors.map((p) => p.code)).toEqual(["overflow"]);
   expect(socket.closes).toBe(1);
   live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
+test("a store sample can be recorded before the fault plan drops it", () => {
+  const time = setup();
+  const store = fromStore({ getSnapshot: () => 1, subscribe: () => () => {} });
+  const tape = record(store, { redact: (row) => row });
+  const noisy = faults(tape.source, { seed: 1, drop: 1 });
+  const live = createClient({ feed: noisy.source }, time);
+  const seen: number[] = [];
+  live.events.feed.update.on((n) => seen.push(n));
+  live.end();
+  expect(tape.read().rows).toEqual([{ ms: 0, event: "update", data: 1 }]);
+  expect(noisy.read()).toEqual([{ n: 1, event: "update", action: "drop" }]);
+  expect(seen).toEqual([]);
   expect(time.clock.pending()).toBe(0);
 });
 

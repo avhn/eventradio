@@ -43,27 +43,29 @@ export interface Fault {
 
 function choose(plan: FaultPlan) {
   const actions = ["drop", "repeat", "delay", "reorder", "corrupt", "cut"] as const;
-  const fallback = actions.every((action) => plan[action] === undefined) ? 0.05 : 0;
+  const chances = actions.map((action) => plan[action]);
+  const fallback = chances.every((chance) => chance === undefined) ? 0.05 : 0;
   let total = 0;
-  const thresholds = actions.map((action) => {
-    const chance = plan[action] ?? fallback;
+  const thresholds = chances.map((chance = fallback) => {
     if (!Number.isFinite(chance) || chance < 0 || (total += chance) > 1)
       throw new RangeError(
         "Check the fault probabilities. Use nonnegative numbers with a total of at most one.",
       );
     return total;
   });
-  let state = plan.seed;
-  if (state !== state >>> 0 || !positive(plan.history ?? 512) || !positive(plan.delayMs ?? 25))
+  const { seed, history = 512, delayMs = 25 } = plan;
+  if (seed !== seed >>> 0 || !positive(history) || !positive(delayMs))
     throw new RangeError(
       "Check the fault plan. Use a 32-bit unsigned seed and positive integers for history and delayMs.",
     );
   // Keep the fault stream independent of the client's retry jitter.
-  return () => {
+  let state = seed;
+  function next() {
     state = (1664525 * state + 1013904223) >>> 0;
     const sample = state / 2 ** 32;
     return actions[thresholds.findIndex((limit) => sample < limit)];
-  };
+  }
+  return { next, delayMs, history };
 }
 
 interface Held {
@@ -105,6 +107,7 @@ function inject(
   }
   function wait(input: Input, now: number, reorder: boolean) {
     const bytes = input.bytes ?? size(input.data);
+    if (signal.aborted) return;
     if (!positive(bytes) || pending.size >= limits.count || used + bytes > limits.bytes)
       return fail("overflow");
     const due = now + delayMs;
@@ -178,8 +181,7 @@ export function faults<E extends Events>(
   /** Read the retained decisions in order without clearing them. */
   readonly read: () => readonly Fault[];
 } {
-  const next = choose(plan);
-  const { delayMs = 25, history = 512 } = plan;
+  const { next, delayMs, history } = choose(plan);
   const log: Fault[] = [];
   let n = 0;
   return {

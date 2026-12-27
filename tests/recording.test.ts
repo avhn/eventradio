@@ -101,6 +101,95 @@ test("ending inside the redactor prevents the write, delivery and further redact
   expect(clock.pending()).toBe(0);
 });
 
+test("ending while inspecting redacted data cannot append to the finished recording", () => {
+  const wire = testSource({ n: Number });
+  const tape = record(wire.source, {
+    redact({ event }) {
+      const data = new Proxy(
+        {},
+        {
+          ownKeys() {
+            live.end();
+            return [];
+          },
+        },
+      );
+      return { event, data };
+    },
+  });
+  const live = createClient({ feed: tape.source }, setup());
+  live.events.feed.n.on(() => {});
+  wire.at(0).open();
+  wire.emit("n", 1);
+  expect(live.events.feed.n.status.getSnapshot().phase).toBe("ended");
+  expect(tape.read()).toEqual({ version: 1, evicted: 0, rows: [] });
+});
+
+test("inputs nested in recording inspection keep their arrival times and order", () => {
+  for (const gap of [0, 1]) {
+    const clock = fakeClock();
+    const wire = testSource({ n: Number });
+    const tape = record(wire.source, {
+      limits: { ageMs: 10 },
+      redact({ event, data }) {
+        if (data !== 1) return { event, data };
+        return {
+          event,
+          data: new Proxy(
+            { n: 1 },
+            {
+              ownKeys() {
+                clock.advance(gap);
+                wire.emit("n", 2);
+                return ["n"];
+              },
+            },
+          ),
+        };
+      },
+    });
+    const live = createClient({ feed: tape.source }, { clock });
+    live.events.feed.n.on(() => {});
+    wire.at(0).open();
+    wire.emit("n", 1);
+    live.end();
+    expect(clock.pending()).toBe(0);
+    const saved = tape.read();
+    expect(saved.evicted).toBe(0);
+    expect(saved.rows).toEqual([
+      { ms: 0, event: "n", data: { n: 1 } },
+      { ms: gap, event: "n", data: 2 },
+    ]);
+    expect(() => replay(saved)).not.toThrow();
+    clock.advance(10 - gap);
+    expect(tape.read().rows.map((row) => row.data)).toEqual(gap ? [2] : []);
+  }
+});
+
+test("a nested input can evict the row still being redacted", () => {
+  for (const rollback of [false, true]) {
+    const clock = fakeClock();
+    const wire = testSource({ n: Number });
+    const tape = record(wire.source, {
+      limits: { count: rollback ? 2 : 1 },
+      redact(input) {
+        if (input.data === 1) {
+          if (rollback) clock.jump(-1);
+          wire.emit("n", 2);
+        }
+        return input;
+      },
+    });
+    const live = createClient({ feed: tape.source }, { clock });
+    live.events.feed.n.on(() => {});
+    wire.at(0).open();
+    wire.emit("n", 1);
+    live.end();
+    expect(tape.read()).toEqual({ version: 1, evicted: 1, rows: [{ ms: 0, event: "n", data: 2 }] });
+    expect(clock.pending()).toBe(0);
+  }
+});
+
 test("a missing redactor fails closed and non-JSON input cannot trigger serialization hooks", () => {
   const bus = local({ n: () => 1 });
   // @ts-expect-error A recording always needs an explicit redactor.
@@ -328,6 +417,7 @@ test("replay rejects malformed versions, routes, JSON and time before starting",
     { ...tape, evicted: 0.5 },
     { ...tape, evicted: 2 ** 53 },
     { ...tape, rows: [row, { ...row, ms: 0 }] },
+    { ...tape, rows: new Proxy([row], { get: () => NaN }) },
     ...[
       { ms: NaN },
       { ms: -1 },
@@ -472,6 +562,25 @@ test("recording captures existing joins even when their last listener has stoppe
     rows: [3, 4].map((data) => ({ ms: 0, event: "level", data })),
   });
   live.end();
+});
+
+test("time spent opening playback cannot skip a recording's first row at zero", () => {
+  const time = fakeClock();
+  const clock = {
+    ...time,
+    now() {
+      time.jump(1);
+      return time.now();
+    },
+  };
+  const feed = replay({ version: 1, evicted: 0, rows: [{ ms: 0, event: "n", data: 1 }] });
+  const live = createClient({ feed }, { clock });
+  const seen: unknown[] = [];
+  live.events.feed.input.on(({ data }) => seen.push(data));
+  time.advance(0);
+  expect(seen).toEqual([1]);
+  live.end();
+  expect(time.pending()).toBe(0);
 });
 
 test("playback time starts when a paused first subscription can open the source", () => {
