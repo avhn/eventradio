@@ -48,10 +48,10 @@ export function isSample(item: Item): item is Sample {
 }
 
 // Even a short view retains its entire backing buffer. A decoder may also expand text.
-function retained([, value, charge, , decoded]: Sample) {
+function retained(value: unknown, decoded: boolean | null) {
   if (ArrayBuffer.isView(value)) return value.buffer.byteLength;
   if (buffer(value) || (decoded && typeof value === "string")) return size(value);
-  return charge;
+  return 0;
 }
 
 // Allow setup and a pair of membership replies per route outside the data allowance.
@@ -93,14 +93,16 @@ function validControl(item: Control, issued: number) {
     case "refuse":
       return item.length === 3 && ticket(item[1]);
     case "commit":
-      return (
-        (item.length === 4 || (item.length === 5 && Number.isFinite(item[4]))) &&
-        ["active", "retry", "loss", "decode", "refused", "ended"].includes(item[2]) &&
-        Array.isArray(item[1]) &&
-        item[1].length > 0 &&
-        item[1].length <= issued &&
-        item[1].every(ticket)
-      );
+      if (
+        !(item.length === 4 || (item.length === 5 && Number.isFinite(item[4]))) ||
+        !["active", "retry", "loss", "decode", "refused", "ended"].includes(item[2]) ||
+        !Array.isArray(item[1]) ||
+        !item[1].length ||
+        item[1].length > issued
+      )
+        return false;
+      for (const id of item[1]) if (!ticket(id)) return false;
+      return true;
     case "prepare":
     case "joined":
     case "lost":
@@ -116,7 +118,7 @@ function validControl(item: Control, issued: number) {
  * @example
  * const due = inspect(["beat"], { count: 1, bytes: 100, ageMs: 5000 }, 1);
  */
-export function inspect(message: Reply, limits: Limits, issued: number) {
+export function inspect(message: Reply, limits: Limits, issued: number, online?: boolean) {
   if (!Array.isArray(message)) return "decode";
   if (message[0] === "fail") {
     const reasons: Failure[] = [
@@ -131,7 +133,10 @@ export function inspect(message: Reply, limits: Limits, issued: number) {
     ];
     return message.length === 3 && reasons.includes(message[1]) ? Infinity : "decode";
   }
-  if (message[0] !== "batch") return validControl(message, issued) ? Infinity : "decode";
+  if (message[0] !== "batch")
+    return !(online && message[0] === "ready") && validControl(message, issued)
+      ? Infinity
+      : "decode";
   const items = message[1];
   if (!Array.isArray(items) || !items.length || message.length !== 2) return "decode";
   let count = 0,
@@ -143,6 +148,10 @@ export function inspect(message: Reply, limits: Limits, issued: number) {
     if (!Array.isArray(item)) return "decode";
     if (!isSample(item)) {
       if (!validControl(item, issued) || ++controls > controlLimit(limits, issued)) return "decode";
+      if (item[0] === "ready") {
+        if (online) return "decode";
+        online = true;
+      } else if (item[0] === "down") online = false;
       continue;
     }
     const [id, , charge, deadline, decoded, , terminal] = item;
@@ -157,13 +166,14 @@ export function inspect(message: Reply, limits: Limits, issued: number) {
         return "decode";
     } else if (item.length !== 5 && item.length !== 6) return "decode";
     if (
+      online === false ||
       !positive(id) ||
       id > issued ||
       !positive(charge) ||
       !Number.isFinite(deadline) ||
       (typeof decoded !== "boolean" &&
         !(decoded === null && item.length === 6 && item[1] == null)) ||
-      retained(item) > charge
+      retained(item[1], decoded) > charge
     )
       return "decode";
     if (++count > limits.count || (bytes += charge) > limits.bytes) return "overflow";
@@ -189,6 +199,7 @@ export function batch(
   type Receipt = { count: number; bytes: number; controls: number; due: number; beat: boolean };
   const sent: Receipt[] = [];
   let pending: Item[] = [];
+  let reservations: number[] | undefined;
   let count = 0,
     bytes = 0,
     controls = 0,
@@ -216,6 +227,7 @@ export function batch(
     const items = pending,
       charge = current;
     pending = [];
+    reservations = undefined;
     current = receipt();
     if (clock.now() >= charge.due) {
       // A queued refusal or minimum still counts even when no sample is usable.
@@ -246,10 +258,11 @@ export function batch(
     const terminal = result?.terminal;
     const now = clock.now();
     const until = Math.min(now + limits.ageMs, deadline);
+    const input = decode && !decoded ? Math.max(charge, retained(raw, false)) : charge;
     if (
       !positive(charge) ||
       ++count > limits.count ||
-      (bytes += charge) > limits.bytes ||
+      (bytes += input) > limits.bytes ||
       now >= until ||
       expired(now)
     ) {
@@ -259,11 +272,13 @@ export function batch(
     }
     current.due = Math.min(current.due, until);
     current.count++;
-    current.bytes += charge;
+    current.bytes += input;
     // Reserve the position before calling user code. Only the outer receive drains
     // nested arrivals, so a decoder cannot overtake itself or grow the stack.
     let index = pending.length;
     if (!index) queueMicrotask(flush);
+    // A short view needs its full buffer only until the decoder replaces it.
+    if (input > charge) (reservations ??= [])[index] = input;
     // A final diagnostic is charged and decoded as input but belongs to the refusal.
     const item: Sample = [id, raw, charge, until, decoded];
     if (terminal) item[6] = terminal;
@@ -285,13 +300,14 @@ export function batch(
             sample[4] = true;
           } catch (cause) {
             sample[1] = cause;
-            continue;
           }
         }
-        const extra = Math.max(0, retained(sample) - sample[2]);
-        if ((bytes += extra) > limits.bytes) return overflow();
-        current.bytes += extra;
-        sample[2] += extra;
+        // The decoder's failure crosses the same port as a successful result.
+        const kept = Math.max(sample[2], retained(sample[1], !!decode || sample[4]));
+        const change = kept - (reservations?.[index] ?? sample[2]);
+        if ((bytes += change) > limits.bytes) return overflow();
+        current.bytes += change;
+        sample[2] = kept;
       }
     } finally {
       decoding = false;
@@ -335,6 +351,7 @@ export function batch(
     },
     clear() {
       pending.length = sent.length = 0;
+      reservations = undefined;
       cancel?.();
     },
   };

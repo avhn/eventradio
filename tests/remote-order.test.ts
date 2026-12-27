@@ -11,6 +11,7 @@ import {
 } from "eventradio";
 import { testSource } from "eventradio/testing";
 import { webSocket } from "eventradio/websocket";
+import type { Delivery } from "../src/channel.js";
 import { host, remote } from "../src/remote.js";
 import { setup } from "./helper.js";
 import { network } from "./wire.js";
@@ -176,6 +177,39 @@ for (const decision of ["refused", "minimum", "dead host"] as const) {
   });
 }
 
+for (const owner of ["borrowed", "owned"] as const) {
+  test(`a remote ${owner} adapter has the same Online.expect policy as a local one`, async () => {
+    const feed = source(
+      {
+        owner,
+        create: () => (attempt) => ({
+          start() {
+            const online = attempt.ready((sink) => {
+              sink.joined();
+              return () => {};
+            });
+            online.expect(20);
+          },
+          stop() {},
+        }),
+      },
+      { count: Number },
+    );
+    const r = delayed(feed);
+    try {
+      r.events.count.on(() => {});
+      const { page, server } = await r.start();
+      page.drain();
+      server.drain();
+      r.clock.advance(20);
+      expect(r.status().phase).toBe(owner === "borrowed" ? "open" : "waiting");
+      expect(r.errors.map((error) => error.code)).toEqual(owner === "borrowed" ? [] : ["timeout"]);
+    } finally {
+      r.end();
+    }
+  });
+}
+
 test("a pending join behind the opening snapshot breaks coverage and reacquires every route", async () => {
   const { make, sockets } = network();
   const r = delayed(
@@ -215,6 +249,26 @@ test("a pending join behind the opening snapshot breaks coverage and reacquires 
     next.page.drain();
     expect(r.events.a.value.getSnapshot()).toBe(1);
     expect(r.events.b.value.getSnapshot()).toBe(2);
+  } finally {
+    r.end();
+  }
+});
+
+test("a refusal after a missed opening snapshot survives earlier in-flight samples", async () => {
+  const wire = testSource({ price: Number, other: Number });
+  const r = delayed(wire.source);
+  try {
+    r.events.price.on(() => {});
+    const { page } = await r.start();
+    const peer = wire.at(0);
+    peer.open();
+    r.events.other.on(() => {});
+    peer.joins[0]!.receive(4, 1);
+    await Promise.resolve();
+    peer.fail("refused");
+    page.drain();
+    expect(r.events.price.value.getSnapshot()).toBeUndefined();
+    expect(r.status().phase).toBe("refused");
   } finally {
     r.end();
   }
@@ -383,14 +437,15 @@ test("a frozen reader cannot accumulate unbounded repeated control replies", asy
   }
 });
 
-for (const field of ["count", "bytes", "age"] as const) {
+for (const field of ["count", "bytes", "view", "age"] as const) {
   test(`nested worker input cannot bypass the in-flight ${field} limit`, async () => {
     const wire = testSource({ item: Number }, { policy: { limits } });
     const decoded: number[] = [];
     const r = delayed(wire.source, (_, raw) => {
       const n = Number(raw);
       decoded.push(n);
-      wire.at(0).joins[0]!.receive(n + 1, field === "bytes" ? limits.bytes : 1);
+      const next = field === "view" ? new Uint8Array(limits.bytes).subarray(0, 1) : n + 1;
+      wire.at(0).joins[0]!.receive(next, field === "bytes" ? limits.bytes : 1);
       if (field === "age") r.clock.jump(limits.ageMs);
       return n;
     });
@@ -413,6 +468,151 @@ for (const field of ["count", "bytes", "age"] as const) {
     }
   });
 }
+
+test("a worker charges a short view's full buffer only while its decoder retains it", async () => {
+  const decode = (raw: unknown) => {
+    const view = raw as Uint8Array;
+    return view[0] === 1 ? view.slice() : view;
+  };
+  const wire = testSource({ item: decode }, { policy: { limits: { ...limits, bytes: 16 } } });
+  const r = delayed(wire.source, (_, raw) => decode(raw));
+  try {
+    const seen: number[] = [];
+    r.events.item.on((value) => seen.push(value[0]!));
+    const { page, server } = await r.start();
+    const peer = wire.at(0);
+    peer.open();
+    page.drain();
+    server.drain();
+    const sink = peer.joins[0]!;
+    sink.receive(new Uint8Array(16).fill(1).subarray(0, 1));
+    sink.receive(new Uint8Array([2]));
+    await Promise.resolve();
+    page.drain();
+    expect(seen).toEqual([1, 2]);
+    expect(r.errors).toEqual([]);
+    server.drain();
+    // An acknowledgement must not release the discarded bytes a second time.
+    sink.receive(new Uint8Array(16).subarray(0, 1));
+    sink.receive(new Uint8Array([3]));
+    await Promise.resolve();
+    expect(page.messages).toEqual([["fail", "overflow", undefined]]);
+  } finally {
+    r.end();
+  }
+});
+
+test("a nested worker rejection keeps the input charge, not its discarded backing buffer", async () => {
+  const wire = testSource(
+    { item: Number },
+    { policy: { limits: { ...limits, count: 3, bytes: 16 } } },
+  );
+  const r = delayed(wire.source, (_, raw) => {
+    if (raw === 1) wire.at(0).joins[0]!.receive(new Uint8Array(15).subarray(0, 1), 3);
+    if (raw instanceof Uint8Array) {
+      const failure: unknown = raw.slice();
+      throw failure;
+    }
+    return raw;
+  });
+  try {
+    r.events.item.on(() => {});
+    const { page, server } = await r.start();
+    const peer = wire.at(0);
+    peer.open();
+    page.drain();
+    server.drain();
+    const sink = peer.joins[0]!;
+    sink.receive(1, 1);
+    sink.receive(2, 12);
+    await Promise.resolve();
+    expect(page.messages).toEqual([
+      [
+        "batch",
+        [
+          [1, 1, 1, 50, true],
+          [1, new Uint8Array(1), 3, 50, false],
+          [1, 2, 12, 50, true],
+        ],
+      ],
+    ]);
+  } finally {
+    r.end();
+  }
+});
+
+test("the worker charges a short view's full storage before decoding", async () => {
+  const wire = testSource({ item: Number }, { policy: { limits } });
+  let decoded = 0;
+  const r = delayed(wire.source, () => ++decoded);
+  try {
+    r.events.item.on(() => {});
+    const { page, server } = await r.start();
+    const peer = wire.at(0);
+    peer.open();
+    page.drain();
+    server.drain();
+    peer.joins[0]!.receive(new Uint8Array(limits.bytes + 1).subarray(0, 1));
+    await Promise.resolve();
+    page.drain();
+    expect(decoded).toBe(0);
+    expect(r.errors.map((problem) => problem.code)).toEqual(["overflow"]);
+  } finally {
+    r.end();
+  }
+});
+
+test("a worker cannot send an oversized backing buffer as a decoder failure", async () => {
+  const wire = testSource({ item: Number }, { policy: { limits } });
+  const failure: unknown = new Uint8Array(limits.bytes + 1).subarray(0, 1);
+  const r = delayed(wire.source, () => {
+    throw failure;
+  });
+  try {
+    r.events.item.on(() => {});
+    const { page, server } = await r.start();
+    const peer = wire.at(0);
+    peer.open();
+    page.drain();
+    server.drain();
+    peer.joins[0]!.receive(1, 1);
+    await Promise.resolve();
+    expect(page.messages).toEqual([["fail", "overflow", undefined]]);
+  } finally {
+    r.end();
+  }
+});
+
+test("partial input on a held lease skips worker decoding just like a complete value", async () => {
+  const wire = testSource({ item: latest(Number) }, { policy: { limits, keepMs: 100 } });
+  const decoded: unknown[] = [];
+  const r = delayed(wire.source, (_, value) => decoded.push(value));
+  try {
+    const { item } = r.events;
+    const stop = item.on(() => {});
+    const { page, server } = await r.start();
+    const peer = wire.at(0);
+    peer.open();
+    page.drain();
+    stop();
+    server.drain();
+    const sink = peer.joins[0]! as Delivery;
+    sink.problem("Partial.", 1);
+    sink.problem("Partial.", 2);
+    sink.problem("Partial.", 3);
+    await Promise.resolve();
+    page.drain();
+    expect(decoded).toEqual([]);
+    expect(r.errors).toEqual([]);
+    expect(item.status.getSnapshot()).toMatchObject({
+      phase: "active",
+      freshness: "stale",
+      losses: 1,
+    });
+  } finally {
+    r.end();
+  }
+});
 
 test("stopping from the joining notification also pauses worker decoding", async () => {
   const wire = testSource({ item: Number }, { policy: { limits, keepMs: 100 } });

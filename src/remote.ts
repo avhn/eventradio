@@ -4,7 +4,7 @@ import { batch, inspect, isSample, type Control, type Reply } from "./remote-bat
 import { mirror, type rooms, settle, type RoomGate } from "./rooms.js";
 import type { Definition } from "./rules.js";
 import { gateOf, type Gate } from "./source.js";
-import { size } from "./time.js";
+import { positive, size } from "./time.js";
 import type {
   Adapter,
   Attempt,
@@ -55,6 +55,8 @@ export interface Shared {
   readonly gate: ReturnType<typeof gateOf>;
   /** Keep each peer's pending routes until the port closes. */
   readonly peers: Map<ReadonlyMap<number, Route>, Relay>;
+  /** Check peer demand against the owner's catalog and key limit before the worker opens. */
+  readonly accepts?: (event: string, key: string | undefined, keys: number) => boolean;
 }
 type Connect = (attempt: Attempt, decode: boolean) => Port;
 type Check = boolean | ((failure: unknown) => never);
@@ -94,7 +96,7 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
   const pending = new Map<string, Map<string | undefined, Route>>();
   let port: Port | undefined, online: Online | undefined;
   let unlisten: Stop = noop,
-    opening = 0,
+    opening = -1,
     next = 0;
 
   function send(command: Command) {
@@ -117,19 +119,24 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
   function prepare(initial?: Route[]) {
     if (online || !gate?.slots) return;
     const wanted = new Set<Route>();
+    const additions = initial ?? [];
+    let keyed = 0;
     function want(event: string, key: string | undefined) {
       let entry = pending.get(event)?.get(key);
+      if (entry && wanted.has(entry)) return;
+      if (key !== undefined) keyed++;
       if (!entry) {
-        reserve((entry = route(event, key)));
-        if (initial) initial.push(entry);
-        else send(["join", entry]);
+        entry = route(event, key);
+        reserve(entry);
+        additions.push(entry);
       }
       wanted.add(entry);
     }
     for (const slot of gate.slots) if (slot.eligible()) want(slot.event, slot.key);
     if (shared) {
       for (const routes of shared.peers.keys()) {
-        for (const { event, key } of routes.values()) want(event, key);
+        for (const { event, key } of routes.values())
+          if (shared.accepts?.(event, key, keyed) !== false) want(event, key);
       }
     }
     // A released keyed slot may already be gone from the source's set.
@@ -140,6 +147,8 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
         send(["leave", entry.id]);
       }
     }
+    // The worker can become ready between commands. Free displaced keys first.
+    if (!initial) for (const entry of additions) send(["join", entry]);
   }
   function join(sink: Sink): Stop {
     const keys = pending.get(sink.event);
@@ -276,9 +285,11 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
   }
   function receive(message: Reply) {
     if (!live()) return;
-    const due = inspect(message, attempt.limits, next);
+    // After a missed snapshot the host can be ready while the client only drains decisions.
+    const due = inspect(message, attempt.limits, next, draining ? undefined : !!online);
     if (typeof due === "string") return fail(due);
     if (message[0] === "fail") return fail(message[1], message[2]);
+    if (opening < 0) return fail("decode");
     if (message[0] !== "batch") control(message);
     else {
       if (clock.now() >= due) drain();
@@ -523,22 +534,23 @@ export function host(
       }
       return true;
     }
+    function forwards() {
+      if (!accepts()) return false;
+      flushGroup();
+      if (!lease.held) return true;
+      if (!lease.skipped) {
+        lease.skipped = true;
+        send(["skipped", id]);
+      } else send(["beat"]);
+      return false;
+    }
     function deliver(
       raw: unknown,
       bytes = size(raw),
       decoded: boolean | Stop = false,
       deadline?: number,
     ) {
-      if (!accepts()) return;
-      flushGroup();
-      if (lease.held) {
-        if (!lease.skipped) {
-          lease.skipped = true;
-          send(["skipped", id]);
-        } else send(["beat"]);
-        return;
-      }
-      queue!.push(id, raw, bytes, decoded === true, deadline ?? gate.until);
+      if (forwards()) queue!.push(id, raw, bytes, decoded === true, deadline ?? gate.until);
     }
     const sink: Delivery = {
       ...route,
@@ -552,7 +564,7 @@ export function host(
         if (accepts()) send(["finish", id, safe(cause)]);
       },
       problem(cause, data, bytes = 1, _decoded, deadline = gate.until) {
-        if (accepts()) queue!.push(id, data, bytes, false, deadline, { problem: safe(cause) });
+        if (forwards()) queue!.push(id, data, bytes, false, deadline, { problem: safe(cause) });
       },
       commit(pending, answer, cause, at) {
         if (!needed()) return;
@@ -605,7 +617,7 @@ export function host(
         if (active()) send(["beat"]);
       },
       expect(at) {
-        if (active()) send(["expect", at]);
+        if (spec["eventradio.v1.adapter"].owner === "owned" && active()) send(["expect", at]);
       },
       down() {
         if (!active()) return;
@@ -614,13 +626,37 @@ export function host(
       },
     };
   }
+  function add(route: Route) {
+    if (!route) return false;
+    const { id, event, key } = route;
+    if (
+      !positive(id) ||
+      routes.has(id) ||
+      typeof event !== "string" ||
+      !event ||
+      (key !== undefined && typeof key !== "string")
+    )
+      return false;
+    routes.set(id, { id, event, ...(key !== undefined && { key }) });
+    return true;
+  }
   function receive(command: Command) {
     if (!live()) return;
     switch (command[0]) {
       case "start": {
         if (queue) return;
         const [, limits, refresh, initial] = command;
-        for (const route of initial) routes.set(route.id, route);
+        if (
+          command.length !== 4 ||
+          !limits ||
+          !positive(limits.bytes) ||
+          !positive(limits.count) ||
+          !positive(limits.ageMs) ||
+          typeof refresh !== "boolean" ||
+          !Array.isArray(initial)
+        )
+          return fail("decode");
+        for (const route of initial) if (!add(route)) return fail("decode");
         shared?.peers.set(routes, gate);
         shared?.gate.prepare?.();
         queue = batch(scope, limits, post, () => fail("overflow"), routes, decode);
@@ -646,10 +682,10 @@ export function host(
         break;
       }
       case "join":
+        if (!queue || command.length !== 2 || !add(command[1])) return fail("decode");
         revision = command[1].id;
-        routes.set(revision, command[1]);
         shared?.gate.prepare?.();
-        acquire(command[1]);
+        acquire(routes.get(revision)!);
         break;
       case "flush":
         gate.flush?.();

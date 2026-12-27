@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createClient, keyed, latest } from "eventradio";
-import { fromWorker } from "eventradio/worker";
+import { fromWorker, type WorkerOptions } from "eventradio/worker";
 import { setup } from "./helper.js";
 import { WorkerPeer } from "./worker-peer.js";
 
@@ -75,6 +75,25 @@ test("the page decodes by default and transferred binary samples share their ori
     expect(data[1]).toEqual(new Uint8Array([11, 12]));
     expect(data[0]).toBe((data[1] as Uint8Array).buffer);
     expect(detached.value.getSnapshot()).toBe(0);
+  } finally {
+    live.end();
+  }
+});
+
+test("a short view leaves the rest of its buffer in the worker", async () => {
+  const result = Promise.withResolvers<number>();
+  const market = fromWorker(
+    open,
+    { frame: (raw: unknown) => raw, detached: Number },
+    { token: () => "partial" },
+  );
+  const live = createClient({ market }, { onError: result.reject });
+  try {
+    const { frame, detached } = live.events.market;
+    frame.on(() => {});
+    detached.on(result.resolve);
+    expect(await result.promise).toBe(2);
+    expect(frame.value.getSnapshot()).toEqual(new Uint8Array([11]));
   } finally {
     live.end();
   }
@@ -168,7 +187,7 @@ for (const name of ["missing", "market"] as const) {
   });
 }
 
-async function simulated(token?: () => Promise<string>) {
+async function simulated(token?: WorkerOptions["token"]) {
   const options = setup();
   const worker = new WorkerPeer();
   const feed = fromWorker(
@@ -189,6 +208,23 @@ async function simulated(token?: () => Promise<string>) {
   return { ...options, worker, live, count };
 }
 
+test("an empty worker credential is still text and only the worker decides whether to refuse it", async () => {
+  const { worker, live, count, errors, clock } = await simulated(() => "");
+  try {
+    worker.reply("token");
+    await Promise.resolve();
+    expect(worker.sent).toContainEqual(["token", ""]);
+    worker.reply(["fail", "refused", undefined]);
+    expect(live.status.feed.getSnapshot().phase).toBe("refused");
+    expect(count.status.getSnapshot().phase).toBe("refused");
+    expect(errors.map((problem) => problem.code)).toEqual(["refused"]);
+    expect(worker.stops).toBe(1);
+    expect(clock.pending()).toBe(0);
+  } finally {
+    live.end();
+  }
+});
+
 test("a remote flag cannot bypass a decoder that belongs to the page", async () => {
   const { worker, live, count } = await simulated();
   try {
@@ -199,6 +235,27 @@ test("a remote flag cannot bypass a decoder that belongs to the page", async () 
   } finally {
     live.end();
   }
+});
+
+test("a worker cannot accept routes before the page sends its opening request", async () => {
+  const worker = new WorkerPeer();
+  const options = setup();
+  const feed = fromWorker(worker.open, { count: Number });
+  const live = createClient({ feed }, options);
+  try {
+    const seen: number[] = [];
+    live.events.feed.count.on((value) => seen.push(value));
+    worker.reply(["ready", false]);
+    worker.reply(["joined", 1]);
+    worker.reply(["batch", [[1, 7, 1, 50, false]]]);
+    await Promise.resolve();
+    expect(seen).toEqual([]);
+    expect(options.errors.map((problem) => problem.code)).toEqual(["decode"]);
+    expect(worker.stops).toBe(1);
+  } finally {
+    live.end();
+  }
+  expect(options.clock.pending()).toBe(0);
 });
 
 test("a worker that never starts cannot hold the connection past its opening deadline", async () => {
@@ -428,6 +485,15 @@ for (const [fault, rows] of Object.entries({
     [1, 2, 1, 50, false],
     ["joined", 2],
   ],
+  missingTicket: [
+    [1, 2, 1, 50, false],
+    ["commit", new Array<number>(1), "active", undefined],
+  ],
+  duplicateReady: [
+    [1, 2, 1, 50, false],
+    ["ready", false],
+  ],
+  afterDisconnect: [[1, 2, 1, 50, false], ["down"], [1, 3, 1, 50, false]],
   charge: [
     [1, 2, 1, 50, false],
     [1, new Uint8Array(8).subarray(0, 1), 1, 50, false],

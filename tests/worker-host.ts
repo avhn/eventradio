@@ -99,8 +99,11 @@ serveWorker({
                   if (sink.key === "exit") process.exit(0);
                   else sink.receive(sink.key === "reject" ? "bad" : text);
                 } else if (sink.event === "frame") {
-                  sink.receive(bytes.buffer);
-                  sink.receive(bytes);
+                  if (text === "partial") sink.receive(bytes.subarray(0, 1), 2);
+                  else {
+                    sink.receive(bytes.buffer);
+                    sink.receive(bytes);
+                  }
                 } else queueMicrotask(() => sink.receive(bytes.byteLength));
                 return () => {};
               });

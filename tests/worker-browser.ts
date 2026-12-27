@@ -1,6 +1,6 @@
-// Run `bun tests/worker-browser.ts` with Chrome installed. Use the page's task counter,
-// not the time spent waiting for the server or the total CPU of the two threads.
-import { chromium } from "playwright-core";
+// Run `bun tests/worker-browser.ts` for Chrome, or add --firefox or --webkit.
+// Only Chrome exposes the page task counter separately from worker CPU time.
+import { chromium, firefox, webkit } from "playwright-core";
 
 async function bundle(name: string, source?: string) {
   const file = `${import.meta.dir}/${name}`;
@@ -23,9 +23,10 @@ const shared = `
     return raw.seq;
   }) };
   const limits = { count: 512, bytes: 2097152, ageMs: 5000 };
-  const connect = token => webSocket(async () => ({
-    url: "ws://" + location.host + "/feed", login: await token(),
-  }), events, { limits });
+  const connect = token => webSocket(async () => {
+    const login = await token();
+    return login === "denied" ? "refused" : { url: "ws://" + location.host + "/feed", login };
+  }, events, { limits });
 `;
 const worker = await bundle(
   "market.js",
@@ -141,8 +142,8 @@ const app = await bundle(
   import { createClient } from "eventradio";
   import { fromWorker } from "eventradio/worker";
   ${shared}
-  const token = () => "sample";
-  const market = location.search === "?worker"
+  const token = () => location.search === "?refuse" ? "denied" : "sample";
+  const market = location.search !== "?page"
     ? fromWorker(() => new Worker("/market.js", { type: "module" }), events, { limits, token, decode: "worker" })
     : connect(token);
   window.finished = new Promise(resolve => {
@@ -151,7 +152,9 @@ const app = await bundle(
       document.title = "finished";
       resolve(result);
     }
-    const client = createClient({ market }, { onError: p => finish(p.message) });
+    const client = createClient({ market }, { onError: p => {
+      finish(p.code === "refused" && client.status.market.getSnapshot().phase === "refused" ? "ok" : p.message);
+    } });
     const trade = client.events.market.trade;
     let next = 0;
     trade.on(value => {
@@ -198,28 +201,36 @@ const server = Bun.serve({
 });
 
 try {
-  const browser = await chromium.launch({ channel: "chrome" });
+  const engine = Bun.argv.includes("--firefox")
+    ? firefox
+    : Bun.argv.includes("--webkit")
+      ? webkit
+      : chromium;
+  const browser = await engine.launch(engine === chromium ? { channel: "chrome" } : {});
   try {
     console.log(
-      `Chrome ${browser.version()}, 5000 JSON messages per second, ${frames[1]!.length} bytes for the first message.`,
+      `${engine === chromium ? "Chrome" : engine.name()} ${browser.version()}, 5000 JSON messages per second, ${frames[1]!.length} bytes for the first message.`,
     );
     const tab = await browser.newPage();
     tab.on("pageerror", (error) => console.error(error));
-    const protocol = await tab.context().newCDPSession(tab);
-    await protocol.send("Performance.enable");
+    const protocol = engine === chromium ? await tab.context().newCDPSession(tab) : undefined;
+    await protocol?.send("Performance.enable");
     const taskTime = async () => {
+      if (!protocol) return 0;
       const { metrics } = await protocol.send("Performance.getMetrics");
       return metrics.find((metric) => metric.name === "TaskDuration")!.value * 1000;
     };
     const finished = () =>
       tab.evaluate(() => (window as Window & { finished?: Promise<string> }).finished);
-    for (const name of ["shared", "peers", "verify"]) {
+    for (const name of ["shared", "peers", "verify", "?refuse"]) {
       await tab.goto(`${server.url.href}${name}`);
       await tab.waitForFunction(() => document.title === "finished", undefined, { timeout: 5000 });
       const checked = await finished();
       if (checked !== "ok") throw new Error(checked);
     }
-    console.log("Opening routes, shared buffer and decoder failure isolation passed.");
+    console.log(
+      "Opening routes, shared buffer, decoder failure isolation and login refusal passed.",
+    );
     const results: Record<string, number[]> = { page: [], worker: [] };
     for (const mode of ["worker", "page", "page", "worker", "worker", "page"] as const) {
       await tab.goto(`${server.url.href}?${mode}`);
@@ -237,17 +248,20 @@ try {
       const result = await finished();
       if (result !== "current")
         throw new Error(`market.trade: Check the final value and freshness (${String(result)}).`);
+      if (!protocol) continue;
       const elapsed = performance.now() - start;
       const ms = (await taskTime()) - before;
       results[mode]!.push(ms);
       console.log(`${mode}: ${ms.toFixed(2)} ms in page tasks over ${elapsed.toFixed(1)} ms.`);
     }
-    const median = (times: number[]) => times.sort((a, b) => a - b)[1]!;
-    const direct = median(results.page!),
-      moved = median(results.worker!);
-    console.log(
-      `Median page task time saved: ${(direct - moved).toFixed(2)} ms (${((1 - moved / direct) * 100).toFixed(1)}%).`,
-    );
+    if (protocol) {
+      const median = (times: number[]) => times.sort((a, b) => a - b)[1]!;
+      const direct = median(results.page!),
+        moved = median(results.worker!);
+      console.log(
+        `Median page task time saved: ${(direct - moved).toFixed(2)} ms (${((1 - moved / direct) * 100).toFixed(1)}%).`,
+      );
+    } else console.log("Delivery order and freshness passed on the page and in the worker.");
   } finally {
     await browser.close();
   }
