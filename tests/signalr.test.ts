@@ -352,6 +352,72 @@ test("replacing a waiting key from the open observer retires its handshake broad
   end();
 });
 
+for (const keepMs of [0, 100]) {
+  test(`a watched key replaced on open waits for the next frame with keepMs ${keepMs}`, () => {
+    const { sockets, Quote, live, end } = hub({ join: () => undefined, keepMs });
+    const red = Quote("red");
+    const seen: number[] = [];
+    const off = red.on(() => {});
+    red.status.subscribe(() => {});
+    live.status.feed.subscribe(() => {
+      if (live.status.feed.getSnapshot().phase !== "open") return;
+      off();
+      Quote("blue").on(() => {})();
+      red.on((n) => seen.push(n));
+    });
+    const socket = sockets[0]!;
+    socket.open();
+    socket.message(frame({}, quote("red", 1), quote("red", 2)));
+    socket.message(frame(quote("red", 3)));
+    expect(seen).toEqual([3]);
+    end();
+  });
+}
+
+test("a held lease reports a missed broadcast later in the handshake frame", () => {
+  const { sockets, Quote, end } = hub({ join: () => undefined, keepMs: 100 });
+  const red = Quote("red");
+  const stop = red.on(() => stop());
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}, quote("red", 1), quote("red", 2)));
+  expect(red.value.getSnapshot()).toBe(1);
+  expect(red.status.getSnapshot()).toMatchObject({ freshness: "stale", losses: 1 });
+  end();
+});
+
+test("a listener that stops while joining still counts the handshake broadcast it missed", () => {
+  const { sockets, Quote, end } = hub({ join: () => undefined, keepMs: 100 });
+  const red = Quote("red");
+  const stop = red.on(() => {});
+  red.status.subscribe(() => {
+    if (red.status.getSnapshot().phase === "joining") stop();
+  });
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}, quote("red", 1), quote("red", 2)));
+  expect(red.status.getSnapshot()).toMatchObject({
+    phase: "active",
+    freshness: "stale",
+    losses: 1,
+  });
+  end();
+});
+
+test("a handshake still reaches the other listener when one stops on open", () => {
+  const { sockets, Quote, live, end } = hub({ join: () => undefined });
+  const red = Quote("red");
+  const seen: number[] = [];
+  const off = red.on(() => {});
+  red.on((n) => seen.push(n));
+  live.status.feed.subscribe(off);
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}, quote("red", 1), quote("red", 2)));
+  expect(seen).toEqual([1, 2]);
+  end();
+});
+
 test("a broadcast replaced during activation cannot inherit the first lease's handshake", () => {
   const { sockets, Quote, end } = hub({ join: () => undefined });
   const red = Quote("red");
@@ -840,6 +906,57 @@ for (const stream of [false, true]) {
     end();
   });
 }
+
+test("SignalR reads inherited policy getters on their instance", () => {
+  const { make, sockets } = network();
+  class Options {
+    #max = 1;
+    make = make;
+    get maxKeys() {
+      return this.#max;
+    }
+    get silenceMs() {
+      return 50;
+    }
+  }
+  const time = setup();
+  const feed = signalR("/hub", { Quote: keyed(Number) }, new Options());
+  const live = createClient({ feed }, time);
+  const { Quote } = live.events.feed;
+  Quote("red").on(() => {});
+  expect(() => Quote("blue").status.subscribe(() => {})).toThrow(/maxKeys/);
+  sockets[0]!.open();
+  sockets[0]!.message(frame({}));
+  time.clock.advance(50);
+  expect(live.status.feed.getSnapshot().phase).toBe("waiting");
+  live.end();
+});
+
+test("SignalR snapshots an explicit undefined silence limit instead of applying its default", () => {
+  const { make, sockets } = network();
+  let reads = 0;
+  const feed = signalR(
+    "/hub",
+    { Line: String },
+    {
+      make,
+      get silenceMs() {
+        reads++;
+        return undefined as unknown as number;
+      },
+    },
+  );
+  expect(reads).toBe(1);
+  const time = setup();
+  const live = createClient({ feed }, time);
+  live.events.feed.Line.on(() => {});
+  sockets[0]!.open();
+  sockets[0]!.message(frame({}));
+  time.clock.advance(30000);
+  expect(live.status.feed.getSnapshot().phase).toBe("open");
+  expect(reads).toBe(1);
+  live.end();
+});
 
 test("client pings and server silence are independent and late activity cannot revive the socket", () => {
   const { sockets, clock, status, errors, end } = hub();

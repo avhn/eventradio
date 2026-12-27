@@ -5,7 +5,7 @@ import type { Shared } from "./remote.js";
 import { source } from "./rules.js";
 import type { Gate } from "./source.js";
 import { badInterval, object, socketLink } from "./socket-link.js";
-import { positive, size } from "./time.js";
+import { policy, positive, size } from "./time.js";
 import type {
   Attempt,
   Checked,
@@ -97,7 +97,8 @@ function hub(
   const leaving = new Map<string, Stop>();
   const slots = (shared?.gate ?? gate).slots;
   // Each waiting slot or peer route can claim exactly one join id in the handshake.
-  let opening: Map<string, Parameters<typeof slots.has>[0] | "peer" | number> | undefined;
+  type Demand = { slot: Parameters<typeof slots.has>[0]; starts: number };
+  let opening: Map<string, Demand | "peer" | number> | undefined;
   let requested = false,
     ready = false,
     first = false;
@@ -166,7 +167,8 @@ function hub(
       // observer can add a channel. A worker already receives its opening routes together.
       if (early && !opening && slots) {
         opening = new Map();
-        for (const slot of slots) if (slot.eligible()) opening.set(name(slot), slot);
+        for (const slot of slots)
+          if (slot.eligible()) opening.set(name(slot), { slot, starts: slot.starts });
         if (shared)
           for (const routes of shared.peers.keys())
             for (const route of routes.values()) opening.set(name(route), "peer");
@@ -235,7 +237,14 @@ function hub(
         if (opening) {
           const key = name(route);
           const wanted = opening.get(key);
-          if (wanted === "peer" || (typeof wanted === "object" && slots.has(wanted)))
+          // A status watcher can keep the slot while its listener is replaced. Without a new
+          // listener the lease still claims the frame, so that it counts what it missed.
+          if (
+            wanted === "peer" ||
+            (typeof wanted === "object" &&
+              slots.has(wanted.slot) &&
+              wanted.slot.starts === wanted.starts)
+          )
             opening.set(key, route.id);
         }
         const call = options.join?.(route);
@@ -378,8 +387,9 @@ export function signalR<const E extends Events>(
       hub(attempt, events, options, everyMs, write),
     );
   }
-  return source({ owner: "owned", create: () => connect }, events, {
-    silenceMs: 30000,
-    ...options,
-  });
+  return source(
+    { owner: "owned", create: () => connect },
+    events,
+    policy(options, { silenceMs: 30000 }),
+  );
 }

@@ -552,6 +552,7 @@ function channel(
     event,
     key,
     retry: -Infinity,
+    starts: 0,
     health: () => health,
     value: () => value,
     wants: (held = false) => (demand > 0 || (held && hold !== Infinity)) && !closed[health.phase],
@@ -580,6 +581,7 @@ function channel(
       if (closed[health.phase] && !(health.phase === "ended" && kind === "status")) return noop;
       const removeSlot = listeners[kind].add(fn, error);
       if (kind !== "status" && ++demand === 1) {
+        slot.starts++;
         hold = Infinity;
         skipped = false;
         if (!run.paused) membership?.demand?.(true);

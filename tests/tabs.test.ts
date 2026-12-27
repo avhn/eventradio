@@ -279,6 +279,32 @@ function browser(
   };
 }
 
+test("the tab owner applies the inherited connection deadline upstream", async () => {
+  const b = browser();
+  b.page();
+  class Policy {
+    #timeout = 20;
+    get connectTimeoutMs() {
+      return this.#timeout;
+    }
+  }
+  const feed = source(
+    { owner: "owned", create: () => () => ({ start() {}, stop() {} }) },
+    { line: String },
+    new Policy(),
+  );
+  const live = createClient(
+    { feed: tabs(feed, { name: "news" }) },
+    { clock: b.time, onError() {} },
+  );
+  live.events.feed.line.on(() => {});
+  await b.tick(20);
+  const phase = live.status.feed.getSnapshot().phase;
+  live.end();
+  await b.clean();
+  expect(phase).toBe("waiting");
+});
+
 test("tabs keep one upstream join per requested key and retire the last one", async () => {
   const b = browser();
   const first = b.open();
@@ -1893,6 +1919,33 @@ async function group(sharing: boolean, keepMs?: number) {
   };
 }
 const price = (value: number) => ({ type: 1, target: "Quote", arguments: ["red", value] });
+
+test("a watched key replaced on open in the owner tab waits for the next SignalR frame", async () => {
+  const b = browser();
+  b.page();
+  const { make, sockets } = network();
+  const feed = signalR("/hub", { Quote: keyed(Number) }, { make, keepMs: 0 });
+  const live = createClient({ feed: tabs(feed, { name: "prices" }) }, { clock: b.time });
+  const { Quote } = live.events.feed;
+  const red = Quote("red");
+  const seen: number[] = [];
+  const stop = red.on(() => {});
+  red.status.subscribe(() => {});
+  Quote("blue").on(() => {});
+  live.status.feed.subscribe(() => {
+    if (live.status.feed.getSnapshot().phase !== "open") return;
+    stop();
+    red.on((n) => seen.push(n));
+  });
+  await b.tick();
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(packed([{}, price(1), price(2)]));
+  socket.message(packed([price(3)]));
+  live.end();
+  await b.clean();
+  expect(seen).toEqual([3]);
+});
 
 for (const sharing of [false, true]) {
   const place = sharing ? "two tabs" : "a worker";
