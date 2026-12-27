@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createClient, keyed, latest } from "eventradio";
-import { createHub, type HubConnection, type HubSocket } from "eventradio/server";
+import { createHub, type HubConnection, type HubOptions, type HubSocket } from "eventradio/server";
 import { fakeClock } from "eventradio/testing";
 import { channels, webSocket } from "eventradio/websocket";
 import { notesAt, serveNotes } from "../examples/recipes/server-ws.js";
@@ -518,6 +518,114 @@ test("the pending limit also covers disconnected clients until their checks actu
   expect(clock.pending()).toBe(0);
 });
 
+test("one login cannot take every check by closing sockets or waiting for timeouts", async () => {
+  const clock = fakeClock();
+  const first = Promise.withResolvers<boolean>();
+  const second = Promise.withResolvers<boolean>();
+  const other = Promise.withResolvers<boolean>();
+  const checks: string[] = [];
+  const hub = createHub<typeof events, { id: string }>({
+    clock,
+    limits: { pending: 3, ageMs: 20 },
+    pendingPerUser: { id: (user) => user.id, limit: 2 },
+    authorize({ id }) {
+      checks.push(id);
+      if (id === "other") return other.promise;
+      return [first, second][checks.length - 1]?.promise ?? true;
+    },
+  });
+  function connect(id: string) {
+    const socket = wire();
+    const client = hub.open(socket, { id });
+    client.message(join);
+    return { ...socket, client };
+  }
+  connect("busy").client.close();
+  const late = connect("busy");
+  clock.advance(20);
+  expect(late.codes).toEqual([4000]);
+  expect(connect("busy").codes).toEqual([4008]);
+  const healthy = connect("other");
+  expect(healthy.codes).toEqual([]);
+  expect(connect("third").codes).toEqual([4008]);
+  expect(checks).toEqual(["busy", "busy", "other"]);
+  second.reject(new Error("Stopped."));
+  await Promise.resolve();
+  const again = connect("busy");
+  expect(again.sent.map(channels.read)).toEqual([{ type: "joined", id: 1 }]);
+  first.resolve(true);
+  other.resolve(true);
+  await Promise.resolve();
+  expect(healthy.sent.map(channels.read)).toEqual([{ type: "joined", id: 1 }]);
+  expect(late.sent).toEqual([]);
+  again.client.close();
+  healthy.client.close();
+  expect(clock.pending()).toBe(0);
+});
+
+test("a user lookup can close its socket but cannot spend the last slot twice", async () => {
+  const clock = fakeClock();
+  const job = Promise.withResolvers<boolean>();
+  const nested = wire();
+  const checks: string[] = [];
+  const hub = createHub<typeof events, string>({
+    clock,
+    limits: { pending: 2 },
+    pendingPerUser: {
+      limit: 1,
+      id(user) {
+        if (user === "closing") {
+          hub.open(nested, "nested").message(join);
+          closing.close();
+        }
+        return user;
+      },
+    },
+    authorize(user) {
+      checks.push(user);
+      return job.promise;
+    },
+  });
+  const first = hub.open(wire(), "first");
+  first.message(join);
+  const closing = hub.open(wire(), "closing");
+  closing.message(join);
+  expect(nested.codes).toEqual([4008]);
+  const next = hub.open(wire(), "next");
+  next.message(join);
+  expect(checks).toEqual(["first", "next"]);
+  job.resolve(true);
+  await Promise.resolve();
+  first.close();
+  next.close();
+  expect(clock.pending()).toBe(0);
+});
+
+test("a failed or late user lookup cannot bypass the limit or call authorize", () => {
+  const clock = fakeClock();
+  let checks = 0;
+  const hub = createHub<typeof events, string>({
+    clock,
+    limits: { ageMs: 20, pending: 2 },
+    pendingPerUser: {
+      id(user) {
+        if (user === "failed") throw new Error("Unavailable.");
+        if (user === "late") clock.jump(20);
+        return user;
+      },
+      limit: 1,
+    },
+    authorize: () => ++checks > 0,
+  });
+  for (const user of ["failed", "", "late"]) {
+    const socket = wire();
+    hub.open(socket, user).message(join);
+    expect(socket.codes).toEqual([user === "late" ? 4000 : 4011]);
+  }
+  expect(checks).toBe(0);
+  expect(clock.pending()).toBe(0);
+});
+
 test("a burst of pings or repeated joins is limited before calling the application", () => {
   const clock = fakeClock();
   let checks = 0;
@@ -659,9 +767,25 @@ test("configuration refuses ineffective bounds or separate authorities for numbe
   for (const n of [0, -1, 1.2, Infinity, NaN, 2 ** 53]) {
     expect(() => createHub<typeof events>({ authorize: allow, limits: { bytes: n } })).toThrow();
     expect(() =>
+      createHub<typeof events>({ authorize: allow, pendingPerUser: { id: String, limit: n } }),
+    ).toThrow();
+    expect(() =>
       createHub<typeof events>({ authorize: allow, history: { epoch: 0, count: n } }),
     ).toThrow();
   }
+  const incomplete: HubOptions<string, false> = {
+    authorize: allow,
+    // @ts-expect-error A per-user limit needs a way to identify the same user again.
+    pendingPerUser: { limit: 1 },
+  };
+  expect(() => createHub<typeof events, string>(incomplete)).toThrow(TypeError);
+  expect(() =>
+    createHub<typeof events>({
+      authorize: allow,
+      limits: { pending: 2 },
+      pendingPerUser: { id: String, limit: 2 },
+    }),
+  ).toThrow();
   expect(() =>
     createHub<typeof events>({ authorize: allow, history: { epoch: 1 }, broadcast() {} }),
   ).toThrow();

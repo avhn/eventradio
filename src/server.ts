@@ -3,7 +3,7 @@ import { address, bytes, command, encode, fits, record, recoverable } from "./hu
 import { work } from "./hub-work.js";
 import { noop, thenable } from "./list.js";
 import { natural, type ServerData } from "./server-history.js";
-import { defaults, positive } from "./time.js";
+import { defaults, positive, whole } from "./time.js";
 import type { Clock, Events, Keyed, Rule, Stop } from "./types.js";
 
 export type { HubMemory, HubReply, HubStore } from "./hub-history.js";
@@ -49,6 +49,14 @@ export type HubOptions<User = unknown, Numbered extends boolean = boolean> = {
     key: string | undefined,
     signal: AbortSignal,
   ) => boolean | Promise<boolean>;
+  /** Limit one user's share of limits.pending across sockets and HTTP requests.
+   * Without this option only the socket and hub limits apply. */
+  readonly pendingPerUser?: {
+    /** Return the same nonempty string for every request and socket of one authenticated user. */
+    readonly id: (user: User) => string;
+    /** Allow this many outstanding joins and history reads. Use a positive integer below limits.pending. */
+    readonly limit: number;
+  };
   /** Forward each serialized publication to the other processes, never back to this one.
    * Preserve order, use a shared store for history and reconnect clients if the link loses events. */
   readonly broadcast?: (frame: string) => void | Promise<void>;
@@ -162,24 +170,23 @@ export function createHub<User>(options: HubOptions<User>) {
     pending = 4096,
     ageMs = 10000,
   } = options.limits ?? {};
-  if (
-    ![
-      maxClients,
-      channels,
-      commandsPerSecond,
-      frameBytes,
-      limit,
-      pending,
-      ageMs,
-      heartbeatMs ?? 1,
-    ].every(positive)
-  )
-    throw new RangeError("server.channels: Check the limits and heartbeat.");
+  const limits = {
+    maxClients,
+    channels,
+    commandsPerSecond,
+    frameBytes,
+    bytes: limit,
+    pending,
+    ageMs,
+  };
+  for (const option in limits)
+    whole("createHub", `limits.${option}`, limits[option as keyof typeof limits]);
+  whole("createHub", "heartbeatMs", heartbeatMs ?? 1);
   if (broadcast && history && !("append" in history))
     throw new TypeError("server.history: Use a shared store.");
   const store = history && ("append" in history ? history : memory(history, clock));
   const local = !store && !broadcast;
-  const run = work(clock, ageMs, pending);
+  const run = work(clock, ageMs, pending, options.pendingPerUser);
   const groups = new Map<string, Group>();
   let serial = 0,
     openCount = 0;
@@ -282,6 +289,7 @@ export function createHub<User>(options: HubOptions<User>) {
         return;
       }
       run(
+        user,
         join.controller,
         () => authorize(user, event, key, signal),
         (allowed, failure) => {
@@ -380,6 +388,7 @@ export function createHub<User>(options: HubOptions<User>) {
       };
       request.signal.addEventListener("abort", abort, { once: true });
       run(
+        user,
         controller,
         async (live) => {
           const allowed = await authorize(user, event, key, controller.signal);

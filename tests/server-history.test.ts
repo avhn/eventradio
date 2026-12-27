@@ -315,6 +315,44 @@ test("a slow permission check has a deadline even if the reader stays connected"
   expect(clock.pending()).toBe(0);
 });
 
+test("joins and history share a user's limit until even an aborted store read settles", async () => {
+  const clock = fakeClock();
+  const job = Promise.withResolvers<"expired">();
+  const controller = new AbortController();
+  const checks: string[] = [];
+  const hub = createHub<typeof events, string>({
+    clock,
+    limits: { pending: 2 },
+    pendingPerUser: { id: (user) => user, limit: 1 },
+    authorize(user) {
+      checks.push(user);
+      return true;
+    },
+    history: {
+      append: () => at(1),
+      read: (_, key) => (key === "slow" ? job.promise : "expired"),
+    },
+  });
+  const slow = new Request(request("slow").url, { signal: controller.signal });
+  const pending = hub.respond(slow, "reader");
+  await Promise.resolve();
+  controller.abort();
+  expect((await pending).status).toBe(503);
+  const codes: number[] = [];
+  const client = hub.open({ send() {}, close: (code) => codes.push(code) }, "reader");
+  client.message(channels.join!({ event: "quote", key: "NOVA", id: 1 }));
+  expect(codes).toEqual([4008]);
+  expect((await hub.respond(request(), "reader")).status).toBe(503);
+  expect((await hub.respond(request(), "")).status).toBe(503);
+  expect((await hub.respond(request(), "other")).status).toBe(200);
+  expect(checks).toEqual(["reader", "other"]);
+  job.resolve("expired");
+  await job.promise;
+  await Promise.resolve();
+  expect((await hub.respond(request(), "reader")).status).toBe(200);
+  expect(clock.pending()).toBe(0);
+});
+
 test("invalid recovery parameters and duplicate fields fail before authorization", async () => {
   let checks = 0;
   const hub = createHub<typeof events>({
