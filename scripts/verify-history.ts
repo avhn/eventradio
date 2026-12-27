@@ -5,7 +5,9 @@ import { bun, offline, pack, root, run, workspace } from "./verify-workspace.js"
 
 const folder = await workspace("history");
 pack(folder);
-const versions = ["v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09"];
+const versions = ["v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10"];
+// These render a component, so they run with each version of React.
+const withReact = ["v05", "v10"];
 const supported = [22, 24];
 function nodeMajor(binary: string) {
   const version = Bun.spawnSync([binary, "--version"]);
@@ -89,7 +91,7 @@ for (const major of [18, 19]) {
   run([bun, "check", "--threads=4"], app);
 
   // Framework-independent programs are identical in both projects. Run them once per host.
-  const entries = major === 18 ? versions : ["v05"];
+  const entries = major === 18 ? versions : withReact;
   for (const runtime of [
     [bun],
     ...[...nodes].map((path) => [path]),
@@ -101,7 +103,7 @@ for (const major of [18, 19]) {
     for (const entry of entries) run([...runtime, `out/${entry}.js`], app);
   }
   if (workerd) {
-    const workerTests = major === 18 ? versions : ["v05"];
+    const workerTests = major === 18 ? versions : withReact;
     // Bundle imports to workerd's module format. No network or Node compatibility flags are used.
     await Bun.write(
       join(app, "worker.js"),
