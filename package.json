@@ -1,6 +1,6 @@
 {
   "name": "eventradio",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Typed live events for web and mobile apps, from WebSocket, GraphQL, Phoenix, Pusher and SignalR servers, with a hub and event streams for your own. Share connections and recover gaps in numbered streams.",
   "license": "MIT",
   "author": "Mert Dede",

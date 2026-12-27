@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0
+
+- Move an app that already has a socket. The [guide](docs/moving.md) goes in two steps, first next to your old connection and then in place of it. It covers socket.io-client, reconnecting-websocket, partysocket, EventSource, fetch-event-source and a wrapper of your own. Every step is a tested program.
+- Read four [example apps](README.md#example-apps) with React, Vue, Next.js and Expo. Each has its own server, sign-in, failures to try and tests.
+- Changed: a tab that shares a connection shows where that connection stands. After a failure every tab reads `waiting` with the same `retryAt`. Before, all of them read `offline`. A tab still reads `offline` after the user leaves its page or the browser freezes it. If you show a text for `offline` only, add one for `waiting`.
+- Set only the limits you want to change, such as `limits: { bytes: 65536 }`. The defaults fill in the others. TypeScript code that reads a limit back from its own `Policy` or `Order` object now has to allow for a missing one, for example with `rule.limits?.count ?? 10`.
+- `phoenix` and `signalR` accept `heartbeatMs`, the name that `graphql` and the hub already use. `heartbeatIntervalMs` and `keepAliveMs` still work and are deprecated.
+- `CredentialRequest` names the argument of every function that reads a token, so one function can serve several sources. `eventradio/server/sse` exports the types `HistoryOptions` and `ServerPosition`.
+- A setup error names the option and what to do, for example `market: Set limits.bytes to a positive integer.`
+- Changed: `sse` no longer follows a redirect when you send headers of your own, because the next address would receive them too. It reports the redirect and tries again later. Use the final URL, or return `redirect: "follow"` from the endpoint function if you trust where it leads.
+- Changed: `sse` and `poll` wait at most 24 hours when a server sends `Retry-After`. Before, one wrong header could stop a source for the rest of the session.
+- An `ordered` channel that is still behind after 256 pages of history waits and asks for a snapshot. Before, a broken history endpoint could keep it asking without a pause.
+- `createHub` accepts `pendingPerUser`, so one account cannot take every permission check of the hub. See [limits](docs/server.md#limits).
+- Fixed: on Node.js an event stream could stay open after the signal of its request aborted, and still deliver events. It happened when a server made a new `Request` for `respond`, for example to end the stream with the login. The [guide](docs/server.md#event-streams) now shows how to do that.
+- Fixed: `eventradio listen` printed some control characters from the server as they were. In a few terminals they could clear the screen or hide text.
+- Existing code needs no other change. There are no new runtime dependencies.
+
 ## 0.8.0
 
 - Changed: a message that your decoder rejects no longer makes its channel leave and join again. Before, everything that arrived in the next 125 to 250 ms was missed. Now the client reports `decode`, counts one loss, marks a kept value `stale` and takes the next message. An `ordered` channel still [starts again](docs/architecture.md#rejected-messages). When you poll, the cursor advances past the rejected message, so one bad entry no longer blocks the list. A rejected snapshot does not keep its ETag, so the next request asks for all of it again.
