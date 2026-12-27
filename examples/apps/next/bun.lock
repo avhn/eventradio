@@ -5,7 +5,7 @@
     "": {
       "name": "harbor-desk",
       "dependencies": {
-        "eventradio": "0.9.0",
+        "eventradio": "1.0.0",
         "next": "16.5.1",
         "react": "19.3.1",
         "react-dom": "19.3.1",
@@ -140,7 +140,7 @@
 
     "detect-libc": ["detect-libc@2.1.2", "", {}, "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="],
 
-    "eventradio": ["eventradio@0.9.0", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-RTbH63+Y0yJuCugRptzstz9InxFAEXSu5eYO7wEihNpB/cXdDwabIfAC7a3Th7huj1gyPs9ZKjfjUsoR5NPBTg=="],
+    "eventradio": ["eventradio@1.0.0", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-LghJJ8ajE7FpJ/G0ZM1K99ETTJ8IljX1ZjahKwSXoKd1y1Agn92EWSnoiPeVxDqVsu8yp2JPhhnPY9Q8v2Ze9Q=="],
 
     "nanoid": ["nanoid@3.3.20", "", { "bin": { "nanoid": "bin/nanoid.cjs" } }, "sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ=="],
 
