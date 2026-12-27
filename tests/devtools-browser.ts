@@ -62,7 +62,8 @@ try {
     const source = page.getByRole("combobox", { name: "Source" });
     await source.focus();
     await page.keyboard.press("a");
-    await page.keyboard.press("Enter");
+    // On a Mac the letter opens a menu. Elsewhere it changes the value and Enter would open one.
+    if (process.platform === "darwin") await page.keyboard.press("Enter");
     assert.equal(await source.inputValue(), "account");
     assert((await list.locator("li").count()) < total);
     await page.keyboard.press("Tab");
