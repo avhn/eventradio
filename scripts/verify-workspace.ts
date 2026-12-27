@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,7 +34,7 @@ export function run(command: string[], cwd = root) {
     throw new Error(`Check ${command.join(" ")} in ${cwd} (exit ${result.exitCode}).`);
 }
 
-/** Stage a clean consumer outside the checkout and retain its files for diagnosis.
+/** Stage a clean consumer outside the checkout. Its files stay for diagnosis only after a failure.
  * @example
  * const app = await workspace("consumer");
  */
@@ -41,6 +42,9 @@ export async function workspace(name: string) {
   const base = process.env.EVENTRADIO_VERIFY_TMP ?? tmpdir();
   const path = await mkdtemp(join(base, `eventradio-${name}-`));
   console.log(`Verification workspace: ${path}`);
+  process.once("exit", (code) => {
+    if (code === 0) rmSync(path, { recursive: true, force: true });
+  });
   return path;
 }
 
