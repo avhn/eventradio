@@ -1,0 +1,11 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "types": ["bun", "react"]
+  },
+  "include": ["*.ts", "*.tsx", "src", "server", "scripts", "tests"]
+}

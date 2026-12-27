@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "Tidebook",
+    "slug": "tidebook",
+    "version": "1.0.0",
+    "platforms": ["ios", "android", "web"],
+    "userInterfaceStyle": "automatic",
+    "ios": { "bundleIdentifier": "org.example.tidebook" },
+    "android": { "package": "org.example.tidebook" },
+    "web": { "bundler": "metro" },
+    "plugins": ["expo-secure-store", "expo-notifications", "expo-status-bar"]
+  }
+}

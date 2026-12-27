@@ -1,0 +1,6 @@
+[install]
+minimumReleaseAge = 1209600
+minimumReleaseAgeExcludes = ["eventradio"]
+
+[test]
+root = "tests"

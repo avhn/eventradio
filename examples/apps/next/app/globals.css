@@ -1,0 +1,163 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f6f5f2, #15181b);
+  --card: light-dark(#fff, #1e2226);
+  --ink: light-dark(#1c2226, #e7e9ea);
+  --muted: light-dark(#56616a, #a4aeb6);
+  --line: light-dark(#d8d5cd, #353c42);
+  --control: light-dark(#85898c, #747e86);
+  --accent: light-dark(#14607a, #7cc4dc);
+  --good: light-dark(#216e45, #7fd0a2);
+  --wait: light-dark(#80570a, #e8c171);
+  --stop: light-dark(#a1322c, #f0978f);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+main {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1rem 0.75rem 3rem;
+}
+h1,
+h2 {
+  line-height: 1.25;
+  margin: 0 0 0.5rem;
+}
+h1 {
+  font-size: 1.6rem;
+}
+h2 {
+  font-size: 1.1rem;
+}
+header p,
+time {
+  color: var(--muted);
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  margin: 0 0 0.75rem;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+button,
+textarea {
+  font: inherit;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--control);
+  border-radius: 0.35rem;
+  padding: 0.45rem 0.75rem;
+}
+button {
+  cursor: pointer;
+  min-height: 2.75rem;
+}
+button:disabled,
+button[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.7;
+}
+summary {
+  cursor: pointer;
+}
+details[open] summary {
+  margin-bottom: 0.75rem;
+}
+form .row {
+  margin-bottom: 0;
+}
+.primary {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.status {
+  border-left: 4px solid;
+  padding: 0.25rem 0.75rem;
+}
+.good {
+  color: var(--good);
+}
+.wait {
+  color: var(--wait);
+}
+.stop {
+  color: var(--stop);
+}
+ul,
+ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.thread {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 0.4rem;
+}
+.thread[aria-current] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.count {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.messages li {
+  border-top: 1px solid var(--line);
+  padding: 0.5rem 0;
+}
+.messages p {
+  margin: 0.25rem 0 0;
+  white-space: pre-wrap;
+}
+form {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+textarea {
+  width: 100%;
+  resize: vertical;
+}
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 0.75rem;
+  align-items: start;
+}
+@media (max-width: 44rem) {
+  .status {
+    min-height: 3.5rem;
+  }
+}
+@media (min-width: 44rem) {
+  .columns {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+}

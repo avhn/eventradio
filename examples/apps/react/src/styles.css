@@ -1,0 +1,155 @@
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#f6f5f1, #15161a);
+  --card: light-dark(#ffffff, #1e2026);
+  --text: light-dark(#1d1f24, #e8e8ea);
+  --soft: light-dark(#5a5e68, #a7abb5);
+  --line: light-dark(#dcdad3, #34363f);
+  --accent: light-dark(#205a9e, #8fc0ff);
+  --warn: light-dark(#8a5300, #f0bd6a);
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  background: var(--back);
+  color: var(--text);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+header,
+main,
+.developer {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 0.75rem 1rem;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.05rem;
+}
+header p,
+.hint {
+  margin: 0;
+  color: var(--soft);
+  font-size: 0.9rem;
+}
+.hint {
+  display: block;
+}
+header p,
+.hint + .orders {
+  margin-top: 0.375rem;
+}
+section,
+.signin form {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  padding: 0.9rem;
+  margin-bottom: 0.75rem;
+}
+.connection p {
+  margin: 0;
+}
+.connection [data-phase]:not([data-phase="open"]) {
+  color: var(--warn);
+}
+.amount {
+  margin: 0;
+  font-size: 2rem;
+  font-variant-numeric: tabular-nums;
+}
+.amount:not([data-freshness="current"]) {
+  color: var(--soft);
+}
+.orders {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.orders li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--line);
+}
+.actions,
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+button,
+input,
+select,
+summary {
+  font: inherit;
+}
+button,
+input,
+select {
+  min-height: 2.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--card);
+  color: inherit;
+  padding: 0.3rem 0.75rem;
+}
+button {
+  cursor: pointer;
+}
+button.primary {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+label {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+select,
+input {
+  width: 100%;
+  min-width: 0;
+}
+[role="alert"] {
+  color: var(--warn);
+}
+.signin {
+  max-width: 24rem;
+  padding-top: 2rem;
+}
+.developer {
+  overflow-x: auto;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
