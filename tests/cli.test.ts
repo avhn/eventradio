@@ -41,6 +41,7 @@ test("help explains both commands and invalid arguments never print credentials"
   expect(help.code).toBe(0);
   for (const word of ["listen", "mcp", "--join", "--header", "--json", "--count", "--timeout"])
     expect(help.out).toContain(word);
+  expect(await run("listen", "http://127.0.0.1:1/", "--json", "--help").result).toEqual(help);
   for (const args of [
     ["mcp"],
     ["listen", "file:///private"],
@@ -566,6 +567,27 @@ test("an unjoined WebSocket wraps the quick-start frame as raw JSON text", async
   } finally {
     child.kill();
     await server.stop(true);
+  }
+});
+
+test("HTTP 204 completes a listener but cannot satisfy a requested count", async () => {
+  const host = await events((_, response) => response.writeHead(204).end());
+  try {
+    for (const counted of [true, false]) {
+      const { code, out, error } = await run(
+        "listen",
+        host.url,
+        ...(counted ? ["--count", "1"] : []),
+        "--timeout",
+        "3000",
+      ).result;
+      expect(out).toBe("");
+      expect(code).toBe(counted ? 1 : 0);
+      if (counted) expect(error).toContain("--count");
+      else expect(error).toBe("");
+    }
+  } finally {
+    host.stop();
   }
 });
 

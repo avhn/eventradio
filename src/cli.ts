@@ -265,7 +265,12 @@ function listen(config: Options) {
   const stream = client.status.listen;
   stream.subscribe(() => {
     // A permanent transport error is reported just after the terminal status.
-    if (stream.getSnapshot().phase === "ended") queueMicrotask(() => finish(0));
+    if (stream.getSnapshot().phase === "ended")
+      queueMicrotask(() => {
+        if (count !== Infinity && seen < count)
+          finish(1, `The stream for ${where} ended before reaching --count.`);
+        else finish(0);
+      });
   });
   const handle = client.events.listen[event]!;
   const channel = typeof handle === "function" ? handle(key!) : handle;
@@ -285,7 +290,13 @@ function usage() {
 }
 
 const [command, target, ...args] = process.argv.slice(2);
-if (command === "--help" || command === "-h" || target === "--help") console.log(help);
+if (
+  command === "--help" ||
+  command === "-h" ||
+  target === "--help" ||
+  (command === "listen" && args.includes("--help"))
+)
+  console.log(help);
 else if (command === "mcp" && target && !args.length) {
   let problem = badReport;
   try {

@@ -125,14 +125,15 @@ export async function serveTrace(
   const input: AsyncIterable<Uint8Array> = io?.input ?? process.stdin;
   const write = io?.write ?? stdout;
   const clock = io?.clock ?? defaults;
-  const pending = new Map<Id, { cancel: Stop; done: Promise<void> }>();
+  const pending = new Map<Id, { cancel: Stop; done: Promise<void>; writing: boolean }>();
   // Cancelling a request does not abort a read owned by the caller. Count it until it settles.
   let active = 0;
   const starts: number[] = [];
   async function load() {
     const now = clock.now();
     if (active === 4) return;
-    if (starts.length && now < starts.at(-1)!) starts.length = 0;
+    // A clock rollback must not reopen slots or block reads until the old time returns.
+    for (let i = starts.length - 1; i >= 0 && starts[i]! > now; i--) starts[i] = now;
     if (starts.length === 32) {
       if (now - starts[0]! < 1000) return;
       starts.shift();
@@ -161,11 +162,11 @@ export async function serveTrace(
     interrupt?.();
     if (!io) process.stdin.destroy();
   }
-  function send(id: Id | undefined, reply: object, cancelled?: () => boolean) {
+  function send(id: Id | undefined, reply: object, begin?: () => boolean) {
     queued++;
     writing = writing
       .then(() => {
-        if (closed || cancelled?.()) return;
+        if (closed || (begin && !begin())) return;
         let line = JSON.stringify({ jsonrpc: "2.0", id, ...reply }) + "\n";
         if (Buffer.byteLength(line) > 256 * 1024)
           line = JSON.stringify({ jsonrpc: "2.0", id, ...unreadable }) + "\n";
@@ -196,7 +197,8 @@ export async function serveTrace(
       return;
     }
     if (!validId(id)) return send(undefined, invalid);
-    if (pending.has(id)) return send(id, invalid);
+    // A client can receive the line and reuse its id before the write promise settles.
+    if (pending.get(id)?.writing === false) return send(id, invalid);
     if (pending.size === 4)
       return send(
         id,
@@ -218,17 +220,27 @@ export async function serveTrace(
         resolve(unreadable);
       };
     });
-    const done = Promise.race([respond(method, params, load).catch(() => unreadable), timeout])
+    const done: Promise<void> = Promise.race([
+      respond(method, params, load).catch(() => unreadable),
+      timeout,
+    ])
       .then(async (reply) => {
         stop();
         // Leave replies cancellable until the writer is free and the input chunk is parsed.
         while (!cancelled && (parsing || queued)) await (parsing ?? writing);
         if (cancelled) return;
-        send(id, clock.now() >= due ? late : reply, () => cancelled);
+        send(id, clock.now() >= due ? late : reply, () => {
+          if (cancelled) return false;
+          job.writing = true;
+          return true;
+        });
         await writing;
       })
-      .finally(() => pending.delete(id));
-    pending.set(id, { cancel, done });
+      .finally(() => {
+        if (pending.get(id) === job) pending.delete(id);
+      });
+    const job = { cancel, done, writing: false };
+    pending.set(id, job);
   }
 
   const buffer = new Uint8Array(64 * 1024);

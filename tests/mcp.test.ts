@@ -316,6 +316,32 @@ test("broken framing rejects batches and oversized lines, then resumes at the ne
   expect(lines.find((line) => line.id === "é")?.result?.resultType).toBe("complete");
 });
 
+test("a client can reuse an id after receiving a reply while the writer finishes draining", async () => {
+  const clock = fakeClock();
+  const received = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  const output: string[] = [];
+  await serveTrace(() => report, {
+    clock,
+    input: {
+      async *[Symbol.asyncIterator]() {
+        yield wire(request(1, "ping"));
+        await received.promise;
+        yield wire(request(1, "resources/read", { uri }));
+        drained.resolve();
+      },
+    },
+    async write(line) {
+      output.push(line);
+      received.resolve();
+      await drained.promise;
+    },
+  });
+  expect(output).toHaveLength(2);
+  expect(output[1]).toContain("desk");
+  expect(clock.pending()).toBe(0);
+});
+
 test("a cancellation suppresses the pending reply and duplicate IDs never start another read", async () => {
   let reads = 0;
   const pending = Promise.withResolvers<unknown>();
@@ -525,10 +551,16 @@ test("a burst of tool calls cannot keep reading the file, even one call at a tim
       clock,
       input: {
         async *[Symbol.asyncIterator]() {
-          for (let id = 1; id <= 34; id++) {
-            if (id === 34) clock.advance(1000);
+          for (let id = 1; id <= 35; id++) {
+            // A clock rollback cannot start a second burst, even through the resource route.
+            if (id === 34) clock.jump(-1);
+            if (id === 35) clock.advance(1000);
             reply = Promise.withResolvers<void>();
-            yield wire(request(id, "tools/call", { name: "summary" }));
+            yield wire(
+              id === 34
+                ? request(id, "resources/read", { uri })
+                : request(id, "tools/call", { name: "summary" }),
+            );
             await reply.promise;
           }
         },
@@ -542,7 +574,8 @@ test("a burst of tool calls cannot keep reading the file, even one call at a tim
   expect(reads).toBe(33);
   expect(output[31]).toContain("structuredContent");
   expect(output[32]).toContain('"isError":true');
-  expect(output[33]).toContain("structuredContent");
+  expect(output[33]).toContain("limit");
+  expect(output[34]).toContain("structuredContent");
   expect(clock.pending()).toBe(0);
 });
 
