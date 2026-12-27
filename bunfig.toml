@@ -2,11 +2,12 @@
 minimumReleaseAge = 1209600
 
 [test]
+root = "tests"
 preload = ["./tests/setup.ts"]
 
 [lint]
-ignorePatterns = ["dist/**", "site/dist/**"]
+ignorePatterns = ["dist/**", "site/dist/**", "examples/apps/**", "examples/moving/**"]
 
 [fmt]
 printWidth = 100
-ignorePatterns = ["dist/**", "site/dist/**"]
+ignorePatterns = ["**/dist/**", "**/.next/**", "**/.expo/**"]

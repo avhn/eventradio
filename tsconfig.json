@@ -21,5 +21,6 @@
       "eventradio/*": ["./src/*.ts"]
     }
   },
-  "include": ["src", "scripts", "tests", "examples", "site/*"]
+  "include": ["src", "scripts", "tests", "examples", "site/*"],
+  "exclude": ["examples/apps", "examples/moving"]
 }
