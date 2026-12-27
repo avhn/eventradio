@@ -5,7 +5,7 @@
     "": {
       "name": "plot-talk",
       "dependencies": {
-        "eventradio": "1.0.0",
+        "eventradio": "1.0.1",
         "pinia": "4.1.0",
         "vue": "3.5.47",
       },
@@ -130,7 +130,7 @@
 
     "estree-walker": ["estree-walker@2.0.2", "", {}, "sha512-Rfkk/Mp/DL7JVje3u18FxFujQlTNR2q6QfMSMB7AvCBx91NGj/ba3kCfza0f6dVDbw7YlRf/nDrn7pQrCCyQ/w=="],
 
-    "eventradio": ["eventradio@1.0.0", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-LghJJ8ajE7FpJ/G0ZM1K99ETTJ8IljX1ZjahKwSXoKd1y1Agn92EWSnoiPeVxDqVsu8yp2JPhhnPY9Q8v2Ze9Q=="],
+    "eventradio": ["eventradio@1.0.1", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-J/wvAyTB/4DM9OUwtRVMMHoNTtYpYOP3zkoqe97TmhoaaHk+tpNHAOwBlPPlWypn8wVo4rGo0AjjrHHVNNSImQ=="],
 
     "fdir": ["fdir@6.5.0", "", { "peerDependencies": { "picomatch": "^3 || ^4" }, "optionalPeers": ["picomatch"] }, "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg=="],
 

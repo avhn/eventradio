@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.7",
-    "eventradio": "1.0.0",
+    "eventradio": "1.0.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
