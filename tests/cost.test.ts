@@ -51,6 +51,30 @@ test("a late join after a retry never turns hot deliveries into scans of unrelat
   live.end();
 });
 
+test("a primitive decoder or listener result needs no promise property lookup", () => {
+  const bus = local({ price: Number });
+  const live = createClient({ bus: bus.source }, setup());
+  let reads = 0;
+  const { price } = live.events.bus;
+  price.on((n) => n);
+  const original = Object.getOwnPropertyDescriptor(Number.prototype, "then");
+  try {
+    Object.defineProperty(Number.prototype, "then", {
+      configurable: true,
+      get() {
+        reads++;
+      },
+    });
+    bus.raw("price", 42);
+  } finally {
+    if (original) Object.defineProperty(Number.prototype, "then", original);
+    else Reflect.deleteProperty(Number.prototype, "then");
+  }
+  expect(price.value.getSnapshot()).toBe(42);
+  expect(reads).toBe(0);
+  live.end();
+});
+
 test("a delivered value reads the clock once before its decoder and once after", () => {
   const time = setup();
   const { make, sockets } = network();

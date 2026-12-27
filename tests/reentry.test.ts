@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { createClient, keyed, latest, sampled, source, type Stop } from "eventradio";
+import { local } from "eventradio/local";
 import { testSource } from "eventradio/testing";
+import { observe } from "../src/binding.js";
 import { setup } from "./helper.js";
 
 function meter() {
@@ -55,6 +57,50 @@ test("a pending replacement lost during a fast remount cannot leave the old valu
   expect(reading.value.getSnapshot()).toBe(1);
   live.end();
   expect(health).toMatchObject({ freshness: "stale", losses: 1 });
+});
+
+test("a listener returning during another release cannot revive an expired hold", () => {
+  const time = setup();
+  const wire = testSource({ first: Number, second: latest(Number) });
+  const live = createClient({ feed: wire.source }, time);
+  const { first, second } = live.events.feed;
+  const stopFirst = first.on(() => {});
+  const stopSecond = second.on(() => {});
+  const peer = wire.at(0);
+  peer.open();
+  wire.emit("second", 1);
+  first.status.subscribe(() => {
+    if (first.status.getSnapshot().phase === "idle") second.on(() => {});
+  });
+  stopFirst();
+  stopSecond();
+  time.clock.advance(100);
+  expect(second.value.getSnapshot()).toBeUndefined();
+  expect(peer.joins.map((join) => join.event)).toEqual(["first", "second", "second"]);
+  expect(peer.leaves).toBe(2);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
+test("a pause callback on another source cannot reclaim an expired hold", () => {
+  const time = setup();
+  const first = testSource({ n: Number });
+  const bus = local({ reading: latest(Number) });
+  const live = createClient({ first: first.source, bus: bus.source }, time);
+  const { reading } = live.events.bus;
+  live.events.first.n.on(() => {});
+  first.at(0).open();
+  first.at(0).joins[0]!.signal.addEventListener("abort", () => reading.on(() => {}));
+  const stop = reading.on(() => {});
+  bus.emit("reading", 42);
+  stop();
+  time.clock.jump(101);
+  live.pause();
+  expect(time.clock.pending()).toBe(0);
+  live.resume();
+  expect(reading.status.getSnapshot().phase).toBe("active");
+  expect(reading.value.getSnapshot()).toBeUndefined();
+  live.end();
 });
 
 test("a second sampled subscription during acquisition releases the shared demand on last stop", () => {
@@ -129,6 +175,59 @@ test("a shared error handler can report a second source without cycling back to 
   expect(reports).toEqual(["left", "right", "left", "right"]);
 });
 
+test("a reading sent during a late stability check stays behind the triggering input", () => {
+  const { live, wire, reading, clock } = meter();
+  const log: number[] = [];
+  reading.on((n) => log.push(n));
+  wire.at(0).fail("retry");
+  clock.advance(125);
+  const peer = wire.at(1);
+  peer.open();
+  const { receive } = peer.joins[0]!;
+  receive(0);
+  live.status.meter.subscribe(() => {
+    if (live.status.meter.getSnapshot().failures === 0) receive(2);
+  });
+  clock.jump(30000);
+  receive(1);
+  expect(log).toEqual([0, 1, 2]);
+  expect(reading.value.getSnapshot()).toBe(2);
+  expect(reading.status.getSnapshot().freshness).toBe("current");
+  live.end();
+});
+
+for (const during of ["send", "delay", "overflow", "remount"]) {
+  test(`a late release preserves the pending local input's place and limits during ${during}`, () => {
+    const time = setup();
+    const bus = local({ first: Number, reading: latest(Number) }, { bytes: 6, ageMs: 5 });
+    const live = createClient({ bus: bus.source }, time);
+    const { first, reading } = live.events.bus;
+    const log: number[] = [];
+    const stopFirst = first.on(() => {});
+    const listen = () => reading.on((n) => log.push(n));
+    const stop = listen();
+    first.status.subscribe(() => {
+      if (first.status.getSnapshot().phase !== "idle") return;
+      bus.emit("reading", 2, during === "overflow" ? 4 : 3);
+      if (during === "delay") time.clock.jump(5);
+      if (during === "remount") {
+        stop();
+        listen();
+      }
+    });
+    stopFirst();
+    time.clock.jump(100);
+    bus.emit("reading", 1, 3);
+    time.clock.advance(0);
+    expect(log).toEqual(during === "send" ? [1, 2] : []);
+    expect(reading.value.getSnapshot()).toBe(during === "send" ? 2 : undefined);
+    expect(time.errors.map((error) => error.code)).toEqual(
+      during === "delay" || during === "overflow" ? ["overflow"] : [],
+    );
+    live.end();
+  });
+}
+
 test("a nested receipt at the first sign of stability cannot overtake the first reading", () => {
   const { live, wire, reading, clock } = meter();
   const log: number[] = [];
@@ -186,6 +285,54 @@ test("a transport callback with extra metadata cannot bypass the decoder on sink
     freshness: "current",
   });
 });
+
+test("an ended session releases the observer even before the component unmounts", () => {
+  const { reading, live } = meter();
+  let notified = 0;
+  const stop = observe(reading, reading.value, () => notified++);
+  live.end();
+  live.signal.dispatchEvent(new Event("abort"));
+  expect(notified).toBe(1);
+  stop();
+});
+
+for (const action of ["end", "pause", "unsubscribe", "replace"]) {
+  test(`sampling discards a timer interrupted by ${action} during registration`, () => {
+    const { clock } = setup();
+    const meter = testSource({ reading: Number }, { policy: { keepMs: 0 } });
+    const live = createClient(
+      { meter: meter.source },
+      {
+        clock: {
+          ...clock,
+          after(ms, run) {
+            const stop = clock.after(ms, run);
+            if (ms === 233) interrupt();
+            return stop;
+          },
+        },
+      },
+    );
+    const slow = sampled(live.events.meter.reading, 233);
+    const seen: (number | undefined)[] = [];
+    const notify = () => seen.push(slow.getSnapshot());
+    const stop = slow.subscribe(notify);
+    const interrupt = () => {
+      if (action === "pause") live.pause();
+      else if (action === "end") live.end();
+      else {
+        stop();
+        if (action === "replace") slow.subscribe(notify);
+      }
+    };
+    meter.at(0).open();
+    meter.emit("reading", 5);
+    if (action === "replace") meter.at(1).open();
+    expect(seen).toEqual([]);
+    expect(clock.pending()).toBe(0);
+    live.end();
+  });
+}
 
 test("a sampled reader waking first after sleep cannot observe overdue evidence as current", () => {
   const time = setup();

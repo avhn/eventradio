@@ -34,36 +34,35 @@ function samples(plan: Plan, store: Sampling): Plan {
         ...observer,
         joined(writer, invalidate, ...rest) {
           const receive = store.bind!(writer.signal);
-          observer.joined!(
-            {
-              ...writer,
-              publish(state, freshness, change) {
-                health = freshness;
-                if (change === undefined) {
-                  if (delivered) writer.publish(state, freshness);
-                  return;
-                }
-                delivered = false;
-                const current = ++version;
-                function commit() {
-                  delivered = current === version;
-                  writer.publish(state, delivered ? health : "stale", change);
-                }
-                // An immediate change is already in the channel's serial queue.
-                // A timer must enter it again, even if another listener ran that timer.
-                let inline = true;
-                receive({
-                  data: change,
-                  send(corrupt) {
-                    if (!writer.live()) return;
-                    if (corrupt) return writer.lost("decode");
-                    if (inline) commit();
-                    else writer.run(commit);
-                  },
-                });
-                inline = false;
+          function sample(state: unknown, freshness: Health["freshness"], change?: unknown) {
+            health = freshness;
+            if (change === undefined) {
+              if (delivered) writer.publish(state, freshness);
+              return;
+            }
+            delivered = false;
+            const current = ++version;
+            function commit() {
+              if (!writer.live()) return;
+              delivered = current === version;
+              (writer.commit ?? writer.publish)(state, delivered ? health : "stale", change);
+            }
+            // An immediate change is already in the channel's serial queue.
+            // A timer must enter it again, even if another listener ran that timer.
+            let inline = true;
+            receive({
+              data: change,
+              send(corrupt) {
+                if (corrupt) {
+                  if (writer.live()) writer.lost("decode");
+                } else if (inline) commit();
+                else writer.run(commit);
               },
-            },
+            });
+            inline = false;
+          }
+          observer.joined!(
+            { ...writer, publish: sample, commit: sample },
             () => {
               health = "stale";
               invalidate();

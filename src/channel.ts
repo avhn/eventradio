@@ -1,7 +1,7 @@
 import { dispatch, type Action } from "./dispatch.js";
 import { list, noop, probe, type Probe, type Report, type Run } from "./list.js";
 import type { Plan } from "./rules.js";
-import { delay, size, type settings } from "./time.js";
+import { delay, type settings } from "./time.js";
 import type {
   Channel,
   Connection,
@@ -44,7 +44,7 @@ export interface Host {
   keys: number;
   slots: Set<Slot>;
   claim: ((scope: Scope, label: string) => void) | undefined;
-  check: () => boolean;
+  check: (now?: number) => boolean;
   update: Stop;
   schedule: Stop;
   beat(): Stop | undefined;
@@ -138,15 +138,19 @@ export function handles(
       trace: probe(run, host.name, event, slots, key),
     };
     function register(kind: "status" | "value" | "on") {
+      const acquire = kind !== "status";
       return (fn: Handle, options?: Pick<Options, "onError">) => {
-        if (kind !== "status") host.check();
-        if (run.dead || host.terminal()) return noop;
+        if (acquire) host.check();
         let slot = slots.get(key);
+        // A release can call us midway through a sweep or while another source pauses.
+        if (acquire && !run.dead && slot?.expire(run.paused ? run.clock.now() : run.now))
+          slot = slots.get(key);
+        if (run.dead || host.terminal()) return noop;
         if (!slot && keyed && host.keys >= host.policy.maxKeys) {
           host.report("overflow", event);
           throw new RangeError(`${label}: Raise maxKeys or release a key.`);
         }
-        if (kind !== "status") host.claim?.(scope, label);
+        if (acquire) host.claim?.(scope, label);
         if (!slot) {
           slot = channel(meta, result, decode, rule, () => {
             if (slots.delete(key) && keyed) host.keys--;
@@ -407,38 +411,45 @@ function channel(
     const current = (lease = new AbortController());
     joining = now + policy.joinTimeoutMs;
     let holding = false;
-    function live() {
-      if (lease !== current || !host.check() || lease !== current) return false;
-      if (host.run.now >= joining) fault("timeout");
+    function live(received?: number) {
+      if (lease !== current || !host.check(received)) return false;
+      if (run.now >= joining && lease === current) fault("timeout");
       return lease === current;
+    }
+    function receipt(now: number) {
+      if (!live(now)) return false;
+      const settle = host.beat();
+      return run.swept && !live() ? false : settle;
     }
     function deliver(
       raw: unknown,
-      bytes = size(raw),
+      bytes?: number,
       decoded?: Action,
       deadline?: number,
       expire?: Stop,
     ) {
-      if (!live()) return;
-      const settle = host.beat();
+      // Ignore late input before the dispatcher inspects its size.
+      if (lease !== current || run.dead || run.paused) return;
       // A listener can stop and return while the join is still waiting for its answer.
       if (holding && demand && joining !== Infinity) work ?? prepare();
       if (!work) {
+        if (!live()) return;
+        const settle = host.beat();
         if (typeof decoded === "object") {
           interrupt();
           report("decode", event, decoded[0]);
         } else if (joining !== Infinity && !holding) fault("loss");
         else interrupt();
+        settle?.();
       } else {
-        // Both limits run from first receipt, including time spent waiting for readiness.
+        // Apply the channel age from receipt. A buffered opening or batch can expire sooner.
         deadline ??= host.gate.until;
-        if (deadline !== undefined && earlier > 0) {
+        if (deadline !== undefined && (earlier > 0 || (!expire && earlier < 0))) {
           deadline -= earlier;
           expire = undefined;
         }
-        if (!host.run.swept || live()) work.enter(raw, bytes, decoded, deadline, expire);
+        work.enter(raw, bytes, decoded, deadline, expire, receipt);
       }
-      settle?.();
     }
     function activate(pending?: Stop[]) {
       if (joining === Infinity) return;
@@ -553,9 +564,14 @@ function channel(
         canJoin && slot.retry !== -Infinity && slot.wants() ? slot.retry : Infinity,
       );
     },
+    expire(now: number) {
+      if (now < hold) return false;
+      retire("idle")();
+      return true;
+    },
     tick(now: number) {
-      if (now >= hold) retire("idle")();
-      else if (now >= joining) fault("timeout");
+      if (slot.expire(now)) return;
+      if (now >= joining) fault("timeout");
       else work?.tick(now);
     },
     join: acquire,
@@ -566,11 +582,11 @@ function channel(
       if (kind !== "status" && ++demand === 1) {
         hold = Infinity;
         skipped = false;
-        membership?.demand?.(true);
+        if (!run.paused) membership?.demand?.(true);
         if (health.phase === "idle") {
           set("waiting");
           notify();
-        } else start();
+        } else if (!run.paused) start();
         host.update();
       }
       return () => {
@@ -583,8 +599,11 @@ function channel(
           work = undefined;
           hold =
             !membership?.finishing && host.connected() ? clock.now() + policy.keepMs : -Infinity;
-          membership?.demand?.(false);
-          if (old?.stop() || health.phase === "recovering") interrupt();
+          const joined = membership;
+          joined?.demand?.(false);
+          const discarded = old?.stop();
+          if (discarded) joined?.rejected?.();
+          if (discarded || health.phase === "recovering") interrupt();
           plan?.stop?.("interrupt");
           host.update();
         }

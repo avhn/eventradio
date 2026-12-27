@@ -144,12 +144,14 @@ function watch<R, T, N extends string>(
         : current(value as Payload<Decoder<T>>) === true
           ? "current"
           : "stale";
-      if (!live()) return;
+      // Discard a superseded read before checking its age. The check can itself run callbacks.
+      if (!live() || !work.live() || revision !== version) return;
       const change = Object.is(previous, value) ? undefined : value;
       accepted = revision;
       rejected = false;
       previous = value;
-      work.publish(value, health, change);
+      // Older clients only supply publish, which reads the clock again.
+      (work.commit ?? work.publish)(value, health, change);
       if (change === undefined) work.trace?.("duplicate");
     } catch (cause) {
       if (live()) work.lost("decode", cause);
@@ -197,7 +199,13 @@ function watch<R, T, N extends string>(
               if (stops !== lease) break;
             }
         } catch (cause) {
-          if (stops === lease) writer.lost("adapter", cause);
+          if (stops === lease) {
+            // A stop during attachment can leave the lease held but its writer retired.
+            if (writer.signal.aborted) {
+              stops = undefined;
+              lease.forEach(detach);
+            } else writer.lost("adapter", cause);
+          }
         }
         attaching = false;
       }

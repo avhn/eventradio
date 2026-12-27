@@ -36,6 +36,11 @@ export function dispatch(
   function overflow(): undefined {
     fault("overflow");
   }
+  const commit: Writer["publish"] = (state, freshness, change) => {
+    committed = true;
+    publish(state, freshness, change);
+    committed = false;
+  };
   const writer: Writer = {
     trace,
     signal: controller.signal,
@@ -57,39 +62,41 @@ export function dispatch(
       fault("decode", cause, true);
       committed = false;
     },
+    commit,
     publish(state, freshness, change) {
-      if (!writer.live()) return;
-      committed = true;
-      publish(state, freshness, change);
-      committed = false;
+      if (writer.live()) commit(state, freshness, change);
     },
     run(step) {
       if (live()) enter(undefined, 1, step);
     },
   };
-  // Call this right after a check that the subscription is live. That check read the clock.
   function enter(
     raw: unknown,
     bytes = size(raw),
     action?: Action,
-    until = run.now + limits.ageMs,
+    until?: number,
     expire: Stop = overflow,
+    receipt?: (now: number) => Stop | false | undefined,
   ) {
-    if (
+    // Internal steps have just checked the clock. A receipt can run overdue callbacks,
+    // so reserve its place and charge before checking the source.
+    const now = receipt ? clock.now() : run.now;
+    until ??= now + limits.ageMs;
+    const full =
       !positive(bytes) ||
       ++steps > limits.count ||
       ++writer.count > limits.count ||
-      (writer.bytes += bytes) > limits.bytes
-    )
-      return overflow();
-    // Only the first arrival owns the drain. Later arrivals share its work limit.
-    if (steps > 1 || run.depth >= 32 || publishing()) {
-      (queue ??= []).push([raw, bytes, action, until, expire]);
+      (writer.bytes += bytes) > limits.bytes;
+    const buffered = !full && (steps > 1 || run.depth >= 32 || publishing());
+    if (buffered) (queue ??= []).push([raw, bytes, action, until, expire]);
+    const settle = receipt?.(now);
+    if (settle === false || writer.signal.aborted) return;
+    if (full) overflow();
+    else if (buffered) {
       trace?.("buffer");
       if (steps === 1) defer();
-      return;
-    }
-    drain(raw, bytes, action, until, expire);
+    } else drain(raw, bytes, action, until, expire);
+    settle?.();
   }
   function defer() {
     due = clock.now();

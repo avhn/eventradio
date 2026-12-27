@@ -36,7 +36,10 @@ export interface Run extends Scope {
 }
 
 export function thenable(result: unknown): result is PromiseLike<unknown> {
-  return typeof (result as PromiseLike<unknown> | null)?.then === "function";
+  return (
+    (typeof result === "object" || typeof result === "function") &&
+    typeof (result as PromiseLike<unknown> | null)?.then === "function"
+  );
 }
 
 export type Probe = (code: TraceEntry["code"], distance?: number) => void;

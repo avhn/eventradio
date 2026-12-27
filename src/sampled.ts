@@ -21,9 +21,12 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
     if (run.paused) return cancel();
     changed();
   }
+  let generation = 0;
   function cancel() {
-    timer?.();
+    generation++;
+    const stop = timer;
     timer = undefined;
+    stop?.();
   }
   function clear() {
     cancel();
@@ -43,11 +46,14 @@ export function sampled<T, S>(channel: Channel<T, S>, everyMs: number): Store<S 
     if (next === undefined) cancel();
     else {
       if (timer || run.paused) return;
+      const turn = ++generation;
       const stop = run.clock.after(everyMs, () => {
-        if (timer !== stop || !host.check() || timer !== stop) return;
+        if (turn !== generation || !host.check() || turn !== generation) return;
         timer = undefined;
         changed();
       });
+      // Registration can synchronously pause, end or replace this subscription.
+      if (turn !== generation) return stop();
       timer = stop;
     }
     value = next;

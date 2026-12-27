@@ -49,6 +49,32 @@ test("the opening deadline includes credential lookup and expired attempts canno
   live.end();
 });
 
+test("policy getters govern key admission, release and connection deadlines", () => {
+  class Policy {
+    get maxKeys() {
+      return 1;
+    }
+    get keepMs() {
+      return 0;
+    }
+    get connectTimeoutMs() {
+      return 10;
+    }
+  }
+  const time = setup();
+  const feed = testSource({ n: keyed(Number) }, { policy: new Policy() });
+  const live = createClient({ feed: feed.source }, time);
+  const { n } = live.events.feed;
+  const stop = n("A").on(() => {});
+  expect(() => n("B").status.subscribe(() => {})).toThrow(/maxKeys/);
+  stop();
+  expect(feed.at(0).stops).toBe(1);
+  n("B").on(() => {});
+  time.clock.advance(10);
+  expect(live.status.feed.getSnapshot().phase).toBe("waiting");
+  live.end();
+});
+
 test("a source uses one timer for joins, silence and holds and a busy link only moves the deadline", () => {
   const options = setup();
   const { clock } = options;
@@ -206,6 +232,20 @@ test("jitter grows to the cap, and only a stable interval with inbound traffic r
   expect(read().failures).toBe(0);
   expect(clock.draws()).toBe(4);
   expect(read().ready).toBe(5);
+  live.end();
+});
+
+test("the retry window doubles up to a configured cap longer than 31 doublings", () => {
+  const { attempts, clock, status, live } = owned(() => ({ start() {}, stop() {} }), {
+    retryMinMs: 1,
+    retryMaxMs: 2 ** 32,
+  });
+  for (let i = 0; i <= 33; i++) {
+    attempts[i]!.fail("retry");
+    const wait = Math.ceil(2 ** Math.min(i, 32) / 2);
+    expect(status().retryAt).toBe(clock.now() + wait);
+    clock.advance(wait);
+  }
   live.end();
 });
 

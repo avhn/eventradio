@@ -34,7 +34,7 @@ export function initial(store: Store<Health | Connection>) {
 export function observe(handle: object, store: Store<unknown>, notify: Stop): Stop {
   const stop = store.subscribe(notify);
   const signal = identity(handle)?.host.scope.signal;
-  if (!signal?.aborted) signal?.addEventListener("abort", notify);
+  if (!signal?.aborted) signal?.addEventListener("abort", notify, { once: true });
   return () => {
     signal?.removeEventListener("abort", notify);
     stop();

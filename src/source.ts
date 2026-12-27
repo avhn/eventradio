@@ -189,9 +189,9 @@ export function bind(name: string, spec: Definition, run: Run) {
       cancel = stop;
     }
   }
-  function check() {
+  function check(received?: number) {
     if (running()) {
-      const now = (run.now = clock.now());
+      const now = (run.now = received ?? clock.now());
       run.swept = false;
       run.guard?.(now);
       // Check every deadline, but avoid rewriting the same timestamp several times per event.

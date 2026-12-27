@@ -42,6 +42,8 @@ export interface Writer extends Scope {
   active(): boolean;
   live(): boolean;
   publish(state: unknown, freshness: Health["freshness"], change?: unknown): void;
+  // A store commits its duplicate history immediately after live(), before calling listeners.
+  commit?: Writer["publish"];
   // Count this input as lost without retiring the writer.
   problem(cause?: unknown): void;
   lost(code?: "adapter" | "decode" | "overflow" | "refused" | "recovery", cause?: unknown): void;

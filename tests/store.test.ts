@@ -254,6 +254,37 @@ test("partial event registration is rolled back before retry", () => {
   live.end();
 });
 
+test("stopping during a failed attachment cannot leave a partial subscription on remount", () => {
+  const time = setup();
+  const handlers = new Map<string, Stop>();
+  let first = true;
+  const feed = fromStore(
+    {
+      getSnapshot: () => 1,
+      on(name: string, notify: Stop) {
+        if (name === "status" && first) {
+          first = false;
+          stop();
+          throw new Error("Not ready.");
+        }
+        handlers.set(name, notify);
+        return () => handlers.delete(name);
+      },
+    },
+    { events: ["update", "status"] },
+  );
+  const live = createClient({ feed }, time);
+  const { update } = live.events.feed;
+  live.pause();
+  const stop = update.on(() => {});
+  live.resume();
+  expect(handlers.size).toBe(0);
+  update.on(() => {});
+  expect([...handlers.keys()]).toEqual(["update", "status"]);
+  live.end();
+  expect(handlers.size).toBe(0);
+});
+
 for (const limit of ["size", "age", "work"]) {
   test(`the ${limit} limit also applies to a synchronous store read`, () => {
     const options = setup();
@@ -275,6 +306,62 @@ for (const limit of ["size", "age", "work"]) {
     live.end();
   });
 }
+
+test("an expired store read cannot suppress the first successful sample on retry", () => {
+  const options = setup();
+  const sensor = device();
+  const feed = fromStore(sensor, {
+    limits: { ageMs: 20 },
+    current() {
+      if (sensor.reads === 1) options.clock.jump(20);
+      return true;
+    },
+  });
+  const live = createClient({ feed }, options);
+  const values: number[] = [];
+  const { update } = live.events.feed;
+  update.on((n) => values.push(n));
+  expect(update.value.getSnapshot()).toBeUndefined();
+  expect(options.errors.map((error) => error.code)).toEqual(["overflow"]);
+  options.clock.advance(125);
+  expect(update.value.getSnapshot()).toBe(100);
+  expect(values).toEqual([100]);
+  live.end();
+});
+
+test("a sample expiring on the last clock read before publication is not a duplicate on retry", () => {
+  const time = setup();
+  const sensor = device();
+  let ticks = 0;
+  const clock = {
+    ...time.clock,
+    now() {
+      if (ticks > 0 && --ticks === 0) time.clock.jump(1);
+      return time.clock.now();
+    },
+  };
+  const feed = fromStore(sensor, {
+    limits: { ageMs: 20 },
+    current() {
+      if (sensor.reads === 1) {
+        time.clock.jump(19);
+        ticks = 2;
+      }
+      return true;
+    },
+  });
+  const live = createClient({ feed }, { ...time, clock });
+  const { update } = live.events.feed;
+  const values: number[] = [];
+  update.on((n) => values.push(n));
+  expect(update.value.getSnapshot()).toBeUndefined();
+  expect(time.errors.map((error) => error.code)).toEqual(["overflow"]);
+  clock.advance(125);
+  expect(update.value.getSnapshot()).toBe(100);
+  expect(update.status.getSnapshot().freshness).toBe("current");
+  expect(values).toEqual([100]);
+  live.end();
+});
 
 test("a throwing cleanup cannot keep the other signal attached or interrupt teardown", () => {
   const options = setup();

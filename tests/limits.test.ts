@@ -121,6 +121,87 @@ test("default charges distinguish text, binary and other values and reject unsaf
   live.end();
 });
 
+test("a short view is charged for its visible bytes", () => {
+  const options = setup();
+  const input = local({ note: () => 1 }, limits);
+  const live = createClient({ input: input.source }, options);
+  const seen: number[] = [];
+  live.events.input.note.on((n) => seen.push(n));
+  input.raw("note", new DataView(new ArrayBuffer(12), 6));
+  input.raw("note", new Uint8Array(12).subarray(6));
+  expect(seen).toEqual([1, 1]);
+  expect(options.errors).toEqual([]);
+  live.end();
+});
+
+for (const ending of [true, false]) {
+  test(`input is not inspected during ${ending ? "session abort" : "pause cleanup"}`, () => {
+    const first = testSource({ n: Number });
+    const bus = local({ n: Number });
+    const live = createClient({ first: first.source, bus: bus.source }, setup());
+    live.events.first.n.on(() => {});
+    first.at(0).open();
+    live.events.bus.n.on(() => {});
+    let inspected = false;
+    const data = new Proxy(
+      {},
+      {
+        has() {
+          inspected = true;
+          return false;
+        },
+      },
+    );
+    const signal = ending ? live.signal : first.at(0).joins[0]!.signal;
+    signal.addEventListener("abort", () => bus.raw("n", data));
+    if (!ending) live.pause();
+    live.end();
+    expect(inspected).toBe(false);
+  });
+}
+
+test("ending while checking the input size stops even the decoder", () => {
+  let checks = 0;
+  const input = local({ n: () => ++checks });
+  const live = createClient({ feed: input.source }, setup());
+  live.events.feed.n.on(() => {});
+  input.raw(
+    "n",
+    new Proxy(
+      {},
+      {
+        has() {
+          live.end();
+          return false;
+        },
+      },
+    ),
+  );
+  expect(checks).toBe(0);
+});
+
+test("a late sink ignores input even if inspecting its size would throw", () => {
+  const options = setup();
+  const wire = testSource({ n: Number });
+  const live = createClient({ feed: wire.source }, options);
+  live.events.feed.n.on(() => {});
+  wire.at(0).open();
+  const old = wire.at(0).joins[0]!;
+  live.end();
+  let inspected = false;
+  const input = new Proxy(
+    {},
+    {
+      has() {
+        inspected = true;
+        throw new Error("Retired input.");
+      },
+    },
+  );
+  expect(() => old.receive(input)).not.toThrow();
+  expect(inspected).toBe(false);
+});
+
 test("a promise or an absent decoder result breaks coverage and reports once", async () => {
   const options = setup();
   const result = Promise.reject(new Error("async"));

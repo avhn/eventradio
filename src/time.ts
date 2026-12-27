@@ -41,25 +41,24 @@ export function settings(name: string, options: Policy) {
     retryMaxMs: 30000,
     maxKeys: 4096,
   };
-  // Read these two by name. In an object of a class they can be getters.
-  const { limits: part, silenceMs, ...given } = options;
+  const { limits: part, silenceMs } = options;
   const limits = bounded(part, { count: 4096, bytes: 262144, ageMs: 5000 });
-  const policy = { ...times, ...given, limits, silenceMs: silenceMs ?? Infinity };
-  // An adapter can pass its own options along. Check only the ones that belong to a policy.
-  for (const option in times)
-    if (option !== "keepMs" || policy.keepMs !== 0)
-      whole(name, option, policy[option as keyof typeof times]);
+  // Read only policy fields, including getters inherited from a class.
+  for (const option of Object.keys(times) as (keyof typeof times)[]) {
+    if (option in options) times[option] = options[option]!;
+    if (option !== "keepMs" || times.keepMs !== 0) whole(name, option, times[option]);
+  }
   whole(name, "silenceMs", silenceMs ?? 1);
   for (const option in limits) whole(name, `limits.${option}`, limits[option as keyof Limits]);
-  if (policy.retryMaxMs < policy.retryMinMs)
+  if (times.retryMaxMs < times.retryMinMs)
     throw new RangeError(`${name}: Set retryMaxMs to at least retryMinMs.`);
-  return policy;
+  return { ...times, limits, silenceMs: silenceMs ?? Infinity };
 }
 
 export type Settings = ReturnType<typeof settings>;
 
 export function delay(policy: Settings, failures: number, clock: Clock) {
-  const window = Math.min(policy.retryMaxMs, policy.retryMinMs * 2 ** Math.min(failures - 1, 30));
+  const window = Math.min(policy.retryMaxMs, policy.retryMinMs * 2 ** (failures - 1));
   const half = Math.floor(window / 2);
   return window - half + Math.floor(clock.random() * (half + 1));
 }
