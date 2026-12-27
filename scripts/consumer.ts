@@ -126,7 +126,11 @@ try {
   ]) {
     await cp(join(root, file), join(app, file));
   }
-  await cp(join(root, "examples"), join(app, "examples"), { recursive: true });
+  // The apps and the moving programs have packages of their own.
+  await cp(join(root, "examples"), join(app, "examples"), {
+    recursive: true,
+    filter: (path) => !/examples[\\/](apps|moving)/.test(path),
+  });
   await $`bun install --ignore-scripts --prefer-offline ${offline}`.cwd(app);
   // Use the exact installed peers without letting the consumer resolve eventradio from src.
   for (const name of integrations) {

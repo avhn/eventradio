@@ -26,6 +26,9 @@ const gates: readonly Gate[] = [
   },
   { name: "size", command: script("size"), needs: ["build"] },
   { name: "consumer", command: script("consumer"), needs: ["build"] },
+  { name: "history", command: [bun, "scripts/verify-history.ts"], needs: ["build"] },
+  { name: "declarations", command: [bun, "scripts/verify-declarations.ts"], needs: ["build"] },
+  { name: "apps", command: [bun, "scripts/verify-apps.ts"], needs: ["build"] },
   { name: "node", command: ["node", "--test", "tests/node.mjs"], needs: ["build"] },
 ];
 // Keep timing measurements away from the other checks.

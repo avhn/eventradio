@@ -290,6 +290,7 @@
     "soak": "bun scripts/soak.ts",
     "site:dev": "bun site/index.html",
     "site:build": "bun scripts/site.ts",
+    "test:browser": "bun scripts/verify-browser.ts",
     "site:test": "bun scripts/browser.ts"
   }
 }
