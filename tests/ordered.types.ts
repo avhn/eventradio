@@ -1,4 +1,4 @@
-import { createClient, keyed, type Channel } from "eventradio";
+import { createClient, keyed, type Channel, type Decoder } from "eventradio";
 import { ordered, type Order, type Position, type Replay, type Snapshot } from "eventradio/ordered";
 import { testSource } from "eventradio/testing";
 
@@ -125,6 +125,36 @@ function makeDecoder<T>(read: (raw: unknown) => T) {
 function makeReader<S>(read: (raw: unknown) => S) {
   return (raw: unknown): Snapshot<S> => ({ at: 0, state: read(raw) });
 }
+// A concrete factory needs no type arguments or intermediate variable.
+const changeDecoder = () => makeDecoder(decode);
+const titleReader = () => makeReader((raw) => ({ title: String(raw) }));
+ordered({
+  mode: "dense",
+  decode: changeDecoder(),
+  position: (event) => event.seq,
+  snapshot,
+  readSnapshot: titleReader(),
+  apply: (state, event) => ({ title: state.title + event.name }),
+});
+
+// Give nested generic calls their own context before inferring the callbacks.
+const inline = ordered({
+  mode: "linked",
+  decode: makeDecoder((raw) => decode(raw)) satisfies Decoder<unknown>,
+  previous: (event) => event.after,
+  position: (event) => event.seq,
+  snapshot,
+  readSnapshot: makeReader((raw) => ({ title: String(raw) })) satisfies Decoder<Snapshot<unknown>>,
+  apply: (state, event) => ({ title: state.title + event.name }),
+});
+const direct = createClient({ feed: testSource({ inline }).source }).events.feed.inline;
+direct.on((event) => event.seq.toFixed());
+direct.value.getSnapshot()?.state.title.toUpperCase();
+// @ts-expect-error An inline helper does not add state fields to a change.
+direct.on((event) => void event.title);
+// @ts-expect-error The state does not include a sequence.
+void direct.value.getSnapshot()?.state.seq;
+
 const helperDecode = makeDecoder(decode);
 const helperRead = makeReader((raw) => ({ title: String(raw) }));
 const withHelpers = ordered({

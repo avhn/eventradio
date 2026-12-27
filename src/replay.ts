@@ -1,6 +1,6 @@
 import type { Order, Position, Replay } from "./ordered.js";
 import {
-  Chain,
+  type Chain,
   change,
   check,
   compare,
@@ -41,10 +41,17 @@ export function page<T, S>(
   head: Position,
   boundary: number | undefined,
   live: Chain<T>,
+  chain: Chain<T>,
   valid: () => boolean,
 ) {
-  const { items, next } = reply;
-  const end = check(reply.end);
+  const items = reply.items;
+  requireValid(valid());
+  const next = reply.next;
+  requireValid(valid());
+  const rawEnd = reply.end;
+  requireValid(valid());
+  const end = check(rawEnd);
+  requireValid(valid());
   const remaining = compare(head, end);
   const progress = compare(end, after);
   requireValid(epoch(end) === epoch(after) && remaining >= 0 && progress >= 0);
@@ -53,45 +60,55 @@ export function page<T, S>(
   );
   requireValid(Array.isArray(items));
   const length = items.length;
+  requireValid(Number.isSafeInteger(length) && length >= 0);
   if (length > writer.limits.count) throw overflow;
   if (order.mode === "dense") requireValid(seq(end) - seq(after) <= length);
   const until = writer.clock.now() + writer.limits.ageMs;
   const cut = next ? { head, next, until } : undefined;
-  const chain = new Chain<T>();
-  // The completion already owns one slot and one byte in the dispatch queue.
+  // Reserve a slot and at least one byte per item. The completion owns the first.
   let count = Math.max(0, length - 1);
-  let bytes = -1;
-  for (let i = 0; i < length; i++) bytes += size(items[i]);
-  bytes = Math.max(0, bytes);
+  let bytes = count;
   charge(writer, count + Number(!!cut), bytes + (cut ? size(cut.next) : 0));
   try {
+    // Decode exactly the values we charged, even if an index is a getter.
+    const inputs: { raw: unknown; base: number }[] = [];
     for (let i = 0; i < length; i++) {
       requireValid(valid());
       const raw: unknown = items[i];
-      const event = sync(order.decode(raw));
       requireValid(valid());
       const base = size(raw);
+      charge(writer, 0, base - 1);
+      bytes += base - 1;
+      inputs.push({ raw, base });
+    }
+    for (const { raw, base } of inputs) {
+      requireValid(valid());
+      const event = sync(order.decode(raw));
+      requireValid(valid());
       const item = change(order, event, base, until, valid);
       requireValid(valid());
-      charge(writer, 0, item.bytes - base);
-      bytes += item.bytes - base;
       const fromBoundary = compare(item.at, after);
       requireValid(
         epoch(item.at) === epoch(after) && fromBoundary >= 0 && compare(item.at, end) <= 0,
       );
+      const duplicate = !fromBoundary || chain.overlaps(item);
       if (!fromBoundary) {
         // A snapshot has no predecessor, so the first boundary copy supplies it.
         boundary ??= item.before;
         requireValid(item.before === boundary);
-      } else if (!chain.overlaps(item)) {
+      } else if (!duplicate) {
         requireValid(item.before >= seq(after));
         live.overlaps(item);
         chain.add(item);
-        continue;
       }
-      writer.trace?.("duplicate");
+      // An expanded item can exceed the budget without invalidating its link.
+      if (item.bytes > base) {
+        charge(writer, 0, item.bytes - base);
+        bytes += item.bytes - base;
+      }
+      if (duplicate) writer.trace?.("duplicate");
     }
-    requireValid(chain.covers(after, end));
+    requireValid(valid() && chain.covers(after, end));
   } catch (cause) {
     if (cut) charge(writer, -1, -size(cut.next));
     charge(writer, -count, -bytes);
@@ -104,5 +121,5 @@ export function page<T, S>(
     bytes -= item.bytes;
     charge(writer, -1, -item.bytes);
   }
-  return { chain, cut, consume, release: () => charge(writer, -count, -bytes) };
+  return { cut, consume, release: () => charge(writer, -count, -bytes) };
 }

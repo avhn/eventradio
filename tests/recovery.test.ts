@@ -106,6 +106,22 @@ test("a request expires at equality even with no input or when its timer is late
   }
 });
 
+test("a clock correction can make the second buffered change expire first", async () => {
+  for (const late of [true, false]) {
+    const feed = setupFeed({ seed, ageMs: 10 });
+    feed.send(44);
+    feed.clock.jump(-5);
+    feed.send(42);
+    if (late) feed.clock.jump(10);
+    else feed.clock.advance(10);
+    await feed.pages[0]!.send({ head: 43, end: 43, items: [42, 43] });
+    expect(feed.changes).toEqual([]);
+    expect(feed.errors.map(({ code }) => code)).toEqual(["overflow"]);
+    expect(feed.current).toEqual([]);
+    feed.end();
+  }
+});
+
 test("a buffered change keeps its original deadline through pagination and application", async () => {
   const feed = setupFeed({
     seed,

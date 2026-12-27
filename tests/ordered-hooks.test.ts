@@ -57,6 +57,22 @@ test("each configured limit must be a positive safe integer", () => {
   }
 });
 
+test("each join uses the limits that were checked when building the rule", () => {
+  let reads = 0;
+  const feed = fixture({
+    limits: {
+      get count() {
+        return ++reads === 1 ? 1 : Infinity;
+      },
+    },
+  });
+  feed.wire.at(0).open();
+  feed.wire.raw("change", 43);
+  feed.wire.raw("change", 44);
+  expect(feed.errors.map(({ code }) => code)).toEqual(["overflow"]);
+  feed.end();
+});
+
 for (const name of ["position", "previous", "bytes", "seed"]) {
   test(`a rejected promise from ${name} is observed and reported once`, async () => {
     const feed = fixture({ [name]: () => Promise.reject(new Error("Invalid result.")) });
@@ -132,6 +148,148 @@ test("pausing when replay finds a buffered copy stops the reducer", async () => 
   expect(feed.status().phase).toBe("waiting");
   expect(feed.state()).toEqual({ at: 41, state: 100 });
   expect(reduced).toEqual([]);
+  feed.end();
+});
+
+test("an abort listener that pauses during a reset cannot erase the new link", async () => {
+  let reset = false;
+  const feed = fixture({
+    position: (seq) => ({ epoch: 1, seq }),
+    previous: () => ({ epoch: 1, seq: reset ? 41 : 42 }),
+    seed: () => ({ at: 41, state: 100 }),
+    replay({ signal }) {
+      signal.addEventListener("abort", () => feed.client.pause(), { once: true });
+      return Promise.resolve("expired" as const);
+    },
+    readSnapshot: () => ({ at: { epoch: 1, seq: 41 }, state: 100 }),
+  });
+  feed.wire.at(0).open();
+  feed.wire.raw("change", 43);
+  reset = true;
+  feed.client.resume();
+  feed.wire.at(1).open();
+  feed.wire.raw("change", 43);
+  await Promise.resolve();
+  expect(feed.seen).toEqual([]);
+  expect(feed.errors.map(({ code }) => code)).toEqual(["decode"]);
+  feed.end();
+});
+
+test("discarding an expanded linked change cannot hide its predecessor", async () => {
+  let large = true;
+  const feed = fixture({
+    previous: () => (large ? 42 : 41),
+    bytes: () => (large ? 2049 : 1024),
+    limits: { bytes: 2048 },
+  });
+  feed.wire.at(0).open();
+  await Promise.resolve();
+  feed.wire.raw("change", 43);
+  large = false;
+  feed.clock.advance(125);
+  feed.wire.raw("change", 43);
+  await Promise.resolve();
+  expect(feed.seen).toEqual([]);
+  expect(feed.status().freshness).toBe("stale");
+  expect(feed.errors.map(({ code }) => code)).toEqual(["overflow", "decode"]);
+  feed.end();
+});
+
+test("an expanded replay item cannot erase its own link or the checked prefix", async () => {
+  for (const items of [[50], [47, 50]]) {
+    let retry = false;
+    const feed = fixture({
+      seed: () => ({ at: 41, state: 100 }),
+      replay: () => Promise.resolve({ head: 50, end: 50, items }),
+      previous: (n) => (n === 50 && !retry ? 47 : 41),
+      limits: { bytes: 1024 * items.length },
+      bytes: (n) => (n === 50 && !retry ? 1025 : 1024),
+    });
+    feed.wire.at(0).open();
+    await Promise.resolve();
+    expect(feed.errors.map(({ code }) => code)).toEqual(["overflow"]);
+    retry = true;
+    feed.clock.advance(125);
+    feed.wire.raw("change", 50);
+    await Promise.resolve();
+    expect(feed.status().freshness).toBe("stale");
+    expect(feed.seen).toEqual([]);
+    expect(feed.errors.map(({ code }) => code)).toEqual(["overflow", "decode"]);
+    feed.end();
+  }
+});
+
+test("pausing on a duplicate during validation retains links without applying the page", async () => {
+  let retry = false;
+  const feed = fixture(
+    {
+      seed: () => ({ at: 41, state: 100 }),
+      previous: (n) => (n === 50 && !retry ? 47 : 41),
+      replay: () => Promise.resolve({ head: 50, end: 50, items: retry ? [50] : [47, 50, 50] }),
+    },
+    ({ code }) => {
+      if (code === "duplicate") feed.client.pause();
+    },
+  );
+  feed.wire.at(0).open();
+  await Promise.resolve();
+  expect(feed.status().phase).toBe("waiting");
+  retry = true;
+  feed.client.resume();
+  feed.wire.at(1).open();
+  await Promise.resolve();
+  expect(feed.seen).toEqual([]);
+  expect(feed.state()?.at).toBe(41);
+  expect(feed.errors.map(({ code }) => code)).toEqual(["recovery"]);
+  feed.end();
+});
+
+test("ending while sizing a snapshot prevents the reader from running", async () => {
+  const calls: string[] = [];
+  const raw = new Proxy(
+    {},
+    {
+      has() {
+        calls.push("size");
+        feed.client.end();
+        return false;
+      },
+    },
+  );
+  const feed = fixture({
+    snapshot: () => Promise.resolve(raw),
+    readSnapshot() {
+      calls.push("read");
+      return { at: 41, state: 100 };
+    },
+  });
+  feed.wire.at(0).open();
+  await Promise.resolve();
+  expect(calls).toEqual(["size"]);
+  feed.end();
+});
+
+test("a linked change interrupted in apply still constrains the next replay", async () => {
+  let interrupted = false;
+  const feed = fixture({
+    previous: (n) => (interrupted ? n - 1 : 41),
+    apply(state, n) {
+      if (!interrupted) {
+        interrupted = true;
+        feed.client.pause();
+      }
+      return state + n;
+    },
+    replay: () => Promise.resolve({ head: 43, end: 43, items: [42, 43] }),
+  });
+  feed.wire.at(0).open();
+  await Promise.resolve();
+  feed.wire.raw("change", 43);
+  feed.client.resume();
+  feed.wire.at(1).open();
+  await Promise.resolve();
+  expect(feed.seen).toEqual([]);
+  expect(feed.errors.map(({ code }) => code)).toEqual(["recovery"]);
   feed.end();
 });
 

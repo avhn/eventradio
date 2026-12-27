@@ -161,6 +161,7 @@ export function ordered<T, S>(
     if (typeof fields[name] !== "function")
       throw new TypeError(`Ordered events: Use a function for ${name}.`);
   }
+  let limits: Partial<Record<keyof Limits, number>> | undefined;
   callback("decode");
   callback("position");
   if (mode !== "increasing") {
@@ -170,16 +171,29 @@ export function ordered<T, S>(
     callback("apply");
     for (const name of ["bytes", "seed", "replay"] as const)
       if (options[name] !== undefined) callback(name);
-    const { count = 1, bytes = 1, ageMs = 1 } = options.limits ?? {};
-    whole("ordered", "limits.count", count);
-    whole("ordered", "limits.bytes", bytes);
-    whole("ordered", "limits.ageMs", ageMs);
+    const configured = options.limits;
+    if (configured) {
+      limits = {};
+      for (const name of ["count", "bytes", "ageMs"] as const) {
+        const value = configured[name];
+        if (value === undefined) continue;
+        whole("ordered", `limits.${name}`, value);
+        limits[name] = value;
+      }
+    }
   }
   return projection({
     decode: options.decode,
     "eventradio.v1.project"(key, report, event, policy, recover) {
       if (options.mode !== "increasing")
-        return attach(options, key, (cause) => report("recovery", event, cause), policy, recover);
+        return attach(
+          options,
+          key,
+          (cause) => report("recovery", event, cause),
+          policy,
+          recover,
+          limits,
+        );
       let floor: Position | undefined;
       return {
         get retain() {

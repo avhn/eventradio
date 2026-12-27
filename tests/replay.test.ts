@@ -119,6 +119,125 @@ test("new gaps during catch-up share the same page limit even without continuati
   feed.end();
 });
 
+test("a page that cannot fit beside live data stops before reading more items", async () => {
+  for (const limits of [{ count: 2 }, { bytes: 2048 }]) {
+    const feed = setupFeed({ seed, ...limits });
+    feed.send(44);
+    let reads = 0;
+    const items = ["0".repeat(350) + "42", "43"];
+    Object.defineProperty(items, limits.count ? 0 : 1, {
+      get() {
+        reads++;
+        return "43";
+      },
+    });
+    await feed.pages[0]!.send({ head: 43, end: 43, items });
+    expect(reads).toBe(0);
+    expect(feed.errors.map(({ code }) => code)).toEqual(["overflow"]);
+    expect(feed.changes).toEqual([]);
+    feed.end();
+  }
+});
+
+test("a full byte budget or expired request stops replay before the next getter", async () => {
+  for (const limit of ["bytes", "age"]) {
+    const feed = setupFeed({ seed, bytes: limit === "bytes" ? 6 : 12, ageMs: 10 });
+    const reads: number[] = [];
+    const items = Object.defineProperties(["42", "43"], {
+      0: {
+        get() {
+          reads.push(42);
+          if (limit === "age") feed.clock.jump(10);
+          return "42";
+        },
+      },
+      1: {
+        get() {
+          reads.push(43);
+          throw new Error("No capacity left.");
+        },
+      },
+    });
+    await feed.pages[0]!.send({ head: 43, end: 43, items });
+    expect(reads).toEqual([42]);
+    expect(feed.errors.map(({ code }) => code)).toEqual(["overflow"]);
+    expect(feed.changes).toEqual([]);
+    feed.end();
+  }
+});
+
+test("a replay getter that ends the session stops inspection of its result", async () => {
+  for (const field of ["head", "end", "item"]) {
+    const feed = setupFeed({ seed });
+    const probes: PropertyKey[] = [];
+    function probe(_: object, key: PropertyKey) {
+      probes.push(key);
+      return false;
+    }
+    const reply = { head: 42, end: 42, items: [42] };
+    const item = field === "item";
+    Object.defineProperty(item ? reply.items : reply, item ? 0 : field, {
+      get() {
+        feed.client.end();
+        return new Proxy({}, { get: probe, has: probe });
+      },
+    });
+    await feed.pages[0]!.send(reply);
+    expect(probes).toEqual([]);
+    expect(feed.changes).toEqual([]);
+    feed.end();
+  }
+});
+
+test("a replay item cannot switch values between size checking and decoding", async () => {
+  const feed = setupFeed({ seed, bytes: 6 });
+  let reads = 0;
+  const items = Object.defineProperty([""], 0, {
+    get: () => (++reads === 1 ? "42" : "0".repeat(1000) + "42"),
+  });
+  await feed.pages[0]!.send({ head: 42, end: 42, items });
+  expect(reads).toBe(1);
+  expect(feed.changes).toEqual([42]);
+  expect(feed.current).toEqual([42]);
+  feed.end();
+});
+
+test("pausing while checking a reply cannot raise the next request's floor or inspect more items", async () => {
+  for (const pause of ["head", "item"]) {
+    const feed = setupFeed({ seed });
+    const reads: number[] = [];
+    const items = Object.defineProperties([42, 43], {
+      0: {
+        get() {
+          reads.push(42);
+          feed.client.pause();
+          return 42;
+        },
+      },
+      1: {
+        get() {
+          reads.push(43);
+          return 43;
+        },
+      },
+    });
+    await feed.pages[0]!.send({
+      get head() {
+        if (pause === "head") feed.client.pause();
+        return 43;
+      },
+      end: 43,
+      items,
+    });
+    feed.client.resume();
+    feed.wire.at(1).open();
+    expect(feed.pages[1]?.through).toBe(pause === "head" ? 41 : 43);
+    expect(reads).toEqual(pause === "head" ? [] : [42]);
+    expect(feed.changes).toEqual([]);
+    feed.end();
+  }
+});
+
 test("a verified prefix frees capacity for input received later in the same page", async () => {
   const feed = setupFeed({ seed, count: 2, bytes: 2048 });
   feed.price.on((n) => {

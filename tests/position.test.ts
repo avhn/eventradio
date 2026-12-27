@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createClient } from "eventradio";
 import { ordered, type Position, type Recovery, type Replay } from "eventradio/ordered";
 import { testSource } from "eventradio/testing";
+import { Chain } from "../src/position.js";
 import { setup } from "./helper.js";
 
 function at(seq: number, epoch = 0) {
@@ -52,13 +53,14 @@ function linked(start = 41, count = 256) {
     pages,
     snapshots,
     changes,
+    channel,
     status: channel.status.getSnapshot,
     state: channel.value.getSnapshot,
     send: (item: ReturnType<typeof event>) => wire.emit("update", item),
     reconnect() {
       client.pause();
       client.resume();
-      wire.at(1).open();
+      wire.at(wire.starts - 1).open();
     },
     reply: (page: Replay) => reply(page),
     restore: (seq: Position) => restore(seq),
@@ -149,6 +151,112 @@ test("a later page cannot skip a known position just because the connection brok
   feed.end();
 });
 
+test("a malformed page length cannot disable the pending count limit", async () => {
+  const feed = linked();
+  feed.reply({ head: 41, end: 41, items: new Proxy([], { get: () => NaN }) });
+  await Promise.resolve();
+  expect(feed.status().freshness).toBe("stale");
+  expect(feed.errors.map(({ code }) => code)).toEqual(["recovery"]);
+  feed.end();
+});
+
+test("reconnecting cannot let a page skip a known predecessor or an earlier live link", async () => {
+  for (const missing of [45, 47]) {
+    const feed = linked();
+    feed.send(event(47, 45));
+    feed.send(event(55, 50));
+    feed.reconnect();
+    const prefix = missing === 45 ? [event(47, 41), event(50, 47)] : [event(45, 41), event(50, 45)];
+    feed.reply({ head: 55, end: 55, items: [...prefix, event(55, 50)] });
+    await Promise.resolve();
+    expect(feed.status().freshness).toBe("stale");
+    expect(feed.changes).toEqual([]);
+    expect(feed.snapshots[0]?.through).toEqual(at(55));
+    expect(feed.errors.map(({ code }) => code)).toEqual(["recovery"]);
+    feed.end();
+  }
+});
+
+for (const step of [1, 3]) {
+  test(`links of length ${step} do not rescan retained or earlier page items on each change`, () => {
+    const past = new Map<number, number>();
+    for (let i = 128; i > 0; i -= 2) past.set(i * step, (i - 1) * step);
+    const scan = spyOn(past, Symbol.iterator);
+    const keys = spyOn(past, "keys");
+    const chain = new Chain<number>(128 * step, past);
+    // A reset can empty the live chain before a shorter sequence starts.
+    const old = { at: 1000, before: 900, event: 1000, bytes: 1, until: 10 };
+    chain.add(old);
+    chain.remove(old);
+    const buffered = spyOn(chain.changes, "values");
+    for (let i = 1; i <= 128; i++) {
+      const at = i * step;
+      const item = { at, before: at - step, event: at, bytes: 1, until: 10 };
+      expect(chain.overlaps(item)).toBe(false);
+      chain.add(item);
+    }
+    expect(buffered).not.toHaveBeenCalled();
+    expect(scan.mock.calls.length + keys.mock.calls.length).toBeLessThan(2);
+    buffered.mockRestore();
+    scan.mockRestore();
+    keys.mockRestore();
+  });
+}
+
+test("a reconnect during a verified page preserves the remaining positions, not their payloads", async () => {
+  const feed = linked();
+  feed.channel.on(({ at }) => {
+    if (at.seq === 43) feed.reconnect();
+  });
+  feed.reply({ head: 50, end: 50, items: [event(43, 41), event(47, 43), event(50, 47)] });
+  await Promise.resolve();
+  feed.clock.advance(0);
+  expect(feed.pages[1]?.after).toEqual(at(43));
+  feed.reply({ head: 50, end: 50, items: [event(50, 43)] });
+  await Promise.resolve();
+  expect(feed.status().freshness).toBe("stale");
+  expect(feed.changes).toEqual([at(43)]);
+  expect(feed.errors.map(({ code }) => code)).toEqual(["recovery"]);
+  feed.end();
+});
+
+test("matching links can still be replayed after a disconnect and a reset forgets old links", async () => {
+  const feed = linked();
+  feed.send(event(47, 45));
+  feed.reconnect();
+  feed.reply({ head: 47, end: 47, items: [event(45, 41), event(47, 45)] });
+  await Promise.resolve();
+  expect(feed.status().freshness).toBe("current");
+  feed.send(event(55, 50));
+  feed.reconnect();
+  feed.send(event(56, 49, 1));
+  feed.restore(at(49, 1));
+  await Promise.resolve();
+  expect(feed.status().freshness).toBe("current");
+  expect(feed.changes).toEqual([at(45), at(47), at(56, 1)]);
+  expect(feed.errors).toEqual([]);
+  feed.end();
+});
+
+test("too many interrupted links require a snapshot covering the discarded links", async () => {
+  const feed = linked(41, 2);
+  for (const n of [47, 55, 65]) {
+    feed.send(event(n, n - 2));
+    feed.reconnect();
+  }
+  expect(feed.snapshots[0]?.through).toEqual(at(65));
+  feed.send(event(65, 63));
+  feed.restore(63);
+  await Promise.resolve();
+  expect(feed.status().freshness).toBe("stale");
+  expect(feed.changes).toEqual([]);
+  feed.clock.advance(125);
+  feed.restore(65);
+  await Promise.resolve();
+  expect(feed.status().freshness).toBe("current");
+  feed.end();
+});
+
 test("an epoch change first seen in history drops the old live links", async () => {
   const feed = linked();
   feed.send(event(47, 41));
@@ -160,6 +268,42 @@ test("an epoch change first seen in history drops the old live links", async () 
   await Promise.resolve();
   expect(feed.changes).toEqual([at(47, 1)]);
   expect(feed.status().freshness).toBe("current");
+  feed.end();
+});
+
+test("a live bridge to a new epoch must include the head reported by history", async () => {
+  for (const crossing of [true, false]) {
+    const feed = linked();
+    feed.reply({ head: at(47, 1), end: at(47, 1), items: [] });
+    await Promise.resolve();
+    expect(feed.snapshots[0]?.through).toEqual(at(47, 1));
+    if (!crossing) feed.send(event(47, 43, 1));
+    feed.send(event(50, crossing ? 43 : 47, 1));
+    feed.restore(at(43, 1));
+    await Promise.resolve();
+    expect(feed.status().freshness).toBe(crossing ? "stale" : "current");
+    expect(feed.changes).toEqual(crossing ? [] : [at(47, 1), at(50, 1)]);
+    feed.end();
+  }
+});
+
+test("a conflicting live link cannot skip the rejected history head on retry", async () => {
+  const feed = linked();
+  feed.send(event(50, 41));
+  feed.reply({ head: 47, end: 47, items: [event(47, 41)] });
+  await Promise.resolve();
+  expect(feed.errors.map(({ code }) => code)).toEqual(["recovery"]);
+  feed.clock.advance(125);
+  feed.send(event(50, 41));
+  feed.restore(41);
+  await Promise.resolve();
+  expect(feed.status().freshness).toBe("stale");
+  expect(feed.changes).toEqual([]);
+  feed.clock.advance(125);
+  feed.restore(50);
+  await Promise.resolve();
+  expect(feed.status().freshness).toBe("current");
+  expect(feed.changes).toEqual([]);
   feed.end();
 });
 
