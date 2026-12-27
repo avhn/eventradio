@@ -7,6 +7,7 @@ export function ask(url: string, question: string): Promise<string> {
   return new Promise((resolve, reject) => {
     void fetchEventSource(url, {
       method: "POST",
+      redirect: "error",
       body: question,
       signal: stop.signal,
       // Otherwise the library sends the question again when a hidden page is shown again.

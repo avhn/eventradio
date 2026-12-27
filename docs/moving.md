@@ -27,7 +27,7 @@ A decoder that throws or returns `undefined` skips only that message: `onError` 
 ## What is the same everywhere in step two
 
 - Nothing opens until the first listener subscribes, and the connection closes shortly after the last one leaves. Watching only the status opens nothing.
-- eventradio never gives up on its own. A failure is retried with a doubling delay and jitter: 125 to 250 ms first, at most 30 seconds. `retryMinMs` and `retryMaxMs` change that. The count starts over after 30 seconds of a working connection.
+- Temporary failures retry with a doubling delay and jitter: 125 to 250 ms first, at most 30 seconds before server minimums. `retryMinMs` and `retryMaxMs` change that. A stable connection with incoming traffic and active subscriptions [resets the delay](architecture.md#retries-and-minimum-waits). A permanent refusal or a clean end stops retries.
 - A connection attempt may take 10 seconds (`connectTimeoutMs`).
 - `live.status.inbox` replaces your open, close and error handlers. Each channel's `status` says whether its value is current. A new connection alone never makes an old value current.
 - `live.end()` replaces `close()`. Make a new client for the next login.
@@ -166,9 +166,9 @@ eventradio has no `send`. If the app sends commands, keep a handle on each socke
 | Close codes             | All reconnect                         | All reconnect unless `close` says refused          |
 | Opens                   | When constructed                      | On the first listener                              |
 | Credentials per attempt | A URL function                        | An endpoint function, with a login frame           |
-| Silent connection       | Not detected                          | Not detected unless you set `silenceMs` and `ping` |
+| Silent connection       | Not detected                          | `silenceMs` reconnects. Add `ping` to probe first. |
 
-See [SocketOptions](api.md#socketoptions) and [a token that expires](recipes.md#a-token-that-expires).
+The reply to `ping` must pass `protocol.read`. For a plain text `pong`, see the [hub reader](recipes.md#a-hub-on-bun). See also [SocketOptions](api.md#socketoptions) and [a token that expires](recipes.md#a-token-that-expires).
 
 ## Keep an EventSource
 
@@ -238,33 +238,55 @@ const inbox = sse(
 );
 ```
 
-**Check this before moving a request that does something.** eventradio treats the end of a stream as a lost connection and asks again, which sends your POST again. fetch-event-source without an `onclose` stops there.
+### One request with one answer
 
-The old request can repeat too. Unless you set `openWhenHidden: true`, fetch-event-source aborts when the page is hidden and sends the request again when it is shown, even if `onerror` throws. Set it on a request that must be sent once.
+**A POST can run twice.** When a 200 response stream ends, eventradio treats it as a lost connection and sends the request again. fetch-event-source without an `onclose` stops there.
 
-In step two, for one request with one answer, end the client at the last event and at the first problem. HTTP 204 ends a stream without reporting a problem, so watch the status as well:
+A 307 or 308 redirect can also send the POST again, before any error handler runs. Use the final URL and set `redirect: "error"` in the fetch-event-source options or in the plan you give `sse`. For a command that must not take effect twice, send an operation id and have the server ignore repeats of that id.
+
+In fetch-event-source, throw from `onerror` to stop retries. Also set `openWhenHidden: true`. Otherwise hiding the page aborts the request and showing it can send it again without calling `onerror`.
+
+In step two, use a separate client so ending it does not stop other sources. End it at the last event and at the first problem. HTTP 204 ends a stream without reporting a problem, so watch the status as well:
 
 ```ts
-const live = createClient(
-  { reply },
-  {
-    onError: (problem) => {
+import { createClient } from "eventradio";
+import { sse } from "eventradio/sse";
+
+function ask(url: string, question: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let text = "";
+    const reply = sse(
+      () => ({ url, redirect: "error" }),
+      { word: String, done: String },
+      {
+        fetch: (address, init) => fetch(address, { ...init, method: "POST", body: question }),
+      },
+    );
+    const live = createClient(
+      { reply },
+      {
+        onError: (problem) => {
+          live.end();
+          reject(new Error(problem.message, { cause: problem.cause }));
+        },
+      },
+    );
+    live.events.reply.word.on((word) => {
+      text += word;
+    });
+    live.events.reply.done.on(() => {
+      resolve(text);
       live.end();
-      reject(new Error(problem.message, { cause: problem.cause }));
-    },
-  },
-);
-live.events.reply.done.on(() => {
-  resolve(text);
-  live.end();
-});
-live.status.reply.subscribe(() => {
-  if (live.status.reply.getSnapshot().phase === "ended")
-    reject(new Error("The server ended the stream without an answer."));
-});
+    });
+    live.status.reply.subscribe(() => {
+      if (live.status.reply.getSnapshot().phase === "ended")
+        reject(new Error("The server ended the stream without an answer."));
+    });
+  });
+}
 ```
 
-The tests count the requests for a complete answer, a cut one and a page that is hidden while waiting, and check that HTTP 204 fails: [once-before.ts](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/once-before.ts) and [once-after.ts](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/once-after.ts).
+The tests run [once-before.ts](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/once-before.ts) and [once-after.ts](https://github.com/avhn/eventradio/blob/main/examples/moving/fetch-event-source/once-after.ts). They count requests for a complete answer, a cut one and a page hidden while waiting. They also check that HTTP 204 fails and that 307 and 308 redirects cannot repeat the POST.
 
 | What                   | fetch-event-source                  | Step two                                                  |
 | ---------------------- | ----------------------------------- | --------------------------------------------------------- |
@@ -366,4 +388,4 @@ export function watchFreshness<T>(channel: Channel<T>, markOutdated: (outdated: 
 }
 ```
 
-Watching status alone opens nothing, so keep the value or event listeners. Disconnect while the screen is visible. The value should stay marked until a complete one arrives. A plain decoder cannot tell whether it missed something, so its freshness stays `unknown`. If the server sends only changes, fetch the value again after a return, or [number the changes](ordered.md).
+Watching status alone opens nothing, so keep the value or event listeners. Disconnect while the screen is visible. The value should stay marked until a complete one arrives. With a plain decoder, a break marks a kept value `stale`, and the next event returns it to `unknown`, not `current`. If the server sends only changes, fetch the value again after a return, or [number the changes](ordered.md).

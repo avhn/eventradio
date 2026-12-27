@@ -236,6 +236,37 @@ describe("a reconnect that brings no new ID", () => {
 });
 
 describe("one answer", () => {
+  for (const [name, program] of Object.entries({ before: onceBefore, after: onceAfter })) {
+    for (const status of [307, 308]) {
+      test(`${name}: HTTP ${status} cannot repeat the question`, async () => {
+        const globals = page();
+        const requests: string[] = [];
+        const server = Bun.serve({
+          port: 0,
+          async fetch(request) {
+            const path = new URL(request.url).pathname;
+            requests.push(`${request.method} ${path} ${await request.text()}`);
+            if (path === "/ask")
+              return new Response(null, { status, headers: { Location: "/reply" } });
+            return new Response("event: done\ndata: ok\n\n", {
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          },
+        });
+        try {
+          const answer = await program
+            .ask(`http://localhost:${server.port}/ask`, "Hello")
+            .catch(() => "failed");
+          expect(requests).toEqual(["POST /ask Hello"]);
+          expect(answer).toBe("failed");
+        } finally {
+          await server.stop(true);
+          globals.remove();
+        }
+      });
+    }
+  }
+
   for (const [name, program] of Object.entries({ before: onceBefore, after: onceAfter }))
     test(`${name}: a hidden page does not send the question again`, async () => {
       const globals = page();

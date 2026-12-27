@@ -282,7 +282,7 @@ export function watchPrice(symbol: string, show: (price: number) => void) {
 
 ## A hub on Bun
 
-`servePrices` returns the options for `Bun.serve` and the hub. The client sends `ping` often enough for the server's heartbeat. See [the server guide](server.md).
+`servePrices` returns the options for `Bun.serve` and the hub. The client sends `ping` often enough for the server's heartbeat. Its `read` handles the text `pong` before passing other frames to `channels.read`, which expects JSON. See [the server guide](server.md).
 
 [examples/recipes/server-bun.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/server-bun.ts)
 
@@ -1046,13 +1046,17 @@ export function counters(refetch: (key: string) => void, options: Options = {}, 
 
 ## From polling to server-sent events
 
+Use `poll` for a read you can repeat. It makes another request even after a successful answer. For a single streamed reply, see how to block redirects and stop retries in [one request with one answer](moving.md#one-request-with-one-answer).
+
 Start with `createClient({ inbox: pollInbox(fetch) })`. This inbox sends one or more full counts in a header, for example `X-Unread: 3, 4, 0`. The listener sees them in order. `equal: Object.is` skips consecutive equal inputs. A `HEAD` request needs no response body.
 
 The app chooses `nextMs` after each answer. Here it waits five seconds after a change and thirty after a 304. Pass through `Retry-After` on success or failure. The client caps that header at 24 hours, not `nextMs`. To stop polling while hidden, pass `{ lifecycle: page({ pauseAfterMs: 0 }) }` to `createClient`. The next request waits for the aborted one to settle.
 
 Use `conditional: true` for a snapshot. After release, a new subscription needs the full count, not a 304 for an old `ETag`. A 304 or a response without `change` cannot set or clear the ETag. Leave `conditional` off for a stream cursor that must survive release.
 
-One cursor covers the source. Return one change or a list in `change`. Keep a listener for each required event. The cursor can pass unsubscribed names and does not wait for listeners to finish. The cursor also advances past a message that a decoder rejects, but such a message clears an ETag. A stream keeps its old cursor, but retiring a covered subscription can clear its ETag. Accept valid repeats on retry. [Check operation ids](architecture.md#polling) in the listener before applying side effects.
+One cursor covers the source. Return one change or a list in `change`. Keep a listener for each required event. The cursor can pass unsubscribed names and does not wait for listeners to finish.
+
+If an ordinary decoder throws or returns `undefined` and the channel stays subscribed, delivery continues and the stream cursor can advance. If an `ordered` decoder rejects a change, delivery stops and the channel rejoins. The next poll uses the old stream cursor, as it does after a pause or lost subscription during delivery. Either kind of rejection clears a conditional ETag. Earlier changes can repeat on retry. [Check operation ids](architecture.md#polling) in the listener before applying side effects.
 
 When the server starts sending `event: unread` with a count in `data:`, replace `pollInbox(fetch)` with `streamInbox(fetch)`. The decoder and every listener on `live.events.inbox.unread` stay the same.
 
@@ -1120,6 +1124,8 @@ export function streamInbox(fetch: StreamFetch) {
 ```
 
 ## Server-sent events
+
+`sse` reconnects when a 200 response stream ends. If your `fetch` sends a POST, both reconnects and redirects can repeat the command. For a finite reply, block redirects with `redirect: "error"` in the plan and stop retries as in [one request with one answer](moving.md#one-request-with-one-answer).
 
 Use this when a server accepts a bearer token on a GET and responds with `Content-Type: text/event-stream`. Pass `fetch` and your token reader to `alerts`. An `event: alert` line followed by `data: Rain` and a blank line delivers `"Rain"` to `alert`. Leave off `event:` to deliver to `message`. Both share the request. This server uses short ASCII ids, a renewable 401 and a permanent 403.
 
@@ -1449,7 +1455,8 @@ Use an existing framework app and start the [quick-start server](../README.md#qu
 - Pass a different channel to switch subscriptions. Pass `null` or `undefined` to stop listening and read an undefined value. If you supplied a selector, it receives `undefined` and can return a fallback. Pass an absent status store to read no status.
 - Server rendering opens no connection. The value starts as undefined and a supplied eventradio status store starts idle. These placeholders also apply to the first hydration render, except that Angular switches to live reads at its next browser render callback, which need not wait for hydration to finish. A Svelte readable that holds an eventradio status store starts with undefined and supplies its first status on mount.
 - On sign-out, call `oldLive.end()` and remove the inbox from your parent. On account switch, call `oldLive.end()` before passing a new client to the inbox. The examples require a `live` prop. If you keep a badge mounted without a client, pass an optional channel and its optional status store to the bindings directly.
-- To sample only the display, pass a selector and `{ everyMs: 200 }` to the value reader. For example, call `useValue(channel, n => n, { everyMs: 200 })`. Event handlers still receive every event. The status describes the latest channel value. `freshness === "current"` does not mean the displayed sample is the latest value.
+- To sample only the display, call `useValue(channel, { everyMs: 200 })`. With a selector, pass the options last: `useValue(channel, n => n?.toFixed(2), { everyMs: 200 })`. Event handlers still receive every event. The status describes the latest channel value. `freshness === "current"` does not mean the displayed sample is the latest value.
+- Keep selectors and sampling options separate. A function in the second argument is always a selector, even if it has an `everyMs` property. If a conditional returns either that function or an options object, TypeScript can infer only the options and give you the wrong result type.
 
 ### Sharing a client in React
 

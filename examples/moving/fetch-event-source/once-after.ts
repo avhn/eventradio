@@ -7,7 +7,7 @@ export function ask(url: string, question: string): Promise<string> {
   return new Promise((resolve, reject) => {
     let text = "";
     const reply = sse(
-      url,
+      () => ({ url, redirect: "error" }),
       { word: String, done: String },
       {
         fetch: (address, init) => fetch(address, { ...init, method: "POST", body: question }),

@@ -75,7 +75,7 @@ Socket.IO can deliver buffered events before `connect`. The adapter installs a l
 
 `src/parser.ts` reads one HTTP response as bytes. It keeps partial lines across chunks, joins `data` lines with a newline and dispatches at a blank line. A block without a name uses `message`. The resume id belongs to the whole stream, even when nobody wants the event that set it. A new login starts without the old id.
 
-`src/dispatch.ts` checks the input once per delivery, before calling listeners. The decoder must finish synchronously. Undefined is reserved for an empty value. A thrown error, an undefined result or a promise breaks coverage. The channel reports `decode` and retries the subscription. If the frame itself cannot be read, the source retries the connection instead.
+`src/dispatch.ts` checks the input once per delivery, before calling listeners. The decoder must finish synchronously. Undefined is reserved for an empty value. A thrown error, an undefined result or a promise breaks coverage. The channel reports `decode`. Whether it stays joined depends on [what failed](#rejected-messages). If the frame itself cannot be read, the source retries the connection instead.
 
 The channel publishes value and status before calling event handlers. Store subscribers then read the latest snapshot. Equal values by `Object.is` need no value notification. For ordinary event rules, handlers still get equal events. `getSnapshot()` returns the same object until a change and never checks a clock. Treat snapshots and events as immutable.
 
@@ -107,7 +107,9 @@ The first successful answer opens the source, even on a 304. Later answers keep 
 
 One cursor covers the whole source. Changes go to subscribed channels in list order. The cursor can advance past an unsubscribed event without decoding it. Adding a listener later does not recover that event. Keep a listener for each event you need. A listener's promise is not an acknowledgement. If you need to record which operations finished, keep that position in your app.
 
-The cursor also advances past a message that a decoder rejects, and the rest of the list is delivered. A pause or a lost subscription midway keeps the old cursor. A stream keeps its old cursor. A conditional poll can lose the old ETag if a covered subscription is retired. Earlier items can arrive again. Accept valid repeats in the decoder. Do not throw or return `undefined` to skip a repeat, because that marks the value stale. Check the operation id in the listener before applying a side effect. `equal` compares only with the last raw input delivered for that event in the same subscription.
+If an ordinary decoder throws or returns `undefined` and the subscription stays active, delivery continues. The stream cursor can advance past the rejected item. If an `ordered` decoder rejects a change, the channel must rejoin. Delivery stops at that item and the next poll uses the old stream cursor. A pause or lost subscription during delivery also prevents the cursor from advancing.
+
+Earlier items can arrive again on retry. Accept valid repeats in the decoder. Do not throw or return `undefined` to skip a repeat, because that marks the value stale. Check the operation id in the listener before applying a side effect. `equal` compares only with the last raw input delivered for that event in the same subscription.
 
 For snapshots, `conditional: true` drops an ETag when the subscription it covered is released. A 304 or an answer without `change` keeps the ETag, even with `cursor: null`. A replacement ETag is retained only if the answer covers at least one subscribed value and no decoder rejects it. After a rejected message the next request has no ETag, so the server sends the snapshot again. `equal` does not compare with a rejected input either. Neither a 304 nor an unchanged input proves a stale value current.
 
@@ -161,13 +163,13 @@ The default [policy](api.md#policy) allows 4096 items, 262144 bytes and 5000 ms 
 
 The session clock supplies wall time, timers and random samples. One timer in the source tracks the next connection, join, release or retry deadline. A heartbeat, partial stream event, early input or sampled reader can have its own timer. Moving a silence deadline on a busy link does not require replacing a timer for every message.
 
-Credentials, connection and readiness share `connectTimeoutMs`. A join answer has `joinTimeoutMs`. Both default to 10000 ms. A quiet connection stays open unless you ask for a silence check or a heartbeat. A probe after silence has `answerTimeoutMs` to get an answer, also 10000 ms by default. A heartbeat with `confirms` needs a specific reply. Other traffic alone cannot satisfy it.
+Credentials, connection and readiness share `connectTimeoutMs`. A join answer has `joinTimeoutMs`. Both default to 10000 ms. A plain WebSocket allows silence by default. Some [protocols](protocols.md) already send heartbeats. A probe after silence has `answerTimeoutMs` to get an answer, also 10000 ms by default. A heartbeat with `confirms` needs a specific reply. Other traffic alone cannot satisfy it.
 
 A sleeping computer can wake after a deadline but before the timer runs. The source checks the clock again before delivery and on `resume()`. A backward jump of more than 1000 ms makes elapsed time uncertain. The source moves retry deadlines with the clock and fails an existing attempt rather than trusting it.
 
 ## Returning to the app
 
-`createClient` attaches the optional [lifecycle](api.md#lifecycle) before returning the client. The lifecycle and the app can each pause it. Both must lift their pause before a source can start. A network return can shorten the current local retry delay, never a server deadline or a refusal.
+Pass the optional [lifecycle](api.md#lifecycle) to `createClient` to follow the page or app. The lifecycle and the app can each pause it. Both must lift their pause before a source can start. A network return can shorten the current local retry delay, never a server deadline or a refusal.
 
 [page](api.md#page) keeps hidden tabs connected by default. A freeze or `pagehide` pauses the session immediately. [native](api.md#native) waits for the first active state and pauses in the background by default. Both can delay a background pause with `pauseAfterMs`. The client checks that deadline before accepting late input, even if the timer never ran. A discarded page needs a new session.
 

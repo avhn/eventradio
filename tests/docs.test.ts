@@ -143,6 +143,136 @@ test(
   patience,
 );
 
+function section(text: string, heading: string) {
+  const body = text.split(/^## /m).find((part) => part.startsWith(`${heading}\n`));
+  if (!body) throw new Error(`Missing section: ${heading}`);
+  return body;
+}
+
+test("the silence and hub guides point to a reader that accepts the hub's text pong", async () => {
+  const start = section(readme, "Quick start");
+  expect(start).toContain("silenceMs");
+  expect(start).toContain("ping");
+  for (const guide of [
+    start,
+    section(readme, "Send from your server"),
+    section(await read("docs/server.md"), "A server and a client in one file"),
+    section(await read("llms.txt"), "Session rules and common mistakes"),
+  ]) {
+    expect(guide).toContain("`pong`");
+    expect(guide).toContain("recipes.md#a-hub-on-bun)");
+  }
+});
+
+test("both HTTP recipes point to the example that stops after one answer", async () => {
+  const recipes = await read("docs/recipes.md");
+  for (const heading of ["From polling to server-sent events", "Server-sent events"]) {
+    expect(section(recipes, heading)).toContain("(moving.md#one-request-with-one-answer)");
+  }
+});
+
+test("the one-answer POST rejects a redirect without following it", async () => {
+  const sample = blocks(await read("docs/moving.md"), "docs/moving.md").find((code) =>
+    code.includes("live.events.reply.done.on("),
+  );
+  const code = `
+    async function fetch(url, init) {
+      console.log(init.method, init.body, init.redirect);
+      return new Response(null, { status: 307, headers: { Location: "/reply" } });
+    }
+    ${sample}
+    await ask("http://localhost/ask", "Hello").catch(() => console.log("rejected"));`;
+  expect(run(["-e", code])).toBe("POST Hello manual\nrejected");
+});
+
+test("the polling guides distinguish a rejected ordered change from an ordinary rejection", async () => {
+  for (const guide of [
+    markdown.split("### `Answer`")[1]!.split("### ")[0]!,
+    section(await read("docs/architecture.md"), "Polling"),
+    section(await read("docs/recipes.md"), "From polling to server-sent events"),
+    section(await read("llms.txt"), "Poll until the server can stream"),
+  ]) {
+    expect(guide).toContain("`ordered`");
+    expect(guide).toContain("old stream cursor");
+  }
+});
+
+test("the compatibility guide lists the package peers and deprecated options", async () => {
+  const guide = await read("docs/compatibility.md");
+  const rows = guide.split("\n").filter((line) => line.startsWith("|"));
+  for (const [name, versions] of Object.entries(manifest.peerDependencies)) {
+    const row = rows.find((line) => line.includes(`\`${name}\``));
+    expect(row, name).toContain(versions.replaceAll("|", "\\|"));
+    expect(row, name).toContain(
+      manifest.devDependencies[name as keyof typeof manifest.peerDependencies],
+    );
+  }
+  for (const [, replacement, name] of markdown.matchAll(
+    /@deprecated Use (\w+).*\n\s*readonly (\w+)\?/g,
+  )) {
+    const row = rows.find((line) => line.includes(`\`${name}\``));
+    expect(row, name).toContain(`\`${replacement}\``);
+  }
+  expect(readme).toContain("(docs/compatibility.md)");
+  expect(await read("llms.txt")).toContain("(docs/compatibility.md)");
+});
+
+test("the protocol example drops a pending reload and queued work on logout", async () => {
+  const sample = blocks(await read("docs/protocols.md"), "docs/protocols.md").find((code) =>
+    code.includes("function follow<"),
+  );
+  const code = `${sample}
+    import { createClient } from "eventradio";
+    import { local } from "eventradio/local";
+    const bus = local({ changed: Number });
+    const live = createClient({ inbox: bus.source });
+    const answer = Promise.withResolvers<number>();
+    let reads = 0;
+    follow(live.events.inbox.changed, () => { reads++; return answer.promise; }, console.log);
+    bus.emit("changed", 1);
+    live.end();
+    answer.resolve(3);
+    await answer.promise;
+    console.log(reads, "read");`;
+  expect(run(["-e", code])).toBe("1 read");
+});
+
+test("the history examples use the assigned epoch even on two starts in the same millisecond", async () => {
+  const samples = blocks(await read("docs/server.md"), "docs/server.md");
+  const balance = samples.find((code) => code.includes('mode: "dense"'))!;
+  const staff = samples.find((code) => code.includes("const staff = createStream"))!;
+  // Exercise the hub without starting the HTTP server or the client.
+  const code = `
+    import { fakeClock } from "eventradio/testing";
+    const Date = { now: fakeClock([0], 1000).now };
+    const reserveEpoch = async () => Number(Bun.argv[2]);
+    ${balance.split("Bun.serve")[0]}
+    ${staff}
+    const request = new Request("http://localhost/history?event=delta&key=NOVA");
+    const snapshot = await (await hub.respond(request, "NOVA")).json();
+    console.log(snapshot.at.epoch, staff.publish("note", "Ready").epoch);`;
+  for (const epoch of ["1000", "1001"]) {
+    expect(run(["-e", code, "balance.ts", epoch])).toBe(`${epoch} ${epoch}`);
+  }
+});
+
+test("the login-bound stream still requires GET and closes on logout", async () => {
+  const sample = blocks(await read("docs/server.md"), "docs/server.md").find((code) =>
+    code.includes("function serve(request: Request, ended: AbortSignal)"),
+  );
+  const code = `${sample}
+    const login = new AbortController();
+    const url = "http://localhost/inbox";
+    const post = serve(new Request(url, { method: "POST" }), login.signal);
+    const consumed = new Request(url, { method: "POST", body: "already read" });
+    await consumed.text();
+    const rejected = serve(consumed, login.signal);
+    const get = serve(new Request(url), login.signal);
+    login.abort();
+    console.log(post.status, rejected.status, get.status, (await get.body.getReader().read()).done);`;
+  expect(run(["-e", code])).toBe("405 405 200 true");
+});
+
 test("the offline examples run without a server", async () => {
   const usage = blocks(await read("llms.txt"), "llms.txt");
   const guide = blocks(readme, "README.md");

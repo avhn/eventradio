@@ -49,11 +49,19 @@ const live = createClient({ market });
 live.events.market.quote("NOVA").on((n) => console.log("NOVA", n));
 ```
 
-In an app, put `events` in a module that both sides import. `publish` then takes only the names, keys and payloads your client can decode.
+In an app, put `events` in a module that both sides import. TypeScript then checks the names, keys and payload types in `publish`. The hub does not run your decoder. Check input before publishing it.
 
 Each socket needs its own handle. `hub.open(socket, user)` returns `{ message, close }`. Pass every incoming frame to `message`. Call `close` when the socket closes or fails.
 
-Without history nothing is sent on a join. A new listener waits for the next publication. After a reconnect the old value stays stale until then.
+Pass `{ protocol: channels }` to `webSocket`. The default client sends no join. The hub answers an accepted join with `joined`, not with a price. Without history, a publication before the join is lost to that reader. If you need to see the first update, subscribe and wait for the channel's `status` to say `active`, not just the connection to say `open`.
+
+The hub answers a text `ping` with a text `pong`. If you send probes, use the [reader in the Bun recipe](recipes.md#a-hub-on-bun). It handles `pong` before passing JSON frames to `channels.read`. Otherwise the reply causes a `decode` problem and a reconnect.
+
+### Sending a chat message
+
+The hub socket accepts only joins, leaves and the text `ping`. Sending a chat message on it closes it with 4002. Use a separate command, for example `POST /rooms/lobby/messages`. Check the sender's permission to write, validate the text, save the message and then call `await hub.publish("line", "lobby", text)` for a keyed `line` event. The hub's `authorize` checks permission to read, not to write.
+
+On the client, append each line in `live.events.chat.line("lobby").on(append)`. The channel value holds just the last line, not the conversation. Load missed messages after a break or use [numbered changes](#history-and-recovery).
 
 ## Where it runs
 
@@ -86,7 +94,7 @@ The hub does not repeat the check while a join lasts. When a user loses access, 
 
 With `history` the hub numbers the changes of each channel and keeps a bounded number of them. A client with an [ordered](ordered.md) rule can then replay what it missed, or load a snapshot. The live frames and the replay items look like `{ "at": { "epoch": 3, "seq": 41 }, "data": 25 }`. You publish only the data.
 
-Save this as `balance.ts` and run `bun balance.ts`. It prints a balance that grows by 25 every second.
+Save this as `balance.ts` and run `bun balance.ts 1`. It prints a balance that grows by 25 every second. The argument is the epoch. Increase it on every restart because this demo loses its history.
 
 ```ts
 import { createClient, keyed } from "eventradio";
@@ -135,7 +143,7 @@ const hub = createHub<typeof events, string>({
   authorize: (account, event, key) => event === "delta" && key === account,
   pendingPerUser: { id: (account) => account, limit: 64 },
   history: {
-    epoch: Date.now(),
+    epoch: Number(Bun.argv[2]),
     initial: 0,
     reduce: (balance, amount) => Number(balance) + Number(amount),
   },
@@ -187,7 +195,7 @@ When `respond` cannot serve a read, it answers with one of these statuses. The c
 |    403 | `authorize` returned `false`.                                                            |
 |    503 | The request was aborted, a work limit was reached, or a check or read failed.            |
 
-The client compares epochs before numbers. After the history is lost, for example on a restart with the memory store, the new epoch has to be larger than every earlier one. An old epoch makes new changes look like repeats. `Date.now()` at startup works as long as the clock is not set back. Otherwise keep a counter in durable storage and add one on each reset.
+The client compares epochs before sequence numbers. Every time you reset history, use an epoch strictly greater than all previous ones. Atomically increment a counter in durable storage before starting the new history. `Date.now()` alone is not enough: two resets in the same millisecond can reuse a position. A client can then mistake an old balance for the current one.
 
 By default the memory store keeps 256 changes, 262144 bytes and five minutes per channel. It holds at most 1024 channels and never drops one, so publishing to another new channel fails. Raise `channels` in the settings if you have one channel for each user. A reader that asks for older changes gets `"expired"` and loads a snapshot. To keep history elsewhere, pass a [HubStore](api.md#hubstore) instead of the settings.
 
@@ -279,20 +287,24 @@ const inbox = createStream<{ note: string }>();
 
 /** Abort `ended` when the user signs out or the login runs out. */
 export function serve(request: Request, ended: AbortSignal) {
-  const { url, headers } = request;
+  if (request.method !== "GET") return inbox.respond(request);
   const signal = AbortSignal.any([request.signal, ended]);
-  return inbox.respond(new Request(url, { headers, signal }));
+  return inbox.respond(new Request(request, { signal }));
 }
 ```
+
+`respond` accepts GET and returns 405 for other methods. Pass those requests through without wrapping them: middleware may have already read the body. In Node.js, keep the original `Request` alive while you rely on its signal. The stream retains the request you pass to `respond`. If you wrap another request as above, keep that original in your HTTP handler too.
 
 The filter works only in `respond`. `replay` returns every event in its range, and `snapshot` returns whatever your callback returns. Never serve either one to a reader who may see only part of the stream. Give each audience its own stream instead, and check that audience on the recovery route too.
 
 ```ts
 import { createStream } from "eventradio/server/sse";
 
-export const staff = createStream<{ note: string }>({ history: { epoch: Date.now() } });
-
+// Increment the stream's durable counter and return its new value.
+declare function reserveEpoch(): Promise<number>;
 declare function isStaff(request: Request): Promise<boolean>;
+
+export const staff = createStream<{ note: string }>({ history: { epoch: await reserveEpoch() } });
 
 export async function replay(request: Request) {
   if (!(await isStaff(request))) return new Response(null, { status: 403 });

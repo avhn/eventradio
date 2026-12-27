@@ -8,7 +8,7 @@ Each source listens. It does not send your app's commands. It works with `create
 
 ## Values after a break
 
-After a break, a kept value is marked `stale` and stays that way until a complete one arrives. A channel also has no value when you first join it, unless your server sends one then.
+A break marks a kept value `stale`. Reconnecting does not change that. A plain decoder gives the next event `unknown` freshness, not `current`. On the first join there is no value until the server sends one.
 
 eventradio does not ask these servers to send missed messages again, and it does not promise that you get them. You can turn on a replay in your server or in a join payload, such as Supabase broadcast replay. Replayed messages arrive like any other message. eventradio does not check that they fill the gap.
 
@@ -21,9 +21,10 @@ import type { Channel } from "eventradio";
 
 export function follow<T>(
   changes: Channel<unknown>,
-  load: () => Promise<T>,
+  load: (signal: AbortSignal) => Promise<T>,
   show: (value: T) => void,
 ) {
+  const { signal } = changes.scope;
   let seen = "";
   let breaks = 0;
   let wanted = false;
@@ -32,15 +33,15 @@ export function follow<T>(
     wanted = true;
     if (busy) return;
     busy = true;
-    while (wanted) {
+    while (wanted && !signal.aborted) {
       wanted = false;
       const before = breaks;
       try {
-        const value = await load();
-        // An answer from before a break must not look current.
-        if (before === breaks) show(value);
+        const value = await load(signal);
+        // The login or subscription may have ended during the request.
+        if (!signal.aborted && before === breaks) show(value);
       } catch (cause) {
-        console.error(cause);
+        if (!signal.aborted && before === breaks) console.error(cause);
       }
     }
     busy = false;
@@ -67,6 +68,8 @@ export function follow<T>(
   };
 }
 ```
+
+Pass the signal to `fetch` in `load`. Call the returned stop function when the screen closes. Ending the login aborts the signal. Even if the request finishes, its answer cannot reach the next login.
 
 These protocols give no order between your load and live messages. The example therefore never applies a message to a loaded value. It loads again. This needs a server that saves a change before it announces it.
 

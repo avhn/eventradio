@@ -45,6 +45,7 @@ This guide is for changing the repository. For using the package in an app, star
 | `tests/types.ts`, `scripts/consumer.ts`                      | Inference, rejected uses and checks against the packed package           |
 | `docs/server.md`, `docs/ordered.md`, `docs/debugging.md`     | The server entry points, recovery rules and ways to inspect delivery     |
 | `docs/protocols.md`                                          | Servers people already run, their logins, refusals and limits            |
+| `docs/compatibility.md`                                      | What stays the same within 1.x and what CI runs on                       |
 | `docs/api.md`, `scripts/api.ts`                              | Generated reference. Edit the comments in `src` and run `bun run docs`   |
 | `examples/recipes/`, `docs/recipes.md`                       | Checked examples and their exact copies                                  |
 | `examples/apps/`, `examples/moving/`, `docs/moving.md`       | Whole apps, programs before and after a move, and the guide to them      |

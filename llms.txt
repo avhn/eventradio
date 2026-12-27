@@ -38,7 +38,7 @@ Receive typed live events in a TypeScript app, and send them from your server. S
 | `eventradio/testing` | `fakeClock`, `testSource`, `record`, `replay`, `faults`, `FaultPlan` |
 | `eventradio/testing/contract` | `checkAdapter`, `Harness` |
 
-Install with `npm install eventradio` or `bun add eventradio`. The [API reference](docs/api.md), [server guide](docs/server.md), [protocols](docs/protocols.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
+Install with `npm install eventradio` or `bun add eventradio`. The [compatibility guide](docs/compatibility.md), [API reference](docs/api.md), [server guide](docs/server.md), [protocols](docs/protocols.md), [recipes](docs/recipes.md) and [architecture](docs/architecture.md) are in the package.
 
 ## Connect and listen
 
@@ -64,7 +64,7 @@ export function follow(url: string, show: (n: number) => void) {
 ```
 
 - A decoder takes `unknown`, checks it synchronously and returns a value. Throw on failure. Never return `undefined` or a promise. `JSON.parse` alone does not check a payload.
-- The default WebSocket protocol reads JSON text with `event`, optional `key` and `data`. A frame with `data` can use `type` in place of `event`. It sends nothing. Use `{ protocol: channels }` only for a server that accepts join and leave messages and echoes the join id in `joined` or `denied`. For another format, supply [your own protocol](docs/recipes.md#your-own-protocol).
+- The default WebSocket protocol reads JSON text with `event`, optional `key` and `data`. A frame with `data` can use `type` in place of `event`, except for `ready`. The client sends nothing by default. Use `{ protocol: channels }` only for a server that accepts join and leave messages and echoes the join id in `joined` or `denied`. For another format, supply [your own protocol](docs/recipes.md#your-own-protocol).
 - A keyed event takes a string unless you supply a key function. Listeners with the same event name and key share one subscription on a source. `on` sees future accepted changes. Read `channel.value.getSnapshot()` for the last published state. `subscribe` does not replay an existing snapshot. Starting a source can publish a new one before `subscribe` returns. Read after subscribing and again when notified. Do not use the returned stop function inside that first call.
 - A decoder that throws or returns `undefined` reports `decode`, counts one loss and marks a kept value `stale`. The channel stays joined and takes the next message. An `ordered` channel starts again.
 - A keyed lookup such as `quote("NOVA")` returns the same channel object while the channel is in use. You can use it as an effect dependency.
@@ -86,7 +86,7 @@ Read [Protocols](docs/protocols.md) before you write your own protocol for one o
 - `phoenix(url, events, { params })` uses the topic as the key. The URL needs `vsn=2.0.0`. Topics starting with `realtime:` follow Supabase Realtime.
 - `pusher(url, events, { authorize, signIn })` uses the channel name as the key. The URL ends in `/app/KEY`. Laravel Reverb and Soketi serve the same protocol. No encrypted channels or client events.
 - `signalR(url, events, { accessToken, join, leave })` matches hub target names. It connects over WebSockets with JSON and no negotiation.
-- eventradio does not request a replay or promise that missed messages come back. After a break a value stays stale until a complete one arrives. Use `latest` only for complete values, otherwise [load it again](docs/protocols.md#values-after-a-break).
+- eventradio does not request a replay or promise that missed messages come back. Reconnecting leaves a kept value stale. A plain decoder gives the next event `unknown` freshness. Use `latest` only for complete values, otherwise [load it again](docs/protocols.md#values-after-a-break).
 
 ## Show the value and its status
 
@@ -102,7 +102,7 @@ export function Reading({ temperature }: { temperature: Channel<number> }) {
 }
 ```
 
-- `live.status.weather` describes a connection. `pier.status` describes the subscription and the value. Watching status never acquires a channel. `open` and `active` do not prove that a value is current.
+- `live.status.weather` describes a connection. `pier.status` describes the subscription and the value. Watching status does not join a channel or open a connection. A watched key still counts toward `maxKeys`. `open` and `active` do not prove that a value is current.
 - Use `latest` only for a complete replacement. A plain decoder gives `unknown` freshness on delivery. A break can leave an old value marked `stale`. For unnumbered changes, fetch a fresh copy after a break. Watch the channel's `ready` and `losses` counters.
 - See [framework bindings](docs/recipes.md#framework-bindings) for changing channels, server rendering, cleanup and `everyMs`. If you do not use a framework binding, `sampled(channel, 200)` gives you a sampled store.
 
@@ -118,12 +118,12 @@ export const hub = createHub<typeof events, { id: string }>({
 });
 // After your login check: const { message, close } = hub.open(socket, user);
 // Pass each incoming frame to message. Call close when the socket closes or fails.
-await hub.publish("note", "NOVA", "Ready");
+export const send = (text: string) => hub.publish("note", "NOVA", text);
 ```
 
 - Use `{ protocol: channels }` on the client. Share one event map with `createHub<typeof events>`. `publish(event, key, data)` omits the key for an event without keys.
 - `authorize` gets an event and a key from an untrusted client. The user comes from your own login check before `open`. Return `false` only for a permanent refusal.
-- Nothing is sent on a join. With `history: { epoch }` the hub numbers each channel, events arrive as `{ at, data }` and `hub.respond(request, user)` serves snapshots and replay. Decode them with an `ordered` rule. After losing the history use a larger epoch, for example `Date.now()` if the clock is not set back.
+- A join gets a `joined` reply, not a value. Send app commands [separately](docs/server.md#sending-a-chat-message). With `history: { epoch }` the hub numbers each channel, events arrive as `{ at, data }` and `hub.respond(request, user)` serves snapshots and replay. Decode them with an `ordered` rule. On every history reset, atomically increment a durable counter for a strictly larger epoch. `Date.now()` can repeat within a millisecond.
 - With several processes, set `broadcast` and pass what arrives to `receive`, which is for trusted processes only. History then needs a shared `HubStore`. A failed `broadcast` does not undo a stored change. Retry the frame, not `publish`.
 - `eventradio/server/sse`: `createStream(options)` has `respond(request, filter?)`, `publish(event, data)`, `replay`, `snapshot` and `refresh`. One position covers the whole stream. `replay` and `snapshot` ignore the `respond` filter, so serve them only to readers of the whole stream. Raise the HTTP server's idle timeout above 15 seconds.
 - The hub is not a message broker or a database. See the [server guide](docs/server.md) for limits and close codes.
@@ -170,7 +170,13 @@ With custom headers, use the final URL or check the [stream redirect rules](docs
 
 ## Poll until the server can stream
 
-Use `poll(request, events, options)` for [one request at a time](docs/recipes.md#from-polling-to-server-sent-events). Read a bounded response with the supplied `signal`. Return a positive `nextMs` and pass the `Retry-After` header as `retryAfter`. Return `status: 304` for no change. A `change` is `{ event, raw }` or a list in delivery order. One cursor covers the source. It can advance past unsubscribed events without decoding them. It does not wait for listeners to finish. Keep a listener for every required event. The cursor also advances past a message that a decoder rejects, but such a message clears an ETag. A pause or a lost subscription during delivery keeps the old cursor. A stream keeps its old cursor, but releasing a covered subscription can clear a conditional ETag. Accept valid repeats and [check operation ids](docs/architecture.md#polling) before applying side effects. With `conditional: true`, only a successful answer with `change` can set or clear the snapshot ETag. A replacement ETag must cover a subscribed value. A 304 keeps the current ETag.
+Use `poll(request, events, options)` for [one request at a time](docs/recipes.md#from-polling-to-server-sent-events). Read a bounded response with the supplied `signal`. Return a positive `nextMs` and pass the `Retry-After` header as `retryAfter`. Return `status: 304` for no change. A `change` is `{ event, raw }` or a list in delivery order.
+
+One cursor covers the source. It can advance past unsubscribed events without decoding them. It does not wait for listeners to finish. Keep a listener for every required event.
+
+If an ordinary decoder throws or returns `undefined` and the subscription stays active, delivery continues and the stream cursor can advance. If an `ordered` decoder rejects a change, delivery stops and the channel rejoins. The next poll uses the old stream cursor, just as after a pause or lost subscription midway. Earlier items can repeat. [Check operation ids](docs/architecture.md#polling) before applying side effects.
+
+With `conditional: true`, a replacement ETag must cover a subscribed value. A 304 or an answer without `change` keeps the current ETag. A rejected message or the release of a covered subscription clears it.
 
 ## Validate a payload
 
@@ -258,6 +264,7 @@ For your own adapter, register each `{ name, run }` from [checkAdapter(make)](do
 ## Session rules and common mistakes
 
 - Pass `{ lifecycle: page }` to `createClient` to check connections on return. Hidden tabs stay connected by default. Use `page({ pauseAfterMs: 0 })` for an immediate pause. `native(AppState)` waits for `active` and pauses in the background by default. These helpers come from `eventradio/resume`. Test on your devices. We have not tested on a physical phone.
-- A lifecycle return cannot undo a manual pause or shorten a server minimum. `sse` and `poll` cap `Retry-After` at 24 hours from the response. `sse` caps `retry:` at five minutes. `pause()` keeps listeners. `resume()` checks deadlines and reconnects where needed. Silence is allowed by default. Configure a timeout or heartbeat only if your server should answer.
+- A lifecycle return cannot undo a manual pause or shorten a server minimum. `sse` and `poll` cap `Retry-After` at 24 hours from the response. `sse` caps `retry:` at five minutes. `pause()` keeps listeners. `resume()` checks deadlines and reconnects where needed.
+- A plain WebSocket allows silence by default. Set `silenceMs` only if you expect regular traffic or supply a `ping` the server answers. The reply must pass `protocol.read`. The hub answers with plain text `pong`, not JSON. Use the [hub reader](docs/recipes.md#a-hub-on-bun) instead of `channels.read` alone.
 - `end()` is final. End the previous client before switching users. It does not close borrowed sockets or cancel requests inside Query. Pass `live.signal` to app requests and check it after each await. Unmount the old UI and remove private cache entries yourself.
 - Send commands in your app. Use an operation id for effects that must not repeat across sessions. For complete replacements, see [updating a query cache](docs/recipes.md#updating-a-query-cache).

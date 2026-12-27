@@ -1752,7 +1752,7 @@ const headers = ({ cursor }: PollRequest) => (cursor ? { "If-None-Match": cursor
 
 ### `Answer`
 
-Return one answer after reading the response. Omit the change when nothing changed. One cursor covers the whole source. Changes for unsubscribed names can be skipped. The cursor advances after the subscribed channels accept their inputs, without waiting for listeners to finish. A rejected message does not stop the list, but it clears the ETag. A pause or a lost subscription midway prevents the cursor from advancing. A stream keeps its old cursor, but releasing a covered subscription can clear a conditional ETag. Accept valid repeats on retry. Check operation ids in the listener before applying side effects. See [Polling](architecture.md#polling).
+Return one answer after reading the response. Omit the change when nothing changed. One cursor covers the whole source. Changes for unsubscribed names can be skipped. The cursor advances after the subscribed channels accept their inputs, without waiting for listeners to finish. An ordinary decoder can reject an item without stopping the list. If an `ordered` decoder rejects an item, delivery stops and the retry uses the old stream cursor. A pause or lost subscription during delivery also keeps the old stream cursor. A rejection or interrupted snapshot clears the ETag so the server can send a full response. Accept valid repeats on retry. Check operation ids in the listener before applying side effects. See [Polling](architecture.md#polling).
 
 ```ts
 type Change<N extends string> = {
@@ -2273,15 +2273,27 @@ Subscribe to the latest value. The value is undefined while the channel is absen
 Pass a selector to read just the part you need. React compares results with `Object.is`, so return a primitive or an object that keeps its identity. Sampling slows only this reader, not event handlers. Freshness describes the newest value of the channel, and a sampled value can be older even when freshness is current.
 
 ```ts
+type ValueOptions = {
+  /** Space display updates by this many milliseconds while sampling continues.
+   * Resuming can show a pending value immediately. */
+  readonly everyMs?: number;
+};
+
+declare function useValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+): R;
+declare function useValue<T, S>(
+  channel: Input<Channel<T, S>>,
+  options: ValueOptions & {
+    readonly call?: never;
+  },
+): S | undefined;
 declare function useValue<T, S>(channel: Input<Channel<T, S>>): S | undefined;
 declare function useValue<T, S, R>(
   channel: Input<Channel<T, S>>,
   select: (state: S | undefined) => R,
-  options?: {
-    /** Space display updates by this many milliseconds while sampling continues.
-     * Resuming can show a pending value immediately. */
-    readonly everyMs?: number;
-  },
+  options?: ValueOptions,
 ): R;
 ```
 
@@ -2305,6 +2317,15 @@ import { useValue } from "eventradio/react";
 function useLast(quote: Channel<{ last: number }>) {
   return useValue(quote, (value) => value?.last, { everyMs: 200 });
 }
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useValue } from "eventradio/react";
+
+const useSample = (channel: Channel<number>) => useValue(channel, { everyMs: 200 });
 ```
 
 ## `eventradio/resume`
@@ -3390,14 +3411,26 @@ Read the latest value in a Solid component or inside createRoot(). The accessor 
 A selector tracks Solid signals and notifies readers only when its result changes by `Object.is`. Sampling slows only this reader. The channel's freshness can describe a newer value than the sample. A freshness of current does not mean the sample is the latest value.
 
 ```ts
+type ValueOptions = {
+  /** Show the newest value at most once per interval, in milliseconds. */
+  readonly everyMs?: number;
+};
+
+declare function createValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+): () => R;
+declare function createValue<T, S>(
+  channel: Input<Channel<T, S>>,
+  options: ValueOptions & {
+    readonly call?: never;
+  },
+): () => S | undefined;
 declare function createValue<T, S>(channel: Input<Channel<T, S>>): () => S | undefined;
 declare function createValue<T, S, R>(
   channel: Input<Channel<T, S>>,
   select: (state: S | undefined) => R,
-  options?: {
-    /** Show the newest value at most once per interval, in milliseconds. */
-    readonly everyMs?: number;
-  },
+  options?: ValueOptions,
 ): () => R;
 ```
 
@@ -3421,6 +3454,15 @@ import { createValue } from "eventradio/solid";
 function createLast(quote: () => Channel<{ last: number }> | undefined) {
   return createValue(quote, (value) => value?.last, { everyMs: 200 });
 }
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { createValue } from "eventradio/solid";
+
+const createSample = (channel: Channel<number>) => createValue(channel, { everyMs: 200 });
 ```
 
 ## `eventradio/sse`
@@ -3766,16 +3808,28 @@ Read the latest value in a component. For a changing channel, pass a getter in S
 A selector can read reactive state. Svelte receives a new result only if it changes by `Object.is`. Sampling slows only this reader, not handlers. Channel freshness can describe a newer value than the sample.
 
 ```ts
+type ValueOptions = {
+  /** Show the newest value at most once per interval, in milliseconds. */
+  readonly everyMs?: number;
+};
+
+declare function useValue<T, S, R>(
+  channel: Input<Channel<T, S> | null | undefined>,
+  select: (state: S | undefined) => R,
+): Reading<R>;
+declare function useValue<T, S>(
+  channel: Input<Channel<T, S> | null | undefined>,
+  options: ValueOptions & {
+    readonly call?: never;
+  },
+): Reading<S | undefined>;
 declare function useValue<T, S>(
   channel: Input<Channel<T, S> | null | undefined>,
 ): Reading<S | undefined>;
 declare function useValue<T, S, R>(
   channel: Input<Channel<T, S> | null | undefined>,
   select: (state: S | undefined) => R,
-  options?: {
-    /** Show the newest value at most once per interval, in milliseconds. */
-    readonly everyMs?: number;
-  },
+  options?: ValueOptions,
 ): Reading<R>;
 ```
 
@@ -3796,6 +3850,15 @@ import { useValue } from "eventradio/svelte";
 
 const label = (quote: () => Channel<number> | null) =>
   useValue(quote, (n) => n?.toFixed(2) ?? "?", { everyMs: 200 });
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useValue } from "eventradio/svelte";
+
+const useSample = (channel: Channel<number>) => useValue(channel, { everyMs: 200 });
 ```
 
 ### `Reading`
@@ -4458,16 +4521,28 @@ function useHealth(price: Channel<number>) {
 Read the latest value in a readonly shallow ref. Pass a channel, a ref or a getter. The value is undefined until the channel publishes a value, while the channel is absent and during server rendering and hydration. A selector receives undefined in those cases and can return a fallback. It can also read reactive state. Sampling slows only this reader. A sampled value can be older than the channel status.
 
 ```ts
+type ValueOptions = {
+  /** Show the newest value at most once per interval, in milliseconds. */
+  readonly everyMs?: number;
+};
+
+declare function useValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+): Readonly<vue.ShallowRef<R>>;
+declare function useValue<T, S>(
+  channel: Input<Channel<T, S>>,
+  options: ValueOptions & {
+    readonly call?: never;
+  },
+): Readonly<vue.ShallowRef<S | undefined>>;
 declare function useValue<T, S>(
   channel: Input<Channel<T, S>>,
 ): Readonly<vue.ShallowRef<S | undefined>>;
 declare function useValue<T, S, R>(
   channel: Input<Channel<T, S>>,
   select: (state: S | undefined) => R,
-  options?: {
-    /** Show the newest value at most once per interval, in milliseconds. */
-    readonly everyMs?: number;
-  },
+  options?: ValueOptions,
 ): Readonly<vue.ShallowRef<R>>;
 ```
 
@@ -4491,6 +4566,15 @@ import { useValue } from "eventradio/vue";
 function useLabel(price: Channel<number>) {
   return useValue(price, (n) => n?.toFixed(2) ?? "?", { everyMs: 100 });
 }
+```
+
+Example:
+
+```ts
+import { type Channel } from "eventradio";
+import { useValue } from "eventradio/vue";
+
+const useSample = (channel: Channel<number>) => useValue(channel, { everyMs: 200 });
 ```
 
 ## `eventradio/websocket`
