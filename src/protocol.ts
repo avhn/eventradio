@@ -96,12 +96,13 @@ export function protocol<F>(
   attempt: Attempt,
   codec: Omit<Protocol<F>, "read"> & {
     // Internal codecs can interleave actions, such as ending one stream, with ordinary events.
-    read(frame: F): Packet | readonly (Packet | Stop)[] | undefined;
+    read(frame: F): Packet | readonly (Packet | ((ceiling: number) => void))[] | undefined;
   },
   write: (frame: F, acknowledge?: Stop) => void,
   // A one-way keepalive has no answer deadline. It must not renew incoming activity.
   answerTimeoutMs: number | null = 10000,
   owner: Adapter["owner"] = "owned",
+  writeSize: (frame: F) => number = size,
 ) {
   const { live, fail, limits, clock, gate } = attempt as Attempt & { gate: Gate };
   const routes = new Map<string, Map<string | undefined, Sink>>();
@@ -160,7 +161,7 @@ export function protocol<F>(
         if (!codec.confirms) sink.joined();
       };
       if (!early.length) ask();
-      else if (pending.length >= limits.count || (outgoing += size(frame)) > limits.bytes)
+      else if (pending.length >= limits.count || (outgoing += writeSize(frame)) > limits.bytes)
         overflow();
       else pending.push(ask);
     }
@@ -226,7 +227,7 @@ export function protocol<F>(
     const ceiling = newest;
     for (const [packet, bytes] of early) {
       if (!active()) return;
-      dispatch(packet, bytes, ceiling, due);
+      dispatch(packet, bytes, ceiling, due, true);
     }
     for (const ask of pending) {
       if (!active()) return;
@@ -238,13 +239,22 @@ export function protocol<F>(
     if (codec.heartbeat && active()) heartbeat(interval, codec.heartbeat);
     return ceiling;
   }
-  function dispatch(packet: Packet, bytes: number, ceiling: number, deadline?: number) {
+  function dispatch(
+    packet: Packet,
+    bytes: number,
+    ceiling: number,
+    deadline: number,
+    buffered = false,
+  ) {
     if (packet.type === undefined) {
       if (!ready) {
-        if (!early.length) {
+        if (deadline < due) {
           gate.buffered = true;
-          due = clock.now() + limits.ageMs;
-          cancel = clock.after(limits.ageMs, expire);
+          due = deadline;
+          const remaining = due - clock.now();
+          if (remaining <= 0) return overflow();
+          cancel?.();
+          cancel = clock.after(remaining, expire);
         }
         if (early.length >= limits.count || incoming > limits.bytes) return overflow();
         early.push([packet, bytes]);
@@ -254,9 +264,14 @@ export function protocol<F>(
       }
       const sink = routes.get(packet.event)?.get(packet.key);
       if (!sink || sink.id > ceiling) return interval?.beat();
-      if (deadline === undefined) return sink.receive(packet.data, bytes);
-      if (!codec.confirms) sink.joined();
-      (sink as Delivery).deliver(packet.data, bytes, false, deadline, overflow);
+      if (buffered && !codec.confirms) sink.joined();
+      (sink as Delivery).deliver(
+        packet.data,
+        bytes,
+        false,
+        deadline,
+        buffered ? overflow : undefined,
+      );
       return;
     }
     if (packet.type === "fail") return fail(packet.how);
@@ -298,17 +313,32 @@ export function protocol<F>(
         fail("retry", cause);
       }
     },
-    receive(frame: F, bytes = size(frame)) {
+    receive(frame: F, bytes = size(frame), received = clock.now()) {
+      // The check below can run overdue callbacks. Their time counts toward the frame's age.
       if (!active()) return;
       if (!positive(bytes) || bytes > limits.bytes) return overflow();
       try {
         let ceiling = newest;
+        // A nested frame can renew silence, but cannot make this batch younger.
+        gate.received = received;
+        const deadline = received + limits.ageMs;
         const packets = codec.read(frame);
+        // For an ordinary event the sink or beat checks liveness again before delivery.
+        if (
+          ready &&
+          !answer &&
+          due === Infinity &&
+          packets &&
+          "data" in packets &&
+          packets.type === undefined
+        )
+          return dispatch(packets, bytes, ceiling, deadline);
         if (!active()) return;
         if (answer && !codec.heartbeat?.confirms) answer();
         if (packets === undefined) return interval?.beat();
         if (!ready) incoming += bytes;
-        if ("data" in packets || "type" in packets) return dispatch(packets, bytes, ceiling);
+        if ("data" in packets || "type" in packets)
+          return dispatch(packets, bytes, ceiling, deadline);
         if (!packets.length) return interval?.beat();
         if (packets.length > limits.count) return overflow();
         // Values share the size of their frame. Text and binary data count in full, so a large
@@ -318,19 +348,23 @@ export function protocol<F>(
           if (!active()) return;
           if (typeof packet === "function") {
             interval?.beat();
-            if (active()) packet();
+            if (active()) packet(ceiling);
           } else {
             const data = "data" in packet ? packet.data : undefined;
             const known = typeof data === "string" || ArrayBuffer.isView(data) || buffer(data);
-            ceiling =
-              dispatch(packet, known ? Math.max(share, size(data)) : share, ceiling) ?? ceiling;
+            const charge = known ? Math.max(share, size(data)) : share;
+            ceiling = dispatch(packet, charge, ceiling, deadline) ?? ceiling;
           }
         }
       } catch (cause) {
         fail("decode", cause);
       }
     },
-    beat: () => interval?.beat(),
+    beat: () => {
+      if (!interval || !active()) return;
+      gate.received = clock.now();
+      interval.beat();
+    },
     stop(cause?: unknown) {
       stopped = true;
       answer = undefined;

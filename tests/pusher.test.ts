@@ -95,6 +95,31 @@ test("the handshake starts one subscription for all events of a channel, until t
   expect(clock.pending()).toBe(0);
 });
 
+test("a Reverb cache miss without data reaches its listener and leaves the channel open", () => {
+  const time = setup();
+  const { make, sockets } = network();
+  const channel = "cache-news";
+  const feed = pusher(
+    endpoint,
+    { "pusher:cache_miss": () => "miss", note: String },
+    { make, channel },
+  );
+  const live = createClient({ feed }, time);
+  const seen: string[] = [];
+  live.events.feed["pusher:cache_miss"].on((value) => seen.push(value));
+  live.events.feed.note.on((value) => seen.push(value));
+  const peer = sockets[0]!;
+  peer.open();
+  peer.message(connected());
+  peer.message(joined(channel, "{}"));
+  peer.message(frame("pusher:cache_miss", channel));
+  peer.message(frame("note", channel, "update"));
+  expect(seen).toEqual(["miss", "update"]);
+  expect(time.errors).toEqual([]);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
 test("one expired login refreshes before sign-in, joins wait and every socket gets fresh signatures", async () => {
   const log: string[] = [];
   const user_data = '{"id":"member"}';

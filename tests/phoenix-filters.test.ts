@@ -82,6 +82,29 @@ for (const echo of ["original", "changed", "other projection", "omitted projecti
   });
 }
 
+test("two confirmed filters with the same server id both cover their matching changes", () => {
+  const update = { ...filter, event: "UPDATE" };
+  const f = changes([filter, update]);
+  const postgres_changes = [filter, update].map((item) => ({ ...item, id: 7 }));
+  f.socket.message(
+    JSON.stringify([
+      "1",
+      "1",
+      topic,
+      "phx_reply",
+      { status: "ok", response: { postgres_changes } },
+    ]),
+  );
+  f.push(row, [7]);
+  f.push({ ...row, type: "UPDATE" }, [7, 7]);
+  f.push({ ...row, type: "DELETE" }, [7]);
+  expect(f.seen).toEqual([
+    { ids: [7], data: row },
+    { ids: [7, 7], data: { ...row, type: "UPDATE" } },
+  ]);
+  f.live.end();
+});
+
 test("the wire and reply use first occurrences without merging different select lists", () => {
   const first = { ...filter, select: ["id"] };
   const second = { ...filter, select: ["text"] };

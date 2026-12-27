@@ -1,6 +1,7 @@
 import { runInNewContext } from "node:vm";
 import { expect, spyOn, test } from "bun:test";
 import { createClient, keyed, latest } from "eventradio";
+import { ordered } from "eventradio/ordered";
 import {
   channels,
   webSocket,
@@ -216,6 +217,45 @@ test("an error waits for a close code, but a missing close still starts one retr
   expect(status().phase).toBe("refused");
   expect(errors.map((problem) => problem.code)).toEqual(["transport", "transport", "refused"]);
   expect(clock.pending()).toBe(0);
+  live.end();
+});
+
+test("a saved message listener cannot deliver while the close code is classified", () => {
+  const { sockets, status, live, log, clock } = market({
+    close() {
+      late({ data: '{"event":"trade","data":5}' });
+      return "refused";
+    },
+  });
+  const socket = sockets[0]!;
+  socket.open();
+  const late = socket.listeners.get("message")!;
+  socket.drop(4403);
+  expect(log).toEqual([]);
+  expect(status().phase).toBe("refused");
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("releasing a joined channel during close cannot replace refusal with a write failure", () => {
+  const { sockets, quote, stop, live, status, errors, clock } = market({
+    protocol: channels,
+    keepMs: 0,
+    close() {
+      stop();
+      return "refused";
+    },
+  });
+  quote("red").on(() => {});
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message('{"type":"joined","id":1}');
+  socket.message('{"type":"joined","id":2}');
+  socket.drop(4403);
+  clock.advance(125);
+  expect(status().phase).toBe("refused");
+  expect(sockets).toHaveLength(1);
+  expect(errors.map((problem) => problem.code)).toEqual(["refused"]);
   live.end();
 });
 
@@ -575,6 +615,188 @@ test("an explicit refusal with extra fields never enters the early data queue", 
   expect(status().phase).toBe("refused");
   expect(sockets).toHaveLength(1);
   expect(errors.map((p) => p.code)).toEqual(["refused"]);
+  live.end();
+});
+
+test("a ready message before open cannot acknowledge a login or release private data", () => {
+  const { sockets, live, log, status, clock } = market({}, () => ({ url, login: "login" }));
+  const socket = sockets[0]!;
+  socket.message('{"type":"ready"}');
+  socket.message('{"event":"trade","data":1}');
+  socket.open();
+  expect(status().phase).toBe("connecting");
+  expect(socket.sent).toEqual(["login"]);
+  socket.message('{"type":"ready"}');
+  socket.message('{"event":"trade","data":2}');
+  expect(log).toEqual([2]);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+for (const early of [false, true]) {
+  test(`time in the protocol reader counts toward ${early ? "an early" : "a live"} event's age`, () => {
+    const { sockets, live, clock, log, errors } = market({
+      limits: { ageMs: 10 },
+      protocol: {
+        waitForReady: early,
+        read(frame) {
+          if (frame === "ready") return { type: "ready" };
+          clock.jump(10);
+          return { event: "trade", data: 1 };
+        },
+      },
+    });
+    sockets[0]!.open();
+    sockets[0]!.message("trade");
+    if (early) sockets[0]!.message("ready");
+    expect(log).toEqual([]);
+    expect(errors.map((problem) => problem.code)).toEqual(["overflow"]);
+    live.end();
+    expect(clock.pending()).toBe(0);
+  });
+}
+
+for (const ping of [false, true]) {
+  test(`a callback that runs before a frame is read counts toward its age, ping=${ping}`, () => {
+    const { make, sockets } = network();
+    const time = setup();
+    const feed = webSocket(
+      "wss://example.org",
+      { old: String, price: Number },
+      {
+        make,
+        keepMs: 10,
+        limits: { ageMs: 5 },
+        silenceMs: 1000,
+        ...(ping && { ping: () => "ping" }),
+      },
+    );
+    const live = createClient({ feed }, time);
+    const { old, price } = live.events.feed;
+    const seen: number[] = [];
+    price.on((n) => seen.push(n));
+    const stop = old.on(() => {});
+    sockets[0]!.open();
+    old.status.subscribe(() => {
+      if (old.status.getSnapshot().phase === "idle") time.clock.jump(6);
+    });
+    stop();
+    time.clock.jump(10);
+    sockets[0]!.message('{"event":"price","data":12}');
+    expect(seen).toEqual([]);
+    expect(time.errors.map((e) => e.code)).toEqual(["overflow"]);
+    live.end();
+  });
+}
+
+for (const early of [false, true]) {
+  test(`an ordered change keeps the ${early ? "opening" : "channel"} age limit while waiting for a snapshot`, async () => {
+    const { make, sockets } = network();
+    const time = setup();
+    const snapshot = Promise.withResolvers<number>();
+    const trade = ordered({
+      mode: "dense",
+      decode: Number,
+      position: (n) => n,
+      snapshot: () => snapshot.promise,
+      readSnapshot: (raw) => ({ at: Number(raw), state: Number(raw) }),
+      apply: (total) => total + 1,
+      limits: { ageMs: 100 },
+    });
+    const endpoint = early ? () => ({ url, login: "login" }) : url;
+    const feed = webSocket(endpoint, { trade }, { make, limits: { ageMs: 10 } });
+    const live = createClient({ feed }, time);
+    const seen: number[] = [];
+    live.events.feed.trade.on((n) => seen.push(n));
+    const socket = sockets[0]!;
+    socket.open();
+    socket.message('{"event":"trade","data":1}');
+    if (early) socket.message('{"type":"ready"}');
+    time.clock.advance(11);
+    snapshot.resolve(0);
+    await snapshot.promise;
+    await Promise.resolve();
+    time.clock.advance(0);
+    expect(time.errors.map((problem) => problem.code)).toEqual(early ? ["overflow"] : []);
+    expect(seen).toEqual(early ? [] : [1]);
+    expect(live.events.feed.trade.value.getSnapshot()).toEqual(
+      early ? undefined : { at: 1, state: 1 },
+    );
+    live.end();
+    expect(time.clock.pending()).toBe(0);
+  });
+}
+
+test("the last event in a batch keeps the age of its frame", () => {
+  const { sockets, trade, live, clock, log, errors } = market({
+    limits: { ageMs: 10 },
+    protocol: {
+      read: () => [
+        { event: "trade", data: 1 },
+        { event: "trade", data: 2 },
+      ],
+    },
+  });
+  trade.on(() => clock.jump(10));
+  sockets[0]!.open();
+  sockets[0]!.message("batch");
+  expect(log).toEqual([1]);
+  expect(errors.map((problem) => problem.code)).toEqual(["overflow"]);
+  expect(trade.status.getSnapshot().freshness).toBe("stale");
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("a slow batch cannot postpone the silence deadline of its own frame", () => {
+  const { sockets, trade, live, clock, log, errors } = market({
+    silenceMs: 10,
+    protocol: { read: () => [1, 2, 3].map((data) => ({ event: "trade", data })) },
+  });
+  trade.on(() => clock.jump(9));
+  sockets[0]!.open();
+  sockets[0]!.message("batch");
+  expect(log).toEqual([1, 2]);
+  expect(errors.map((problem) => problem.code)).toEqual(["timeout"]);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("one slow frame cannot answer its own silence probe or extend the answer window", () => {
+  const { sockets, trade, live, clock, log, errors } = market({
+    silenceMs: 10,
+    answerTimeoutMs: 5,
+    ping: () => "ping",
+    protocol: { read: () => [1, 2, 3, 4].map((data) => ({ event: "trade", data })) },
+  });
+  trade.on((n) => {
+    if (n === 1) clock.jump(10);
+  });
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message("batch");
+  clock.advance(4);
+  expect(log).toEqual([1, 2, 3, 4]);
+  expect(socket.sent).toEqual(["ping"]);
+  expect(errors).toEqual([]);
+  clock.advance(1);
+  expect(errors.map((problem) => problem.code)).toEqual(["timeout"]);
+  live.end();
+});
+
+test("a frame arriving before a delayed probe timer still answers and allows the next probe", () => {
+  const { sockets, live, clock, errors } = market({
+    silenceMs: 10,
+    answerTimeoutMs: 5,
+    ping: () => "ping",
+  });
+  const socket = sockets[0]!;
+  socket.open();
+  clock.jump(11);
+  socket.message('{"event":"trade","data":1}');
+  expect(socket.sent).toEqual(["ping"]);
+  clock.advance(10);
+  expect(socket.sent).toEqual(["ping", "ping"]);
+  expect(errors).toEqual([]);
   live.end();
 });
 

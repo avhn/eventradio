@@ -324,6 +324,51 @@ test("leaving inside params prevents serialization, even during the grace period
   expect(clock.pending()).toBe(0);
 });
 
+test("a second reply inside the join error callback cannot activate a rejected topic", () => {
+  const seen: unknown[] = [];
+  const f = setup({
+    joinError() {
+      f.answer("1");
+      f.send("broadcast", notice);
+      return "refused";
+    },
+  });
+  f.broadcast.on((value) => seen.push(value));
+  f.socket.open();
+  f.answer("1", true);
+  expect(seen).toEqual([]);
+  expect(f.broadcast.status.getSnapshot().phase).toBe("refused");
+  f.done();
+});
+
+test("a close inside a rate warning listener cannot turn the retry into a clean end", () => {
+  const f = setup();
+  f.system.on(() => f.send("phx_close", {}, "1"));
+  f.start();
+  f.send(
+    "system",
+    { extension: "system", status: "error", message: "Too many messages per second" },
+    "1",
+  );
+  expect(f.broadcast.status.getSnapshot()).toMatchObject({ phase: "waiting", losses: 1 });
+  f.clock.advance(125);
+  expect(f.socket.sent).toHaveLength(2);
+  f.done();
+});
+
+test("a permission denial during a rate warning erases the topic instead of retrying", () => {
+  const f = setup();
+  f.system.on(() => f.send("system", denied, "1"));
+  f.start();
+  expect(f.broadcast.value.getSnapshot()).toBe("private");
+  f.send("system", { ...denied, message: "Too many messages per second" }, "1");
+  f.clock.advance(125);
+  expect(f.broadcast.status.getSnapshot().phase).toBe("refused");
+  expect(f.broadcast.value.getSnapshot()).toBeUndefined();
+  expect(f.socket.sent).toHaveLength(1);
+  f.done();
+});
+
 test("a channel crash reports the server payload as the original cause", () => {
   const f = setup();
   f.socket.open();

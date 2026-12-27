@@ -35,8 +35,9 @@ interface Topic {
   readonly ref: string;
   readonly events: Map<string, Delivery>;
   active: boolean;
+  rejecting?: boolean;
   filters?: Record<string, unknown>[];
-  ids?: Map<number, Record<string, unknown>>;
+  ids?: Map<number, Record<string, unknown>[]>;
 }
 
 function invalid(): never {
@@ -133,7 +134,10 @@ function matches(room: Topic, changes: unknown) {
       invalid();
     const filter = filters[index]!;
     if (identity(filter) !== identity(change, change.select ?? filter.select)) return false;
-    room.ids.set(change.id, filter);
+    // Realtime derives the id from the filter. Distinct filters can share it.
+    const group = room.ids.get(change.id);
+    if (group) group.push(filter);
+    else room.ids.set(change.id, [filter]);
   }
   delete room.filters;
   return true;
@@ -322,7 +326,32 @@ function session(
     const room = topics.get(topic);
     if (!room || (joinRef !== null && joinRef !== room.ref) || requests.has(room)) return;
     const { events } = room;
+    const member = events.get(event);
     const realtime = topic.startsWith("realtime:");
+    if (
+      room.active &&
+      realtime &&
+      event === "system" &&
+      object(payload) &&
+      (payload.status === "error" || payload.status === "timeout")
+    ) {
+      if (payload.extension === "system") {
+        const { message } = payload;
+        const how = rejection(message, true);
+        // A permission denial outranks a retry, even inside the warning listener.
+        if (how === "refused") return end(room, how, message, [payload, bytes]);
+        if (room.rejecting) return;
+        room.rejecting = true;
+        member?.receive(payload, bytes);
+        if (message === "Server requested disconnect") return fail("retry", message);
+        if (topics.get(topic) !== room) return;
+        return end(room, how, message);
+      }
+      // The server retries database subscriptions without interrupting broadcasts.
+      if (!room.rejecting && payload.extension === "postgres_changes")
+        events.get("postgres_changes")?.problem(payload.message);
+    }
+    if (room.rejecting) return;
     if (event === "phx_reply") {
       if (room.active || ref !== room.ref) return;
       if (!object(payload) || !("response" in payload)) invalid();
@@ -331,6 +360,8 @@ function session(
       if (!joinRef && !(payload.status === "error" && response?.reason === "unmatched topic"))
         return;
       if (payload.status === "error") {
+        // The classifier can reenter the wire. This join already has its answer.
+        room.rejecting = true;
         let how: Decision;
         try {
           how =
@@ -353,29 +384,10 @@ function session(
       if (!object(payload)) invalid();
       return end(room, event === "phx_close" ? "ended" : "retry", payload);
     }
-    const member = events.get(event);
     if (event.startsWith("phx_")) return;
     if (!room.active) {
       if (member) end(room, "rejoin");
       return;
-    }
-    if (
-      realtime &&
-      event === "system" &&
-      object(payload) &&
-      (payload.status === "error" || payload.status === "timeout")
-    ) {
-      // The server retries database subscriptions without interrupting broadcasts.
-      if (payload.extension === "postgres_changes")
-        events.get("postgres_changes")?.problem(payload.message);
-      else if (payload.extension === "system") {
-        const { message } = payload;
-        const how = rejection(message, true);
-        if (how === "refused") return end(room, how, message, [payload, bytes]);
-        member?.receive(payload, bytes);
-        if (message === "Server requested disconnect") return fail("retry", message);
-        return end(room, how, message);
-      }
     }
     if (
       realtime &&
@@ -391,10 +403,18 @@ function session(
       if (!object(payload) || !Array.isArray(payload.ids) || !object(payload.data)) invalid();
       if (!payload.ids.length) return end(room, "rejoin");
       let covered = false;
+      let checked: Set<number> | undefined;
       for (const id of payload.ids) {
-        const filter = typeof id === "number" && room.ids?.get(id);
-        if (!filter) return end(room, "rejoin");
-        if (covers(filter, payload.data)) covered = true;
+        const filters = typeof id === "number" && room.ids?.get(id);
+        if (!filters) return end(room, "rejoin");
+        if (covered || checked?.has(id)) continue;
+        if (filters.length > 1) (checked ??= new Set()).add(id);
+        for (const filter of filters) {
+          if (covers(filter, payload.data)) {
+            covered = true;
+            break;
+          }
+        }
       }
       if (!covered) return;
     }

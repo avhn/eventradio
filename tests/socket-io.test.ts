@@ -103,6 +103,25 @@ test("a recovered socket flushes before connect, not before the new interval is 
   expect(clock.pending()).toBe(0);
 });
 
+test("a join queued behind an early event uses the Socket.IO frame byte estimate", () => {
+  const peer = new Peer();
+  const { listen, live, clock, errors, seen } = borrow(peer, {
+    limits: { bytes: 32 },
+    protocol: {
+      read: ([event, data]) => ({ event, data }),
+      join: () => ["join", "red"],
+    },
+  });
+  listen();
+  peer.incoming("sample", "1");
+  peer.up();
+  expect(seen).toEqual([1]);
+  expect(peer.writes).toEqual([["join", "red"]]);
+  expect(errors).toEqual([]);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
 test("even a buffered ready packet waits for connect", () => {
   const peer = new Peer();
   const { listen, live, status, seen, errors } = borrow(peer, {
@@ -324,6 +343,81 @@ test("a failed attachment removes exact listeners and leaves the borrowed manage
   expect(peer.closes).toBe(0);
   live.end();
   expect(clock.pending()).toBe(0);
+});
+
+for (const owned of [false, true]) {
+  test(`ending during ${owned ? "owned" : "borrowed"} registration leaves no listeners or new connection`, () => {
+    const peer = new Peer();
+    const { live, listen, clock } = borrow(owned ? () => peer : peer);
+    const add = peer.onAny.bind(peer);
+    peer.onAny = (receive) => {
+      live.end();
+      return add(receive);
+    };
+    listen();
+    expect(peer.listenersLeft()).toEqual([]);
+    expect([peer.starts, peer.closes]).toEqual([0, owned ? 1 : 0]);
+    expect(clock.pending()).toBe(0);
+  });
+}
+
+test("one throwing removal cannot strand the other Socket.IO listeners", () => {
+  const peer = new Peer();
+  const { live, listen, clock } = borrow(() => peer);
+  const remove = peer.offAny.bind(peer);
+  peer.offAny = (receive) => {
+    remove(receive);
+    throw new Error("Failed to remove the listener.");
+  };
+  listen();
+  peer.up();
+  live.end();
+  expect(peer.listenersLeft()).toEqual([]);
+  expect(peer.closes).toBe(1);
+  expect(clock.pending()).toBe(0);
+});
+
+test("measuring a Socket.IO frame counts toward its age limit", () => {
+  const peer = new Peer();
+  const { live, listen, clock, seen, errors } = borrow(peer, {
+    limits: { ageMs: 10 },
+    bytes() {
+      clock.jump(10);
+      return 1;
+    },
+  });
+  listen();
+  peer.up();
+  peer.incoming("sample", 1);
+  expect(seen).toEqual([]);
+  expect(errors.map((e) => e.code)).toEqual(["overflow"]);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("a callback that runs before a Socket.IO frame is read counts toward its age", () => {
+  const peer = new Peer();
+  const time = setup();
+  const feed = socketIO(
+    peer,
+    { old: String, sample: Number },
+    { keepMs: 10, limits: { ageMs: 5 } },
+  );
+  const live = createClient({ feed }, time);
+  const { old, sample } = live.events.feed;
+  const seen: number[] = [];
+  sample.on((n) => seen.push(n));
+  const stop = old.on(() => {});
+  peer.up();
+  old.status.subscribe(() => {
+    if (old.status.getSnapshot().phase === "idle") time.clock.jump(6);
+  });
+  stop();
+  time.clock.jump(10);
+  peer.incoming("sample", 12);
+  expect(seen).toEqual([]);
+  expect(time.errors.map((e) => e.code)).toEqual(["overflow"]);
+  live.end();
 });
 
 test("a borrowed socket reattaches after a missing heartbeat without taking over retries", () => {

@@ -168,6 +168,64 @@ test("a join waits for the leave before it and takes no value from the old group
   end();
 });
 
+test("an old leave completion repeated in one batch cannot release another join", () => {
+  const { Quote, sockets, end } = hub();
+  const red = Quote("red");
+  const off = red.on(() => {});
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}, ping));
+  socket.message(frame(done("2")));
+  off();
+  const again = red.on(() => {});
+  const send = socket.send.bind(socket);
+  socket.send = (data) => {
+    send(data);
+    if (typeof data === "string" && data.includes('"invocationId":"3"')) {
+      socket.message(frame(done("3")));
+      again();
+      red.on(() => {});
+    }
+  };
+  socket.message(frame(done("-2"), done("-2")));
+  expect(socket.sent.at(-1)).toContain('"invocationId":"-3"');
+  socket.message(frame(done("-3")));
+  expect(socket.sent.at(-1)).toContain('"invocationId":"4"');
+  end();
+});
+
+test("a deferred join write failure is a transport error, not a malformed leave reply", () => {
+  const { Quote, sockets, errors, end } = hub();
+  const red = Quote("red");
+  const off = red.on(() => {});
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}));
+  socket.message(frame(done("2")));
+  off();
+  red.on(() => {});
+  const cause = new Error("The socket closed before the join.");
+  socket.send = () => {
+    throw cause;
+  };
+  socket.message(frame(done("-2")));
+  expect(errors).toMatchObject([{ code: "transport", cause }]);
+  end();
+});
+
+test("a leave completion cannot carry both a result and an error", () => {
+  const { Quote, sockets, errors, end } = hub();
+  const off = Quote("red").on(() => {});
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}));
+  socket.message(frame(done("2")));
+  off();
+  socket.message(frame({ ...done("-2", "Not a member."), result: false }));
+  expect(errors.map((problem) => problem.code)).toEqual(["decode"]);
+  end();
+});
+
 test("a failed leave starts a new connection instead of joining an uncertain group", () => {
   const { Quote, sockets, status, clock, errors, end } = hub();
   const prices: number[] = [];
@@ -240,6 +298,76 @@ test("a value in the handshake frame is too early for a group", () => {
   expect(lines).toEqual(["welcome"]);
   expect(prices).toEqual([]);
   expect(red.status.getSnapshot()).toMatchObject({ phase: "active", freshness: "unknown" });
+  end();
+});
+
+test("a broadcast listener added during the handshake batch waits for the next frame", () => {
+  const { sockets, Line, Quote, end } = hub({ join: () => undefined });
+  const seen: number[] = [];
+  Line.on(() => Quote("red").on((n) => seen.push(n)));
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}, line("welcome"), quote("red", 1)));
+  socket.message(frame(quote("red", 2)));
+  expect(seen).toEqual([2]);
+  end();
+});
+
+for (const phase of ["open", "active"]) {
+  test(`a broadcast joined from an ${phase} observer cannot receive the older handshake frame`, () => {
+    const { sockets, Line, Quote, live, end } = hub({ join: () => undefined });
+    const socket = sockets[0]!;
+    const seen: number[] = [];
+    const red = Quote("red");
+    red.status.subscribe(() => {});
+    const status = phase === "open" ? live.status.feed : Line.status;
+    status.subscribe(() => {
+      if (status.getSnapshot().phase !== phase) return;
+      red.on((n) => seen.push(n));
+      socket.message(frame(quote("red", 2)));
+    });
+    socket.open();
+    socket.message(frame({}, quote("red", 1)));
+    expect(seen).toEqual([2]);
+    expect(red.value.getSnapshot()).toBe(2);
+    expect(red.status.getSnapshot().freshness).toBe("current");
+    end();
+  });
+}
+
+test("replacing a waiting key from the open observer retires its handshake broadcast", () => {
+  const { sockets, Quote, live, end } = hub({ join: () => undefined });
+  const seen: number[] = [];
+  const off = Quote("red").on(() => {});
+  live.status.feed.subscribe(() => {
+    if (live.status.feed.getSnapshot().phase !== "open") return;
+    off();
+    Quote("red").on((n) => seen.push(n));
+  });
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}, quote("red", 1)));
+  socket.message(frame(quote("red", 2)));
+  expect(seen).toEqual([2]);
+  end();
+});
+
+test("a broadcast replaced during activation cannot inherit the first lease's handshake", () => {
+  const { sockets, Quote, end } = hub({ join: () => undefined });
+  const red = Quote("red");
+  const seen: number[] = [];
+  const off = red.on(() => {});
+  const unwatch = red.status.subscribe(() => {
+    if (red.status.getSnapshot().phase !== "active") return;
+    unwatch();
+    off();
+    red.on((n) => seen.push(n));
+  });
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message(frame({}, quote("red", 1)));
+  socket.message(frame(quote("red", 2)));
+  expect(seen).toEqual([2]);
   end();
 });
 

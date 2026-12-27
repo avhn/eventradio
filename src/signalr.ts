@@ -1,8 +1,9 @@
 import { socketAddress } from "./address.js";
-import type { Host } from "./channel.js";
 import { noop } from "./list.js";
 import { protocol, type Packet } from "./protocol.js";
+import type { Shared } from "./remote.js";
 import { source } from "./rules.js";
+import type { Gate } from "./source.js";
 import { badInterval, object, socketLink } from "./socket-link.js";
 import { positive, size } from "./time.js";
 import type {
@@ -66,7 +67,7 @@ function encode(message: object) {
   return JSON.stringify(message) + separator;
 }
 
-function name({ event, key }: Route) {
+function name({ event, key }: { event: string; key?: string | undefined }) {
   return JSON.stringify([event, key]);
 }
 
@@ -85,14 +86,18 @@ function hub(
   everyMs: number,
   write: (frame: Frame) => void,
 ) {
-  const { fail, limits, live, clock, gate } = attempt as Attempt & {
-    gate: Host["gate"] & { announce?: (...answer: NonNullable<Host["gate"]["closing"]>) => void };
+  const { fail, limits, live, clock, gate, shared } = attempt as Attempt & {
+    gate: Gate & { announce?: (...answer: NonNullable<Gate["closing"]>) => void };
+    shared?: Shared;
   };
   // A group waits for one completion. A stream takes items until its completion instead.
   // A leave keeps the name of its channel.
   const pending = new Map<string, boolean | string>();
   // Until the hub completes a leave, its channel can still receive values from the old group.
   const leaving = new Map<string, Stop>();
+  const slots = (shared?.gate ?? gate).slots;
+  // Each waiting slot or peer route can claim exactly one join id in the handshake.
+  let opening: Map<string, Parameters<typeof slots.has>[0] | "peer" | number> | undefined;
   let requested = false,
     ready = false,
     first = false;
@@ -103,7 +108,7 @@ function hub(
     return noop;
   }
 
-  function read(record: string): Packet | Stop {
+  function read(record: string): Packet | ((ceiling: number) => void) {
     // A later record in the same frame cannot undo an explicit close.
     if (gate.closing) return noop;
     const message: unknown = JSON.parse(record);
@@ -157,12 +162,26 @@ function hub(
       }
       const find = () => session.routes.get(target)?.get(key);
       const early = first;
+      // The page announces readiness before assigning join ids. Snapshot demand before any
+      // observer can add a channel. A worker already receives its opening routes together.
+      if (early && !opening && slots) {
+        opening = new Map();
+        for (const slot of slots) if (slot.eligible()) opening.set(name(slot), slot);
+        if (shared)
+          for (const routes of shared.peers.keys())
+            for (const route of routes.values()) opening.set(name(route), "peer");
+      }
       // A completion earlier in this frame can start a new join. This value is not for it.
       const found = early ? undefined : find();
-      return () => {
+      return (ceiling) => {
         const sink = early ? find() : found;
-        if (sink && !(early && session.tickets.has(sink.id)))
-          sink.receive(values.length === 1 ? values[0] : values, size(record) + 1);
+        if (!sink || sink.id > ceiling) return;
+        if (
+          early &&
+          (session.tickets.has(sink.id) || (opening && opening.get(name(sink)) !== sink.id))
+        )
+          return;
+        sink.receive(values.length === 1 ? values[0] : values, size(record) + 1);
       };
     }
     if (!invocationId) invalid();
@@ -176,16 +195,16 @@ function hub(
         if (pending.has(invocationId)) sink.receive(message.item, size(record) + 1);
       };
     }
+    if ("result" in message && (stream === true || error !== undefined)) invalid();
     if (typeof stream === "string")
       return () => {
+        if (!pending.delete(invocationId)) return;
         // The hub may still have this connection in the group. Only a new one is certain.
         if (error !== undefined) return attempt.rebuild();
         const next = leaving.get(stream);
-        pending.delete(invocationId);
         leaving.delete(stream);
         next?.();
       };
-    if ("result" in message && (stream || error !== undefined)) invalid();
     if (!sink || stream === undefined) return noop;
     return () => {
       if (!pending.delete(invocationId)) return;
@@ -213,6 +232,12 @@ function hub(
       },
       confirms: true,
       join(route) {
+        if (opening) {
+          const key = name(route);
+          const wanted = opening.get(key);
+          if (wanted === "peer" || (typeof wanted === "object" && slots.has(wanted)))
+            opening.set(key, route.id);
+        }
         const call = options.join?.(route);
         if (!live() || !call) return;
         if (gate.closing) return noop;
@@ -236,7 +261,7 @@ function hub(
             if (sink.signal.aborted) return next();
             if (!stream) keys.set(route.key, sink);
             pending.set(id, stream);
-            write(frame);
+            session.send(frame);
             if (stream) sink.joined();
           }
           if (!stream && !leaving.has(old)) return ask();
@@ -299,8 +324,9 @@ function hub(
     gate.until = at + limits.ageMs;
     if (typeof input === "function") input();
     else {
-      gate.received = at;
-      session.receive(input);
+      const handshake = !ready;
+      session.receive(input, size(input), at);
+      if (handshake) opening = undefined;
     }
     if (!live()) return;
     gate.until = outer;

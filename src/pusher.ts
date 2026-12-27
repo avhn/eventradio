@@ -398,7 +398,8 @@ function session(
           });
         }
         if (!sink) return;
-        if (data === undefined) return fail("decode");
+        // Reverb sends a cache miss with just the event and channel.
+        if (data === undefined && event !== "pusher:cache_miss") return fail("decode");
         return sink.receive(unpack(data), bytes);
       }
       online = attempt.ready(join);

@@ -35,7 +35,7 @@ export function socketLink(
     /** Start after the socket opens. */
     open(login?: Frame): void;
     /** Check and handle an incoming frame. */
-    receive(frame: Frame): void;
+    receive(frame: Frame, bytes?: number, received?: number): void;
     /** Retire the session before the socket closes. */
     stop: Stop;
   },
@@ -45,8 +45,11 @@ export function socketLink(
   const { live, fail, limits, clock } = attempt;
   const { ping } = options;
   let wire: Wire | undefined, login: Frame | undefined, cancel: Stop | undefined;
+  let closing = false,
+    probing = false;
   const session = create(write);
   function write(frame: Frame) {
+    if (closing) return;
     if (wire?.readyState !== 1) return fail("retry");
     const queued = wire.bufferedAmount ?? 0;
     if (!Number.isSafeInteger(queued) || queued < 0 || queued + size(frame) > limits.bytes)
@@ -54,11 +57,19 @@ export function socketLink(
     wire.send(frame);
   }
   function open() {
-    session.open(login);
+    const frame = login;
     login = undefined;
+    session.open(frame);
   }
   function message({ data }: { data?: unknown }) {
-    if (typeof data === "string" || buffer(data)) session.receive(data);
+    // A custom wire can answer inside the login write, but not before it starts.
+    if (closing || login !== undefined) return;
+    // Run a late silence check first. Only another frame can answer a probe, not another
+    // packet in the frame that was being delivered when the probe went out.
+    const at = clock.now();
+    if (ping && !live()) return;
+    probing = false;
+    if (typeof data === "string" || buffer(data)) session.receive(data, undefined, at);
     else fail("decode");
   }
   function error() {
@@ -66,7 +77,8 @@ export function socketLink(
     if (live()) cancel ??= clock.after(1000, () => fail("retry"));
   }
   function close({ code }: { code?: number | undefined }) {
-    if (!live()) return;
+    if (closing || !live()) return;
+    closing = true;
     try {
       const decision = code === undefined || code === 1006 ? undefined : options.close?.(code);
       fail(decision ?? "retry");
@@ -135,6 +147,8 @@ export function socketLink(
     start: () => void connect(),
     ...(ping && {
       probe: () => {
+        if (probing || closing) return;
+        probing = true;
         const frame = ping();
         if (live()) write(frame);
       },

@@ -148,16 +148,19 @@ function connection(
         if (input.receive === receive) fail(reason, cause);
       },
     };
-    const session = protocol(current, codec, write, answerTimeoutMs, owner);
+    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes);
     function receive(...frame: [name: string, ...args: unknown[]]) {
-      if (input.receive !== receive || !live()) return;
+      if (input.receive !== receive) return;
+      // Checking the link and measuring the frame can take time. Count the age from arrival.
+      const at = attempt.clock.now();
+      if (!live()) return;
       const name = frame[0];
       if (typeof name !== "string" || !name) return fail("decode");
       if (reserved.test(name)) return;
       // The owner answers acknowledgements. Its callback is not part of the event.
       if (typeof frame.at(-1) === "function") frame.pop();
       try {
-        session.receive(frame, measure(frame));
+        session.receive(frame, measure(frame), at);
       } catch (cause) {
         current.fail("decode", cause);
       }
@@ -202,24 +205,30 @@ function connection(
     peer[method]("disconnect", down);
     if (owned) peer.io[method]("ping", input.session.beat);
   }
+  function stop() {
+    if (pending) pending.answer = undefined;
+    try {
+      peer.offAny(input.receive);
+    } finally {
+      try {
+        listen("off");
+      } finally {
+        input.session.stop();
+      }
+    }
+  }
   return {
     start() {
       if (owned) peer.io.reconnection(false);
       peer.onAny(input.receive);
       listen("on");
+      // Registering can end the session before every listener is in place.
+      if (!live()) return stop();
       if (peer.connected) connect();
       else if (!owned) notify("inactive");
       else if (!peer.active) peer.connect();
     },
-    stop() {
-      if (pending) pending.answer = undefined;
-      try {
-        peer.offAny(input.receive);
-        listen("off");
-      } finally {
-        input.session.stop();
-      }
-    },
+    stop,
   };
 }
 
