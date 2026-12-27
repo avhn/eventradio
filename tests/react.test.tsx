@@ -267,7 +267,7 @@ test("twenty events share one join and two renders, and unmount cancels the next
   const shown: (number | undefined)[] = [];
   renderHook(() => useEvent(quote("A"), (n) => log.push(n)));
   const view = renderHook(() => {
-    const value = useValue(quote("A"), (n) => n, { everyMs: 200 });
+    const value = useValue(quote("A"), { everyMs: 200 });
     shown.push(value);
   });
   const peer = wire.at(0);

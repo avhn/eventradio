@@ -7,6 +7,7 @@ import {
   computed,
   createEnvironmentInjector,
   effect,
+  ErrorHandler,
   signal,
   type Type,
   VERSION,
@@ -284,6 +285,74 @@ test("destroying an injector before render or during acquisition cannot leave a 
   expect(clock.pending()).toBe(0);
   expect(errors).toEqual([]);
   stop();
+});
+
+test("a failed input cannot block a different reader from switching accounts", async () => {
+  const { app } = await mount();
+  const errors = new Set<unknown>();
+  const injector = createEnvironmentInjector(
+    [{ provide: ErrorHandler, useValue: { handleError: (cause: unknown) => errors.add(cause) } }],
+    app.injector,
+  );
+  const a = market(),
+    b = market();
+  const broken = signal(false);
+  const failure = new Error("The input failed.");
+  const channel = computed(() => {
+    if (broken()) throw failure;
+    return a.price("A");
+  });
+  const input = signal(a.price("B"));
+  injectValue(channel, { injector });
+  const events: number[] = [];
+  injectEvent(input, (n) => events.push(n), { injector });
+  await render(app);
+  a.wire.at(0).open();
+  input.set(b.price("B"));
+  broken.set(true);
+  try {
+    await render(app);
+  } catch (cause) {
+    errors.add(cause);
+  }
+  try {
+    expect([...errors]).toEqual([failure]);
+    expect(b.wire.starts).toBe(1);
+    b.wire.at(0).open();
+    b.wire.emit("price", ["B"], 4);
+    expect(events).toEqual([4]);
+    a.clock.advance(100);
+    expect(a.wire.at(0).leaves).toBe(2);
+    broken.set(false);
+    await render(app);
+    expect(a.wire.starts).toBe(2);
+  } finally {
+    injector.destroy();
+  }
+});
+
+test("destroying readers releases every subscription even if an input now throws", async () => {
+  const { app } = await mount();
+  const injector = createEnvironmentInjector([], app.injector);
+  const { price, wire, clock } = market();
+  const broken = signal(false);
+  const failure = new Error("The input is no longer available.");
+  const channel = computed(() => {
+    if (broken()) throw failure;
+    return price("A");
+  });
+  const value = injectValue(channel, { injector, everyMs: 200 });
+  injectEvent(price("B"), () => {}, { injector });
+  await render(app);
+  wire.at(0).open();
+  wire.emit("price", ["A"], 5);
+  expect(value()).toBe(5);
+  broken.set(true);
+  injector.destroy();
+  clock.advance(100);
+  expect(wire.at(0).leaves).toBe(2);
+  expect(clock.pending()).toBe(0);
+  expect(value).toThrow(failure);
 });
 
 test("a join that destroys its injector cannot deliver an event before returning", async () => {

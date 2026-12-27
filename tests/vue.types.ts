@@ -8,6 +8,19 @@ const channel = shallowRef<typeof price | null>(null);
 const health: Readonly<ShallowRef<Health>> = radio.useStatus(price.status);
 const link: Readonly<ShallowRef<Connection>> = radio.useStatus(computed(() => connection));
 const state: Readonly<ShallowRef<{ total: number } | undefined>> = radio.useValue(ref(price));
+const sample: typeof state = radio.useValue(channel, { everyMs: 200 });
+const select = Object.assign(() => "label", { everyMs: 100 });
+declare const mixed: typeof select | { everyMs: number };
+radio.useValue(price, select).value.toLowerCase();
+radio.useValue(price, select, select).value.toLowerCase();
+// @ts-expect-error Two type arguments describe raw state, not a selector result.
+radio.useValue<{ last: number }, { total: number }>(price, select);
+// @ts-expect-error A callable alternative can return a string instead of raw state.
+radio.useValue(price, mixed);
+// @ts-expect-error The first sample can be absent.
+void sample.value.total;
+// @ts-expect-error The interval is a number of milliseconds.
+radio.useValue(price, { everyMs: "200" });
 const label: Readonly<ShallowRef<string>> = radio.useValue(
   channel,
   (v) => v?.total.toFixed() ?? "?",

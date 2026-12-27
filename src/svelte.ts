@@ -9,6 +9,10 @@ import type { Channel, Connection, Health, Stop, Store } from "./types.js";
 const { fromStore, toStore } = { ...stores };
 const { onMount, untrack = <T>(read: () => T) => read() } = { ...svelte };
 
+type ValueOptions = {
+  /** Show the newest value at most once per interval, in milliseconds. */
+  readonly everyMs?: number;
+};
 type Target = object | null | undefined;
 type Meta = ReturnType<typeof identity> | undefined;
 
@@ -210,8 +214,10 @@ function reading<T extends object, S, R>(
   const getter = typeof input === "function" ? input : undefined;
 
   function publish(next: Value, meta: Meta, valid = () => true) {
+    const previous = validity;
     validity = valid;
-    if (!missed && Object.is(next, value)) return;
+    // A switch can invalidate queued deliveries before those readers mark a miss.
+    if (!missed && Object.is(next, value) && (!batching || previous())) return;
     missed = false;
     value = next;
     batch(() => {
@@ -308,7 +314,8 @@ function reading<T extends object, S, R>(
         active?.refresh();
       },
     );
-    if (mounted && readers.size) release = stop;
+    // The first publication can replace the last reader before follow returns.
+    if (mounted && readers.size && !release) release = stop;
     else stop();
   }
 
@@ -316,6 +323,8 @@ function reading<T extends object, S, R>(
     const detach = release;
     release = undefined;
     detach?.();
+    // A leave callback can install the next first reader.
+    if (release) return;
     clearMemo();
     publish(empty, undefined);
   }
@@ -417,23 +426,36 @@ export function useStatus(status: Input<Store<Connection | Health> | null | unde
  * @example
  * const label = (quote: () => Channel<number> | null) =>
  *   useValue(quote, n => n?.toFixed(2) ?? "?", { everyMs: 200 });
+ * @example
+ * const useSample = (channel: Channel<number>) => useValue(channel, { everyMs: 200 });
  */
+export function useValue<T, S, R>(
+  channel: Input<Channel<T, S> | null | undefined>,
+  select: (state: S | undefined) => R,
+): Reading<R>;
+// A selector can have its own everyMs property. Keep the original overloads last for Parameters.
+export function useValue<T, S>(
+  channel: Input<Channel<T, S> | null | undefined>,
+  options: ValueOptions & { readonly call?: never },
+): Reading<S | undefined>;
 export function useValue<T, S>(
   channel: Input<Channel<T, S> | null | undefined>,
 ): Reading<S | undefined>;
 export function useValue<T, S, R>(
   channel: Input<Channel<T, S> | null | undefined>,
   select: (state: S | undefined) => R,
-  options?: {
-    /** Show the newest value at most once per interval, in milliseconds. */
-    readonly everyMs?: number;
-  },
+  options?: ValueOptions,
 ): Reading<R>;
 export function useValue<T, S, R>(
   channel: Input<Channel<T, S> | null | undefined>,
-  select?: (state: S | undefined) => R,
-  { everyMs }: { readonly everyMs?: number } = {},
+  select?: ((state: S | undefined) => R) | ValueOptions,
+  options?: ValueOptions,
 ): Reading<S | R | undefined> {
+  if (typeof select !== "function") {
+    options = select ?? options;
+    select = undefined;
+  }
+  const everyMs = options?.everyMs;
   return reading(
     channel,
     undefined,

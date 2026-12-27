@@ -6,6 +6,11 @@ import { sampled } from "./sampled.js";
 import type { Channel, Connection, Health, Store } from "./types.js";
 
 type Input<H> = H | null | undefined;
+type ValueOptions = {
+  /** Space display updates by this many milliseconds while sampling continues.
+   * Resuming can show a pending value immediately. */
+  readonly everyMs?: number;
+};
 const empty = { getSnapshot: () => undefined, subscribe: () => () => {} };
 
 function useHandle<H extends object>(handle: Input<H>) {
@@ -108,22 +113,34 @@ function reader<S, R>(select: (state: S | undefined) => R) {
  * function useLast(quote: Channel<{ last: number }>) {
  *   return useValue(quote, value => value?.last, { everyMs: 200 });
  * }
+ * @example
+ * const useSample = (channel: Channel<number>) => useValue(channel, { everyMs: 200 });
  */
+export function useValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+): R;
+// A selector can have its own everyMs property. Keep the original overloads last for Parameters.
+export function useValue<T, S>(
+  channel: Input<Channel<T, S>>,
+  options: ValueOptions & { readonly call?: never },
+): S | undefined;
 export function useValue<T, S>(channel: Input<Channel<T, S>>): S | undefined;
 export function useValue<T, S, R>(
   channel: Input<Channel<T, S>>,
   select: (state: S | undefined) => R,
-  options?: {
-    /** Space display updates by this many milliseconds while sampling continues.
-     * Resuming can show a pending value immediately. */
-    readonly everyMs?: number;
-  },
+  options?: ValueOptions,
 ): R;
 export function useValue<T, S, R>(
   channel: Input<Channel<T, S>>,
-  select?: (state: S | undefined) => R,
-  { everyMs }: { readonly everyMs?: number } = {},
+  select?: ((state: S | undefined) => R) | ValueOptions,
+  options?: ValueOptions,
 ): S | R | undefined {
+  if (typeof select !== "function") {
+    options = select ?? options;
+    select = undefined;
+  }
+  const everyMs = options?.everyMs;
   const target = useHandle(channel);
   const store = useMemo(
     () => (!target ? empty : everyMs === undefined ? target.value : sampled(target, everyMs)),

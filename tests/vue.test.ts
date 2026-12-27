@@ -43,7 +43,7 @@ test("status alone never connects and an effect scope stops all three readers", 
   const seen: number[] = [];
   const value = scope.run(() => {
     radio.useEvent(price, (n) => seen.push(n));
-    return radio.useValue(price, (n) => n, { everyMs: 50 });
+    return radio.useValue(price, { everyMs: 50 });
   })!;
   const peer = wire.at(0);
   peer.open();

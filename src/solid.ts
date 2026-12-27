@@ -5,6 +5,10 @@ import { initial } from "./binding.js";
 import type { Channel, Connection, Health, Stop, Store } from "./types.js";
 
 type Input<H> = H | null | undefined | (() => H | null | undefined);
+type ValueOptions = {
+  /** Show the newest value at most once per interval, in milliseconds. */
+  readonly everyMs?: number;
+};
 
 // Solid 1 takes memo options after an initial value. Solid 2 takes just the options.
 function memo<T>(read: () => T, equals: (a: T, b: T) => boolean): () => T {
@@ -41,10 +45,12 @@ function target<H extends object>(input: Input<H>) {
   );
 }
 
-function listen<H>(read: () => H, start: (handle: H) => Stop | void) {
+function listen<H>(read: () => H, start: (handle: H, attached: () => boolean) => Stop | void) {
   let stop: Stop | void;
   let live = true;
+  let revision = 0;
   function detach() {
+    revision++;
     const release = stop;
     stop = undefined;
     release?.();
@@ -57,8 +63,10 @@ function listen<H>(read: () => H, start: (handle: H) => Stop | void) {
     // Either releasing or acquiring can call a status listener that disposes this owner.
     detach();
     if (!live) return;
-    stop = start(handle);
-    if (!live) detach();
+    const ticket = revision;
+    const release = start(handle, () => ticket === revision);
+    if (ticket === revision) stop = release;
+    else release?.();
   }
   // Solid 2 calls attach after commit. Solid 1 passes it as the initial value of
   // a single-phase effect. Return it there to keep the same rule on each rerun.
@@ -162,16 +170,10 @@ function observe<H extends object, T>(
  * }
  */
 export function createEvent<T, S>(channel: Input<Channel<T, S>>, handle: (event: T) => void): void {
-  listen(target(channel), (item) => {
-    if (!item) return;
-    // The input may already show a speculative key. Only detach at commit.
-    let attached = true;
-    const stop = item[0].on((event) => attached && untrack(() => handle(event)));
-    return () => {
-      attached = false;
-      stop();
-    };
-  });
+  // The input may already show a speculative key. Only detach at commit.
+  listen(target(channel), (item, attached) =>
+    item?.[0].on((event) => attached() && untrack(() => handle(event))),
+  );
 }
 
 /** Watch a connection or a channel without opening it. The accessor reads idle on the server
@@ -207,21 +209,34 @@ export function createStatus(status: Input<Store<Connection | Health>>) {
  * function createLast(quote: () => Channel<{ last: number }> | undefined) {
  *   return createValue(quote, value => value?.last, { everyMs: 200 });
  * }
+ * @example
+ * const createSample = (channel: Channel<number>) => createValue(channel, { everyMs: 200 });
  */
+export function createValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+): () => R;
+// A selector can have its own everyMs property. Keep the original overloads last for Parameters.
+export function createValue<T, S>(
+  channel: Input<Channel<T, S>>,
+  options: ValueOptions & { readonly call?: never },
+): () => S | undefined;
 export function createValue<T, S>(channel: Input<Channel<T, S>>): () => S | undefined;
 export function createValue<T, S, R>(
   channel: Input<Channel<T, S>>,
   select: (state: S | undefined) => R,
-  options?: {
-    /** Show the newest value at most once per interval, in milliseconds. */
-    readonly everyMs?: number;
-  },
+  options?: ValueOptions,
 ): () => R;
 export function createValue<T, S, R>(
   channel: Input<Channel<T, S>>,
-  select?: (state: S | undefined) => R,
-  { everyMs }: { readonly everyMs?: number } = {},
+  select?: ((state: S | undefined) => R) | ValueOptions,
+  options?: ValueOptions,
 ) {
+  if (typeof select !== "function") {
+    options = select ?? options;
+    select = undefined;
+  }
+  const everyMs = options?.everyMs;
   const value = observe(
     channel,
     (item) => item.value,

@@ -4,6 +4,10 @@ import { sampled } from "./sampled.js";
 import type { Channel, Connection, Health, Stop, Store } from "./types.js";
 
 type Input<H> = vue.MaybeRefOrGetter<H | null | undefined>;
+type ValueOptions = {
+  /** Show the newest value at most once per interval, in milliseconds. */
+  readonly everyMs?: number;
+};
 function clientScope() {
   if (
     typeof window !== "undefined" &&
@@ -58,6 +62,8 @@ function follow<H extends object, V>(
   let handle: H | null | undefined;
   const pull = vue.effect(
     () => {
+      // A getter that throws must not leave the previous login's channel attached.
+      handle = undefined;
       handle = active ? (vue.toRaw(vue.toValue(input)) ?? undefined) : null;
     },
     {
@@ -92,8 +98,12 @@ function follow<H extends object, V>(
     });
   }
   function refresh() {
-    pull();
-    return update();
+    try {
+      pull();
+    } finally {
+      update();
+    }
+    return current;
   }
   return refresh;
 }
@@ -108,10 +118,12 @@ function read<H extends object, V, R = V>(
   const result: vue.ShallowRef<R | V | undefined> = select ? vue.shallowRef<R>() : state;
   let sync: Stop | undefined = undefined;
   if (select) {
-    let choice: R;
+    let choice: R | undefined;
     const pick = () => {
       let before: V | undefined;
       do {
+        // A selector that throws must not leave an earlier result in place.
+        choice = undefined;
         before = state.value;
         choice = select(before);
       } while (!Object.is(before, state.value));
@@ -122,12 +134,15 @@ function read<H extends object, V, R = V>(
       const run = vue.effect(pick, {
         scheduler() {
           sync?.();
-          run();
-          result.value = choice;
+          try {
+            run();
+          } finally {
+            result.value = choice;
+          }
         },
       });
     } else pick();
-    result.value = choice!;
+    result.value = choice;
   }
   function source(target: Target<H, V>) {
     return target.handle && (target.source ??= store(target.handle));
@@ -200,23 +215,36 @@ export function useStatus(status: Input<Store<Connection | Health>>) {
  * function useLabel(price: Channel<number>) {
  *   return useValue(price, n => n?.toFixed(2) ?? "?", { everyMs: 100 });
  * }
+ * @example
+ * const useSample = (channel: Channel<number>) => useValue(channel, { everyMs: 200 });
  */
+export function useValue<T, S, R>(
+  channel: Input<Channel<T, S>>,
+  select: (state: S | undefined) => R,
+): Readonly<vue.ShallowRef<R>>;
+// A selector can have its own everyMs property. Keep the original overloads last for Parameters.
+export function useValue<T, S>(
+  channel: Input<Channel<T, S>>,
+  options: ValueOptions & { readonly call?: never },
+): Readonly<vue.ShallowRef<S | undefined>>;
 export function useValue<T, S>(
   channel: Input<Channel<T, S>>,
 ): Readonly<vue.ShallowRef<S | undefined>>;
 export function useValue<T, S, R>(
   channel: Input<Channel<T, S>>,
   select: (state: S | undefined) => R,
-  options?: {
-    /** Show the newest value at most once per interval, in milliseconds. */
-    readonly everyMs?: number;
-  },
+  options?: ValueOptions,
 ): Readonly<vue.ShallowRef<R>>;
 export function useValue<T, S, R>(
   channel: Input<Channel<T, S>>,
-  select?: (state: S | undefined) => R,
-  { everyMs }: { readonly everyMs?: number } = {},
+  select?: ((state: S | undefined) => R) | ValueOptions,
+  options?: ValueOptions,
 ) {
+  if (typeof select !== "function") {
+    options = select ?? options;
+    select = undefined;
+  }
+  const everyMs = options?.everyMs;
   return read(
     channel,
     (target) => (everyMs === undefined ? target.value : sampled(target, everyMs)),

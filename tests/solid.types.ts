@@ -8,6 +8,19 @@ declare const selected: Accessor<Quote | null | undefined>;
 declare const connection: Store<Connection>;
 
 const reading: Accessor<{ readonly last: number } | undefined> = createValue(price);
+const sample: typeof reading = createValue(selected, { everyMs: 200 });
+const select = Object.assign(() => "label", { everyMs: 100 });
+declare const mixed: typeof select | { everyMs: number };
+createValue(price, select)().toLowerCase();
+createValue(price, select, select)().toLowerCase();
+// @ts-expect-error Two type arguments describe raw state, not a selector result.
+createValue<{ change: number }, { last: number }>(price, select);
+// @ts-expect-error A callable alternative can return a string instead of raw state.
+createValue(price, mixed);
+// @ts-expect-error The first sample can be absent.
+void sample().last;
+// @ts-expect-error The interval is a number of milliseconds.
+createValue(price, { everyMs: "200" });
 const label: Accessor<string> = createValue(selected, (value) => value?.last.toFixed() ?? "?", {
   everyMs: 100,
 });

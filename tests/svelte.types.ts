@@ -7,11 +7,25 @@ declare const active: Readable<typeof channel | null>;
 declare const link: Store<Connection>;
 declare const current: () => typeof channel | undefined;
 
+const select = Object.assign(() => "label", { everyMs: 100 });
+declare const mixed: typeof select | { everyMs: number };
+
 function useReadings() {
   const selected: Reading<string> = useValue(current, (s) => s?.total.toFixed() ?? "?", {
     everyMs: 100,
   });
   const value: Readable<{ total: number } | undefined> = useValue(active);
+  const sample: Reading<{ total: number } | undefined> = useValue(active, { everyMs: 200 });
+  useValue(channel, select).current.toLowerCase();
+  useValue(channel, select, select).current.toLowerCase();
+  // @ts-expect-error Two type arguments describe raw state, not a selector result.
+  useValue<{ id: string }, { total: number }>(channel, select);
+  // @ts-expect-error A callable alternative can return a string instead of raw state.
+  useValue(channel, mixed);
+  // @ts-expect-error The first sample can be absent.
+  void sample.current.total;
+  // @ts-expect-error The interval is a number of milliseconds.
+  useValue(channel, { everyMs: "200" });
   const status: Readable<Health> = useStatus(() => channel.status);
   const connection: Connection = useStatus(link).current;
   const maybe: Health | undefined = useStatus(() => current()?.status).current;

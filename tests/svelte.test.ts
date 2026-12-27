@@ -798,6 +798,82 @@ for (const legacy of [true, false]) {
   const props = legacy ? "export let price;" : "let { price } = $props();";
   const imports = "import { useValue, useStatus } from 'eventradio/svelte';";
 
+  test(`Svelte ${version} samples a raw store and cancels the timer with its last reader`, async () => {
+    const m = market({ keepMs: 0 });
+    const view = await component<{ value: Reading<number | undefined> }>(
+      `<script>${props} ${imports} export const value = useValue(price, { everyMs: 200 });</script>`,
+      { price: m.quote("A") },
+      { legacy },
+    );
+    view.flush();
+    const seen: (number | undefined)[] = [];
+    const stop = view.value.subscribe((n) => seen.push(n));
+    try {
+      m.wire.at(0).open();
+      m.wire.emit("quote", ["A"], 1);
+      m.wire.emit("quote", ["A"], 2);
+      m.clock.advance(199);
+      expect(seen).toEqual([undefined, 1]);
+      m.clock.advance(1);
+      expect(seen).toEqual([undefined, 1, 2]);
+      stop();
+      expect(m.clock.pending()).toBe(0);
+    } finally {
+      stop();
+      view.destroy();
+      m.live.end();
+    }
+  });
+
+  for (const sampled of [false, true]) {
+    test(`Svelte ${version} clears every reader when the first switches accounts on logout, sampled=${sampled}`, async () => {
+      const a = market({ keepMs: 0 });
+      const b = market({ keepMs: 0 });
+      const view = await component<{
+        value: Reading<number | undefined>;
+        seen: (number | undefined)[];
+      }>(
+        `<script>
+          ${props} ${imports}
+          import { writable } from 'svelte/store';
+          import { onDestroy } from 'svelte';
+          const account = writable(price.first);
+          export const value = useValue(account${sampled ? ", { everyMs: 200 }" : ""});
+          export const seen = [];
+          onDestroy(value.subscribe(n => {
+            if (n === undefined && price.first.scope.signal.aborted) account.set(price.next);
+          }));
+          onDestroy(value.subscribe(n => seen.push(n)));
+        </script><p>{$value ?? '-'}</p>`,
+        { price: { first: a.quote("X"), next: b.quote("X") } },
+        { legacy },
+      );
+      try {
+        view.flush();
+        a.wire.at(0).open();
+        a.wire.emit("quote", ["X"], 7);
+        await view.tick();
+        expect(view.target.textContent).toBe("7");
+        a.live.end();
+        b.wire.at(0).open();
+        await view.tick();
+        expect({
+          text: view.target.textContent,
+          latest: view.value.current,
+          seen: view.seen,
+        }).toStrictEqual({
+          text: "-",
+          latest: undefined,
+          seen: [undefined, 7, undefined],
+        });
+      } finally {
+        view.destroy();
+        a.live.end();
+        b.live.end();
+      }
+    });
+  }
+
   test(`Svelte ${version} publishes value and freshness together to derived stores`, async () => {
     const m = market({}, (n) => n >= 0);
     const view = await component<{ visible: Reading<number | undefined> }>(
@@ -915,6 +991,81 @@ for (const legacy of [true, false]) {
       m.live.end();
     }
     expect(value.current).toBeUndefined();
+  });
+
+  test(`Svelte ${version} releases a replacement reader installed during mount`, async () => {
+    const m = market({ keepMs: 0 });
+    const price = m.quote("A");
+    const off = price.on(() => {});
+    m.wire.at(0).open();
+    m.wire.emit("quote", ["A"], 7);
+    const view = await component<{ stop: () => void }>(
+      `<script>
+        ${props} ${imports}
+        const value = useValue(price);
+        let release = value.subscribe(n => {
+          if (n !== 7) return;
+          release();
+          release = value.subscribe(() => {});
+        });
+        export function stop() { release(); }
+      </script>`,
+      { price },
+      { legacy },
+    );
+    view.flush();
+    off();
+    view.stop();
+    view.destroy();
+    try {
+      expect(m.wire.at(0).leaves).toBe(1);
+      expect(m.clock.pending()).toBe(0);
+    } finally {
+      m.live.end();
+    }
+  });
+
+  test(`Svelte ${version} keeps a reader added while the last subscription is leaving`, async () => {
+    const m = market();
+    const channel = m.quote("A");
+    let replace: (() => void) | undefined;
+    const price = {
+      ...channel,
+      value: {
+        ...channel.value,
+        subscribe(notify: () => void) {
+          const stop = channel.value.subscribe(notify);
+          return () => {
+            stop();
+            replace?.();
+          };
+        },
+      },
+    };
+    const view = await component<{ value: Reading<number | undefined> }>(
+      `<script>${props} ${imports} export const value = useValue(price);</script>`,
+      { price },
+      { legacy },
+    );
+    view.flush();
+    const seen: (number | undefined)[] = [];
+    const stop = view.value.subscribe(() => {});
+    let release: (() => void) | undefined;
+    try {
+      m.wire.at(0).open();
+      m.wire.emit("quote", ["A"], 7);
+      replace = () => {
+        replace = undefined;
+        release = view.value.subscribe((n) => seen.push(n));
+      };
+      stop();
+      m.wire.emit("quote", ["A"], 8);
+      expect(seen).toEqual([7, 8]);
+    } finally {
+      release?.();
+      view.destroy();
+      m.live.end();
+    }
   });
 
   test(`Svelte ${version} clears a retained store on unmount`, async () => {

@@ -69,11 +69,11 @@ function watch<T, S>(
   let active: Target | undefined;
   let display: Store<S | undefined> | undefined;
   let destroyed = false;
-  let frozen: Value;
+  let frozen: () => Value;
   let detach: Stop = noop;
   const read = computed((): Value => {
     const ready = revision();
-    if (destroyed) return frozen;
+    if (destroyed) return frozen();
     const handle = current();
     if (!handle) return;
     if ("on" in handle) {
@@ -98,7 +98,13 @@ function watch<T, S>(
         }
       }
       const prepare: Switch = (attach) => {
-        const target = current();
+        let target: Target;
+        try {
+          target = current();
+        } catch {
+          // Its own effect reports the failure. Release this reader without blocking others.
+          target = undefined;
+        }
         if (target === active) return;
         const release = detach;
         detach = noop;
@@ -142,7 +148,15 @@ function watch<T, S>(
         untracked(() => {
           // An earlier abort listener may destroy the injector before our notification.
           notify();
-          frozen = read();
+          try {
+            const last = read();
+            frozen = () => last;
+          } catch (cause) {
+            // Preserve the error for readers without interrupting injector cleanup.
+            frozen = () => {
+              throw cause;
+            };
+          }
           destroyed = true;
           readers.delete(prepare);
           notify();
@@ -153,7 +167,12 @@ function watch<T, S>(
       readers.add(prepare);
       effect(
         () => {
-          if (current() !== active) untracked(() => switchAll(readers));
+          let changed = true;
+          try {
+            changed = current() !== active;
+          } finally {
+            if (changed) untracked(() => switchAll(readers));
+          }
         },
         { injector },
       );

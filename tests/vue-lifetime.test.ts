@@ -95,6 +95,87 @@ test("ending the session during selection discards the in-flight result", () => 
   scope.stop();
 });
 
+test("a selector that ends the session and then throws leaves no result", () => {
+  const { live, wire, quote } = market();
+  const scope = effectScope();
+  const amount = scope.run(() =>
+    radio.useValue(quote("A"), (n) => {
+      if (n === undefined && live.signal.aborted) throw new Error("No value.");
+      if (n === 7) live.end();
+      return n;
+    }),
+  )!;
+  wire.at(0).open();
+  wire.emit("quote", ["A"], 7);
+  expect(live.signal.aborted).toBe(true);
+  expect(amount.value).toBeUndefined();
+  scope.stop();
+});
+
+test("a selector failure on an account switch cannot expose the previous selection", () => {
+  const a = market();
+  const b = market();
+  const account = shallowRef(a.live);
+  const scope = effectScope();
+  const failure = new Error("No fallback available.");
+  const value = scope.run(() =>
+    radio.useValue(
+      () => account.value.events.market.quote("X"),
+      (n) => {
+        if (n === undefined && account.value === b.live) throw failure;
+        return n ?? 0;
+      },
+    ),
+  )!;
+  try {
+    a.wire.at(0).open();
+    a.wire.emit("quote", ["X"], 7);
+    expect(value.value).toBe(7);
+    expect(() => {
+      account.value = b.live;
+    }).toThrow(failure);
+    expect(value.value).toBeUndefined();
+    b.wire.at(0).open();
+    b.wire.emit("quote", ["X"], 8);
+    expect(value.value).toBe(8);
+  } finally {
+    scope.stop();
+    a.live.end();
+    b.live.end();
+  }
+});
+
+test("a getter that throws detaches the previous key until it recovers", () => {
+  const { live, quote, wire } = market();
+  const key = ref("A");
+  const failure = new Error("The new key is not ready.");
+  const price = () => {
+    if (key.value === "B") throw failure;
+    return quote(key.value);
+  };
+  const scope = effectScope();
+  const seen: string[] = [];
+  const off = quote("other").on(() => {});
+  try {
+    scope.run(() => radio.useEvent(price, (n) => seen.push(`${key.value}:${n}`)));
+    const peer = wire.at(0);
+    peer.open();
+    wire.emit("quote", ["A"], 7);
+    expect(() => {
+      key.value = "B";
+    }).toThrow(failure);
+    wire.emit("quote", ["A"], 8);
+    expect(peer.leaves).toBe(1);
+    key.value = "C";
+    wire.emit("quote", ["C"], 9);
+    expect(seen).toEqual(["A:7", "C:9"]);
+  } finally {
+    scope.stop();
+    off();
+    live.end();
+  }
+});
+
 test("an earlier watcher cannot send the previous key's event to a new key", () => {
   const { live, wire, quote } = market({ keepMs: 10 });
   const key = ref("A");

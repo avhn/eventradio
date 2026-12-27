@@ -149,11 +149,7 @@ for (const [version, app] of [
         const [wrapped, change] = signal(false);
         const value = createValue(() => store.price);
         const health = createStatus(price.status);
-        const slow = createValue(
-          () => (wrapped() ? store.price : price),
-          (n) => n,
-          { everyMs: 100 },
-        );
+        const slow = createValue(() => (wrapped() ? store.price : price), { everyMs: 100 });
         watch(
           () => `${value()} ${health().freshness}`,
           (label) => shown.push(label),
@@ -556,6 +552,33 @@ for (const [version, app] of [
       } finally {
         live.end();
       }
+    });
+
+    test("disposing during registration fences events before the stop is available", () => {
+      const { wire, live, quote, clock } = market(app);
+      const channel = quote("A");
+      const seen: number[] = [];
+      solid.createRoot((dispose: Stop) => {
+        createEvent<number, number>(
+          {
+            ...channel,
+            on(handle) {
+              const stop = channel.on(handle);
+              dispose();
+              wire.at(0).open();
+              wire.emit("quote", ["A"], 1);
+              return stop;
+            },
+          },
+          (n) => seen.push(n),
+        );
+      });
+      flush();
+      clock.advance(100);
+      live.end();
+      expect(seen).toEqual([]);
+      expect(wire.at(0).leaves).toBe(1);
+      expect(clock.pending()).toBe(0);
     });
 
     test("disposing during release prevents the next channel from opening", () => {
