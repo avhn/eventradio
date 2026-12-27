@@ -5,7 +5,11 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { createClient, keyed, latest } from "eventradio";
+import { createStream } from "eventradio/server/sse";
 import { sse } from "eventradio/sse";
 import { fakeClock } from "eventradio/testing";
 import { webSocket } from "eventradio/websocket";
@@ -90,4 +94,26 @@ test("Node fetch delivers a named event before the response ends", { timeout: 50
   assert.equal(client.status.news.getSnapshot().ready, 1);
   client.end();
   assert.equal(clock.pending(), 0);
+});
+
+test("a stream still ends with its login after Node collects unused requests", async () => {
+  setFlagsFromString("--expose_gc");
+  const collect = runInNewContext("gc");
+  const login = new AbortController();
+  const stream = createStream();
+  // Node forwards an abort to a request only while something refers to that request.
+  const open = () =>
+    stream.respond(new Request("http://localhost/notices", { signal: login.signal }));
+  const reader = open().body.getReader();
+  await reader.read();
+  const next = reader.read();
+  for (let i = 0; i < 5; i++) {
+    await wait(1);
+    collect();
+  }
+  login.abort();
+  stream.publish("note", "private");
+  const { done } = await next;
+  await reader.cancel();
+  assert.equal(done, true);
 });

@@ -33,7 +33,7 @@ export function streamReader(
 ) {
   const ping = { bytes: new TextEncoder().encode(": keep-alive\n\n") };
   return (
-    signal: AbortSignal,
+    request: Pick<Request, "signal">,
     opening: StreamFrame,
     replay: readonly StreamFrame[],
     filter?: (event: string, data: unknown) => boolean,
@@ -51,7 +51,8 @@ export function streamReader(
       if (closed) return;
       closed = true;
       readers.delete(send);
-      signal.removeEventListener("abort", abort);
+      // Keep the request itself. Node drops the abort of a request that it has collected.
+      request.signal.removeEventListener("abort", abort);
       timer?.();
       pending.length = 0;
       wake?.();
@@ -97,8 +98,8 @@ export function streamReader(
         start(output) {
           controller = output;
           readers.add(send);
-          signal.addEventListener("abort", abort, { once: true });
-          if (signal.aborted) return stop();
+          request.signal.addEventListener("abort", abort, { once: true });
+          if (request.signal.aborted) return stop();
           schedule();
         },
         cancel: () => stop(true),

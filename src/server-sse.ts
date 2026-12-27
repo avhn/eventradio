@@ -7,9 +7,10 @@ import {
 } from "./server-history.js";
 import { streamHistory, type StreamEntry, type StreamStore } from "./stream-history.js";
 import { streamReader, type StreamFrame, type StreamReader } from "./stream-reader.js";
-import { defaults, positive } from "./time.js";
+import { defaults, whole } from "./time.js";
 import type { Clock, Keyed, Limits, Rule, Stop, Valid } from "./types.js";
 
+export type { HistoryOptions, ServerPosition } from "./server-history.js";
 export type { StreamEntry, StreamStore } from "./stream-history.js";
 
 /** Set the retention and delivery limits separately. Use one stream per audience.
@@ -169,12 +170,15 @@ export function createStream<E extends object>(
 ): Stream<E, boolean> {
   const { clock = defaults, history, retryMs = 3000, heartbeatMs = 15000 } = options;
   const { count = 256, bytes = 262144, ageMs = 30000, maxClients = 1024 } = options.limits ?? {};
-  if (
-    ![count, bytes, ageMs, maxClients, heartbeatMs, retryMs].every(positive) ||
-    heartbeatMs > 2147483647 ||
-    retryMs > 2147483647
-  )
-    throw new RangeError("SSE: Use positive limits and delays up to 2147483647 ms.");
+  const limits = { count, bytes, ageMs, maxClients };
+  for (const option in limits)
+    whole("createStream", `limits.${option}`, limits[option as keyof typeof limits]);
+  const delays = { heartbeatMs, retryMs };
+  for (const option in delays) {
+    const ms = delays[option as keyof typeof delays];
+    whole("createStream", option, ms);
+    if (ms > 2147483647) throw new RangeError(`createStream: Set ${option} to at most 2147483647.`);
+  }
   const shared = history && "append" in history;
   const { notify } = options;
   if (notify && !shared) throw new TypeError("Notify peers using a shared SSE store.");
@@ -285,7 +289,7 @@ export function createStream<E extends object>(
       const replay = after && resume(after, through);
       const first = after && replay ? `id: ${id(after)}\n\n` : expired(through);
       return open(
-        request.signal,
+        request,
         { bytes: encoder.encode(`retry: ${retryMs}\n${first}`) },
         replay ?? [],
         filter as ((event: string, data: unknown) => boolean) | undefined,
