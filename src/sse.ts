@@ -266,6 +266,8 @@ function connect(
       });
       while (live()) {
         const { done, value } = await reader.read();
+        // Checking the link and reporting activity can both notify watchers.
+        const deadline = attempt.clock.now() + limits.ageMs;
         if (!live()) return;
         if (input.expired()) return fail("overflow");
         if (done) return fail("retry");
@@ -273,7 +275,7 @@ function connect(
           return unsupported(streaming);
         if (!value.length) continue;
         link.beat();
-        if (live()) input.push(value);
+        if (live()) input.push(value, deadline);
       }
     } finally {
       if (!locked) void body?.cancel?.().catch(noop);

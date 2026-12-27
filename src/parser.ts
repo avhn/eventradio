@@ -73,7 +73,7 @@ export function parser(
     }
     fields++;
   }
-  function push(chunk: Uint8Array) {
+  function push(chunk: Uint8Array, deadline: number) {
     let start = 0;
     while (start < chunk.length) {
       if (afterCR) {
@@ -83,7 +83,7 @@ export function parser(
           continue;
         }
       }
-      if (!used) due = clock.now() + limits.ageMs;
+      if (!used) due = deadline;
       let end = start;
       const room = Math.min(maxLineBytes - length, limits.bytes - used);
       while (end < chunk.length && chunk[end] !== 10 && chunk[end] !== 13) {

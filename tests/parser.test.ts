@@ -214,6 +214,17 @@ test("an overdue partial block expires even when the next read only signals EOF"
   end();
 });
 
+test("a slow listener cannot reset the age of later bytes in the same chunk", async () => {
+  const { first, message, retry, log, clock, errors, end } = stream({ limits: { ageMs: 10 } });
+  message.on(() => clock.jump(10));
+  await first.reply();
+  await first.push("id:1\ndata:first\n\nid:2\ndata:late\n\n");
+  expect(log).toEqual(["first"]);
+  expect(errors.map((p) => p.code)).toEqual(["overflow"]);
+  expect(retry().headers["Last-Event-ID"]).toBe("1");
+  end();
+});
+
 test("a late blank line cannot publish or advance the ID before the age timer runs", async () => {
   const { first, retry, log, clock, errors, end } = stream();
   await first.reply();

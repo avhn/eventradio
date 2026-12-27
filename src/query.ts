@@ -249,8 +249,10 @@ function group<K extends QueryKey>(
     const active = () => running === work && !run.dead && !run.paused && !expired();
     try {
       for (const binding of work.keys()) binding.host.check();
-      if (active()) {
+      let traced = false;
+      while (active()) {
         // A prefix covers exact requests in this batch, not in later exact-only batches.
+        const count = work.size;
         let exact = true,
           external = false;
         for (const [binding, changed] of work) {
@@ -264,24 +266,28 @@ function group<K extends QueryKey>(
           for (const { state, promise } of fetching)
             if (state.data === undefined && promise) call.initial.push(promise);
         }
-        if (run.trace) {
-          const [first] = work.keys();
-          first!.trace?.("refresh");
+        if (run.trace && !traced) {
+          traced = true;
+          work.keys().next().value?.trace?.("refresh");
         }
-        if (active()) {
-          cache
-            .invalidateQueries(
-              {
-                queryKey,
-                exact,
-                refetchType: "active",
-                ...(!external && { predicate: (query) => query.state.status !== "error" }),
-              },
-              { cancelRefetch: true, throwOnError: true },
-            )
-            .then(call.success, call.failure);
-          return;
+        // Cache and trace callbacks can remove the only prefix. New bindings go into pending.
+        if (count !== work.size) {
+          call.initial.length = 0;
+          continue;
         }
+        if (!active()) break;
+        cache
+          .invalidateQueries(
+            {
+              queryKey,
+              exact,
+              refetchType: "active",
+              ...(!external && { predicate: (query) => query.state.status !== "error" }),
+            },
+            { cancelRefetch: true, throwOnError: true },
+          )
+          .then(call.success, call.failure);
+        return;
       }
       call.success();
     } catch (cause) {
@@ -293,9 +299,9 @@ function group<K extends QueryKey>(
       cancel();
       running?.forEach((_, binding) => pending.set(binding, true));
       revoke?.();
+      for (const binding of bindings) binding.rest?.();
     }
     if (run.dead) {
-      for (const binding of bindings) binding.rest?.();
       bindings.clear();
       pending.clear();
       pool.sessions.delete(run);
@@ -398,11 +404,16 @@ export function refetch<T, S, const K extends QueryKey = QueryKey>(
     again = false;
     trigger();
     pause = Math.min(pause * 2 || 500, 30_000);
-    binding.rest = run.clock.after(pause, () => {
+    const stop = run.clock.after(pause, () => {
       binding.rest = undefined;
       if (again) unread();
       else pause = 0;
     });
+    binding.rest = () => {
+      stop();
+      binding.rest = undefined;
+      pause = 0;
+    };
   }
   const status = channel.status;
   const initial = status.getSnapshot();

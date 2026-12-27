@@ -237,6 +237,29 @@ test("an exact binding alone never expands to another binding's prefix", async (
   live.end();
 });
 
+test("stopping a prefix during the cache check leaves only exact demand", async () => {
+  const { clock, count, notice, live } = mailbox();
+  const calls: boolean[] = [];
+  const cache: Cache = {
+    getQueryCache: () => ({
+      findAll({ exact }) {
+        if (!exact) stop();
+        return [];
+      },
+    }),
+    invalidateQueries({ exact }) {
+      calls.push(exact);
+      return Promise.resolve();
+    },
+  };
+  refetch(count, cache, key, { ...now, exact: true });
+  const stop = refetch(notice, cache, key, now);
+  clock.advance(0);
+  await settle();
+  expect(calls).toEqual([true]);
+  live.end();
+});
+
 test("a revision hint compares with the actual cache and filters changes, not ready", async () => {
   const { clock, notice, live, bus } = mailbox();
   const cache = queries();
@@ -635,6 +658,35 @@ test("timeout and rebind keep the same key blocked until settlement, then only l
   expect(calls).toBe(2);
   expect(errors).toHaveLength(1);
   live.end();
+});
+
+test("pausing clears the unreadable message timer without a late extra refresh", async () => {
+  const time = setup();
+  const wire = testSource({ count: (raw) => (typeof raw === "number" ? raw : undefined) });
+  const live = createClient({ mail: wire.source }, time);
+  let calls = 0;
+  const cache: Cache = {
+    getQueryCache,
+    invalidateQueries() {
+      calls++;
+      return Promise.resolve();
+    },
+  };
+  refetch(live.events.mail.count, cache, key, now);
+  wire.at(0).open();
+  wire.raw("count", "bad");
+  wire.raw("count", "bad");
+  expect(time.errors.map((error) => error.code)).toEqual(["decode", "decode"]);
+  live.pause();
+  expect(time.clock.pending()).toBe(0);
+  live.resume();
+  wire.at(1).open();
+  time.clock.advance(0);
+  await settle();
+  time.clock.advance(1000);
+  expect(calls).toBe(1);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
 });
 
 test("pausing cancels timers and keeps in-flight demand for a new spread on return", async () => {

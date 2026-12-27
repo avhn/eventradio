@@ -337,6 +337,28 @@ test("an HTTP date is a whole wait even if the clock counts parts of a milliseco
   expect(retryAfter(date, 60000)).toBe(0);
 });
 
+test("an invented weekday cannot impose a Retry-After delay", () => {
+  expect(retryAfter("Thursomething, 01-Jan-70 00:01:00 GMT", 0)).toBe(0);
+  expect(retryAfter("Thursday, 01-Jan-70 00:01:00 GMT", 0)).toBe(60000);
+});
+
+test("a two-digit HTTP date uses the full timestamp at the fifty year boundary", () => {
+  const now = Date.UTC(2020, 0, 1);
+  expect(retryAfter("Wednesday, 01-Jan-70 00:00:00 GMT", now)).toBe(86400000);
+  expect(retryAfter("Wednesday, 01-Jan-70 00:00:01 GMT", now)).toBe(0);
+});
+
+test("HTTP dates at a leap second wait through the last second of the day", () => {
+  const now = Date.UTC(2016, 11, 31, 23, 59, 58);
+  for (const date of [
+    "Sat, 31 Dec 2016 23:59:60 GMT",
+    "Saturday, 31-Dec-16 23:59:60 GMT",
+    "Sat Dec 31 23:59:60 2016",
+  ])
+    expect(retryAfter(date, now)).toBe(2000);
+  expect(retryAfter("Sat, 31 Dec 2016 23:58:60 GMT", now - 60000)).toBe(0);
+});
+
 test("obsolete HTTP dates also use GMT, and a past date cannot remove local backoff", async () => {
   const { first, retry, status, end } = stream();
   await first.reply(503, "Thursday, 01-Jan-70 00:01:00 GMT");
@@ -452,6 +474,26 @@ test("only nonempty chunks count as activity, including keepalive comments", asy
   expect(status().phase).toBe("open");
   clock.advance(1);
   expect(errors.map((p) => p.code)).toEqual(["timeout"]);
+  end();
+});
+
+test("a slow connection watcher cannot extend the age of a received chunk", async () => {
+  const { first, live, clock, log, status, errors, retry, end } = stream({
+    stableMs: 1,
+    limits: { ageMs: 10 },
+  });
+  await first.reply(503);
+  const next = retry();
+  await next.reply();
+  clock.advance(1);
+  expect(status()).toMatchObject({ failures: 1, phase: "open" });
+  live.status.feed.subscribe(() => {
+    if (status().phase === "open" && !status().failures) clock.jump(10);
+  });
+  await next.push("id:1\ndata:late\n\n");
+  expect(log).toEqual([]);
+  expect(errors.map((p) => p.code)).toEqual(["transport", "overflow"]);
+  expect(retry().headers).not.toHaveProperty("Last-Event-ID");
   end();
 });
 

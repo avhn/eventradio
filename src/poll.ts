@@ -39,10 +39,10 @@ type Change<N extends string> = {
 /** Return one answer after reading the response. Omit the change when nothing changed.
  * One cursor covers the whole source. Changes for unsubscribed names can be skipped.
  * The cursor advances after the subscribed channels accept their inputs, without waiting
- * for listeners to finish. A rejected message does not stop the list, but it clears
- * the ETag. A pause or a
- * lost subscription midway prevents the cursor from advancing. A stream keeps its old
- * cursor, but releasing a covered subscription can clear a conditional ETag.
+ * for listeners to finish. An ordinary decoder can reject an item without stopping the list.
+ * If an `ordered` decoder rejects an item, delivery stops and the retry uses the old stream cursor.
+ * A pause or lost subscription during delivery also keeps the old stream cursor.
+ * A rejection or interrupted snapshot clears the ETag so the server can send a full response.
  * Accept valid repeats on retry. Check operation ids in the listener before applying side
  * effects. See [Polling](architecture.md#polling).
  * @example
@@ -117,13 +117,24 @@ function connect<N extends string>(
   let newest = 0;
   let deferred = false,
     rejected = false;
+  let interrupted: WeakSet<Delivery> | undefined;
+
+  // A withdrawn or replaced join holds back the cursor, not the other events.
+  function interrupt(route: Delivery) {
+    (interrupted ??= new WeakSet()).add(route);
+  }
 
   function join(sink: Sink) {
     const { event, id } = sink;
     newest = Math.max(newest, id);
-    routes.set(event, sink as Delivery);
+    const route = sink as Delivery;
+    routes.set(event, route);
+    // Losing the last listener interrupts this answer even if the lease stays open.
+    route.demand = (active) => {
+      if (!active) interrupt(route);
+    };
     // Ask for a rejected value again. A decoder can accept the same answer later.
-    (sink as Delivery).rejected = () => {
+    route.rejected = () => {
       rejected = true;
       previous?.delete(event);
       if (conditional) resume.cursor = undefined;
@@ -160,7 +171,7 @@ function connect<N extends string>(
       deferred = false;
       for (const route of routes.values()) {
         if (!route.needed()) continue;
-        online?.expect(now + connectTimeoutMs);
+        online?.expect(Math.ceil(now + connectTimeoutMs));
         if (live()) void read();
         return;
       }
@@ -170,25 +181,32 @@ function connect<N extends string>(
     cancel = clock.after(Math.max(0, at - clock.now()), wake);
   }
 
-  function deliver(event: N, raw: unknown, bytes: number | undefined, ceiling: number) {
+  function deliver({ event, raw, bytes }: Change<N>, ceiling: number, deadline: number) {
     const sink = routes.get(event);
-    // Nobody asked for this event, so it must not hold back the others.
     if (!sink) return routes.size > 0;
-    if (sink.id > ceiling || !sink.needed()) return false;
-    if (!previous?.has(event) || !equal?.(previous.get(event), raw, event)) {
-      // A rejection clears this comparison even if decoding runs later in the queue.
+    if (interrupted?.has(sink)) return true;
+    if (sink.id > ceiling || !sink.needed()) {
+      interrupt(sink);
+      return live();
+    }
+    const same = previous?.has(event) && equal?.(previous.get(event), raw, event);
+    // The comparison can replace this join before its input is recorded.
+    if (interrupted?.has(sink)) return live();
+    if (sink.signal.aborted) return false;
+    if (!same) {
       previous?.set(event, raw);
-      sink.receive(raw, bytes);
+      sink.deliver(raw, bytes, false, deadline);
       if (!live()) return false;
-      if (sink.signal.aborted) {
+      if (sink.signal.aborted && !interrupted?.has(sink)) {
         resume.rejected = { event, until: clock.now() + retryMaxMs };
         return false;
       }
-    } else if (!sink.signal.aborted) sink.trace?.("duplicate");
-    return !sink.signal.aborted;
+    } else sink.trace?.("duplicate");
+    return true;
   }
 
   function accept(answer: Answer<N>, ceiling: number) {
+    const deadline = clock.now() + attempt.limits.ageMs;
     if (!answer || typeof answer !== "object") return fail("decode");
     const floor = answer.retryAfter ? retryAfter(answer.retryAfter.trim(), clock.now()) : 0;
     if (floor) attempt.retryAfter(floor, "now");
@@ -230,18 +248,23 @@ function connect<N extends string>(
     // A listener can replace another join while this answer is being delivered.
     ceiling = Math.min(ceiling, newest);
     rejected = false;
+    interrupted = undefined;
     const accepted =
       (!resume.rejected || clock.now() >= resume.rejected.until) &&
-      changes.every(({ event, raw, bytes }) => deliver(event, raw, bytes, ceiling));
+      changes.every((item) => deliver(item, ceiling, deadline)) &&
+      !interrupted;
     if (!live()) return;
-    if (accepted && cursor !== undefined && (!conditional || change)) {
-      if (conditional)
+    if (!conditional) {
+      if (accepted && cursor !== undefined) resume.cursor = cursor ?? undefined;
+    } else if (change) {
+      // A partial snapshot can replace values covered by the old ETag.
+      if (!accepted || newest !== ceiling || rejected) resume.cursor = undefined;
+      else if (cursor !== undefined) {
         resume.events = new Set(
           changes.map((item) => item.event).filter((name) => routes.has(name)),
         );
-      // An ETag says that the client has these values. A stream cursor only marks a place.
-      resume.cursor =
-        !conditional || (resume.events?.size && !rejected) ? (cursor ?? undefined) : undefined;
+        resume.cursor = resume.events.size ? (cursor ?? undefined) : undefined;
+      }
     }
     schedule(at);
   }

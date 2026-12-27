@@ -5,6 +5,50 @@ import { setup } from "./helper.js";
 
 type Reply = Answer<"count" | "note">;
 
+for (const phase of ["decode", "publish"]) {
+  test(`a held poll compares only committed inputs after a stop during ${phase}`, async () => {
+    const time = setup();
+    const cursors: (string | undefined)[] = [];
+    const seen: number[] = [];
+    let replace: (() => void) | undefined;
+    const feed = poll(
+      ({ cursor }) => {
+        cursors.push(cursor);
+        return { nextMs: 10, cursor: "done", change: { event: "count", raw: 7 } };
+      },
+      {
+        count: latest((raw) => {
+          if (phase === "decode") replace?.();
+          return Number(raw);
+        }),
+      },
+      { equal: Object.is },
+    );
+    const live = createClient({ feed }, time);
+    const { count } = live.events.feed;
+    const stop = count.on((n) => {
+      seen.push(n);
+      if (phase === "publish") replace?.();
+    });
+    replace = () => {
+      replace = undefined;
+      stop();
+      count.on((n) => seen.push(n));
+    };
+    await Promise.resolve();
+    expect(count.status.getSnapshot().losses).toBe(phase === "decode" ? 1 : 0);
+    expect(seen).toEqual(phase === "decode" ? [] : [7]);
+    time.clock.advance(10);
+    await Promise.resolve();
+    time.clock.advance(10);
+    expect(cursors).toEqual([undefined, undefined, "done"]);
+    expect(seen).toEqual([7]);
+    expect(count.value.getSnapshot()).toBe(7);
+    live.end();
+    expect(time.clock.pending()).toBe(0);
+  });
+}
+
 function pending(input: PollRequest) {
   const { promise, resolve, reject } = Promise.withResolvers<Reply>();
   return {
@@ -166,6 +210,29 @@ test("only a conditional answer with change can replace or clear the ETag", asyn
   end();
 });
 
+test("an interrupted snapshot cannot leave the old ETag on a new value", async () => {
+  const { calls, clock, count, listen, end } = polling({ conditional: true, keepMs: 100 });
+  const stop = count.on((value) => {
+    if (value === 5) {
+      stop();
+      listen();
+    }
+  });
+  const first = { nextMs: 10, change, cursor: '"four"' };
+  await calls[0]!.reply(first);
+  clock.advance(10);
+  expect(calls[1]!.cursor).toBe(first.cursor);
+  await calls[1]!.reply({ nextMs: 10, change: { event: "count", raw: 5 }, cursor: '"five"' });
+  expect(count.value.getSnapshot()).toBe(5);
+  clock.advance(10);
+  const next = calls[2]!;
+  await next.reply(next.cursor === first.cursor ? { nextMs: 10, status: 304 } : first);
+  expect(count.value.getSnapshot()).toBe(4);
+  expect(next.cursor).toBeUndefined();
+  expect(count.status.getSnapshot()).toMatchObject({ freshness: "current", losses: 0 });
+  end();
+});
+
 test("the shared cursor can pass an unwatched name and a rejected listener promise", async () => {
   const { calls, note, count, clock, decoded, errors, end } = polling();
   note.on((): unknown => Promise.reject(new Error("The view closed.")));
@@ -200,6 +267,34 @@ test("a list delivers in order across names and compares each change to the last
   await calls[1]!.reply({ nextMs: 10, change: [], cursor: "second" });
   clock.advance(10);
   expect(calls[2]!.cursor).toBe("second");
+  end();
+});
+
+test("a listener cannot extend the batch past its checked length", async () => {
+  const { calls, count, decoded, end } = polling({ limits: { count: 1 } });
+  const changes = [change];
+  count.on(() => {
+    if (changes.length === 1) changes.push(change);
+  });
+  await calls[0]!.reply({ nextMs: 10, change: changes });
+  expect(decoded).toEqual([4]);
+  end();
+});
+
+test("a slow listener cannot give the rest of the polling answer a new age budget", async () => {
+  const { calls, count, note, clock, errors, end } = polling({ limits: { ageMs: 10 } });
+  const notes: string[] = [];
+  count.on(() => clock.jump(10));
+  note.on((text) => notes.push(text));
+  await calls[0]!.reply({
+    nextMs: 500,
+    change: [change, { event: "note", raw: "late" }],
+    cursor: "after",
+  });
+  expect(notes).toEqual([]);
+  expect(errors.map((error) => error.code)).toEqual(["overflow"]);
+  clock.advance(490);
+  expect(calls[1]!.cursor).toBeUndefined();
   end();
 });
 
@@ -298,6 +393,152 @@ test("leaving after a rejected input does not block the next poll", async () => 
   expect(notes).toEqual(["last"]);
   clock.advance(5);
   expect(calls[2]!.cursor).toBe("after");
+  end();
+});
+
+test("a subscription removed midway through a list cannot advance the cursor", async () => {
+  const { calls, note, listen, clock, seen, end } = polling();
+  const stop = listen();
+  note.on(stop);
+  await calls[0]!.reply({ nextMs: 10, cursor: "before" });
+  clock.advance(10);
+  await calls[1]!.reply({
+    nextMs: 10,
+    change: [{ event: "note", raw: "first" }, change],
+    cursor: "after",
+  });
+  expect(seen).toEqual([]);
+  clock.advance(10);
+  expect(calls[2]!.cursor).toBe("before");
+  end();
+});
+
+test("replacing a subscription after its delivery cannot give the new one an ETag", async () => {
+  const { calls, count, note, listen, clock, seen, end } = polling({ conditional: true });
+  const stop = listen();
+  note.on(() => {
+    stop();
+    listen();
+  });
+  await calls[0]!.reply({
+    nextMs: 10,
+    change: [change, { event: "note", raw: "last" }],
+    cursor: "after",
+  });
+  expect(count.value.getSnapshot()).toBeUndefined();
+  clock.advance(10);
+  expect(calls[1]!.cursor).toBeUndefined();
+  await calls[1]!.reply({ nextMs: 10, change });
+  expect(seen).toEqual([4, 4]);
+  end();
+});
+
+test("joining after a skipped change cannot claim that answer's ETag", async () => {
+  const { calls, note, listen, clock, seen, end } = polling({ conditional: true });
+  note.on(listen);
+  await calls[0]!.reply({
+    nextMs: 10,
+    change: [change, { event: "note", raw: "last" }],
+    cursor: "after",
+  });
+  expect(seen).toEqual([]);
+  clock.advance(10);
+  expect(calls[1]!.cursor).toBeUndefined();
+  await calls[1]!.reply({ nextMs: 10, change });
+  expect(seen).toEqual([4]);
+  end();
+});
+
+test("a listener stopping itself does not put other events into channel backoff", async () => {
+  const { calls, count, note, clock, end } = polling();
+  const stop = count.on(() => stop());
+  note.on(() => {});
+  await calls[0]!.reply({ nextMs: 10, change, cursor: "after" });
+  clock.advance(10);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]!.cursor).toBeUndefined();
+  end();
+});
+
+test("a held listener can stop without hiding the next change from another event", async () => {
+  const { calls, count, note, clock, end } = polling({ keepMs: 100 });
+  const stop = count.on(() => stop());
+  const notes: string[] = [];
+  note.on((text) => notes.push(text));
+  await calls[0]!.reply({
+    nextMs: 10,
+    change: [change, { event: "note", raw: "last" }],
+    cursor: "after",
+  });
+  expect(notes).toEqual(["last"]);
+  clock.advance(10);
+  expect(calls[1]!.cursor).toBeUndefined();
+  end();
+});
+
+for (const keepMs of [0, 100]) {
+  test(`replacing a listener cannot hide later events in a batch (keepMs ${keepMs})`, async () => {
+    const { calls, count, note, clock, seen, listen, end } = polling({ keepMs, equal: Object.is });
+    const stop = count.on(() => {
+      stop();
+      listen();
+    });
+    const notes: string[] = [];
+    note.on((text) => notes.push(text));
+    const answer: Reply = {
+      nextMs: 10,
+      cursor: "after",
+      change: [change, { event: "count", raw: 5 }, { event: "note", raw: "last" }],
+    };
+    await calls[0]!.reply(answer);
+    expect(seen).toEqual([]);
+    expect(notes).toEqual(["last"]);
+    clock.advance(10);
+    expect(calls[1]!.cursor).toBeUndefined();
+    await calls[1]!.reply(answer);
+    // A held subscription still has the first committed count.
+    expect(seen).toEqual(keepMs ? [5] : [4, 5]);
+    expect(notes).toEqual(["last"]);
+    clock.advance(10);
+    expect(calls[2]!.cursor).toBe("after");
+    end();
+  });
+}
+
+test("a replacement during comparison does not inherit the old raw value or backoff", async () => {
+  const { calls, note, listen, clock, seen, end } = polling({
+    equal() {
+      stop();
+      listen();
+      return false;
+    },
+  });
+  const stop = listen();
+  note.on(() => {});
+  await calls[0]!.reply({ nextMs: 10, change });
+  clock.advance(10);
+  await calls[1]!.reply({ nextMs: 10, change });
+  clock.advance(10);
+  expect(calls).toHaveLength(3);
+  await calls[2]!.reply({ nextMs: 10, change });
+  expect(seen).toEqual([4, 4]);
+  end();
+});
+
+test("a listener returning during comparison cannot receive the interrupted value", async () => {
+  const { calls, listen, clock, seen, end } = polling({
+    keepMs: 100,
+    equal() {
+      stop();
+      listen();
+      return false;
+    },
+  });
+  const stop = listen();
+  await calls[0]!.reply({ nextMs: 10, change });
+  clock.advance(10);
+  await calls[1]!.reply({ nextMs: 10, change: { event: "count", raw: 5 } });
+  expect(seen).toEqual([4]);
   end();
 });
 
@@ -620,6 +861,21 @@ for (const failure of ["refused", "complete"] as const) {
     end();
   });
 }
+
+test("a fractional wall clock still gives the next request its full timeout", async () => {
+  const { calls, listen, clock, errors, end } = polling({ connectTimeoutMs: 20 });
+  clock.jump(0.5);
+  listen();
+  await calls[0]!.reply({ nextMs: 10 });
+  clock.advance(10);
+  expect(errors).toEqual([]);
+  expect(calls).toHaveLength(2);
+  clock.advance(19.5);
+  expect(calls[1]!.signal.aborted).toBeFalse();
+  clock.advance(1);
+  expect(calls[1]!.signal.aborted).toBeTrue();
+  end();
+});
 
 test("an overdue cadence starts a single new request with its full timeout", async () => {
   const { calls, listen, clock, controls, errors, end } = polling({ connectTimeoutMs: 20 });
