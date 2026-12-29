@@ -1215,3 +1215,13 @@ test("an encrypted channel fails clearly without exposing its name or refusing p
   expect(String(errors[0]?.cause)).not.toContain("private-encrypted-red");
   live.end();
 });
+
+test("a fractional Pusher activity deadline keeps the link open", () => {
+  const { price, clock, open, status, live } = fixture();
+  clock.jump(0.5);
+  price("A").on(() => {});
+  const socket = open();
+  socket.message(connected());
+  expect(status().phase).toBe("open");
+  live.end();
+});

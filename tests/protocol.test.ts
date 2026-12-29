@@ -349,3 +349,48 @@ test("a delayed heartbeat timer cannot shorten the answer window or revive an ex
   expect(errors.map((p) => p.code)).toEqual(["timeout"]);
   live.end();
 });
+
+test("1.0.1 waits a full period for the first heartbeat and accepts a callback", () => {
+  const { sockets, clock, answers, sent, live } = tuples(pulse);
+  sockets[0]!.open();
+  clock.advance(4999);
+  expect(sent).toEqual([]);
+  clock.advance(1);
+  answers[0]!();
+  clock.advance(4999);
+  expect(sent).toEqual([["beat"]]);
+  clock.advance(1);
+  expect(sent).toEqual([["beat"], ["beat"]]);
+  clock.advance(2000);
+  expect(live.status.feed.getSnapshot().retryAt).toBe(12125);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+for (const owner of ["owned", "borrowed"] as const) {
+  for (const confirms of [true, false]) {
+    test(`fractional heartbeat for ${owner} with confirms ${confirms}`, () => {
+      const { clock, sockets, sent, live, status } = tuples(
+        { ...pulse, heartbeat: { ...pulse.heartbeat!, confirms } },
+        owner,
+      );
+      clock.jump(0.5);
+      sockets[0]!.open();
+      clock.advance(5000);
+      expect(sent).toEqual([["beat"]]);
+      sockets[0]!.receive(["pong"]);
+      expect(status().phase).toBe("open");
+      live.end();
+    });
+  }
+}
+
+test("borrowed readiness uses the default timeout from a fractional start", () => {
+  const { clock, sockets, live, status } = tuples(rooms, "borrowed");
+  clock.jump(0.5);
+  sockets[0]!.open();
+  clock.advance(9999);
+  sockets[0]!.receive(["start", 1]);
+  expect(status().phase).toBe("open");
+  live.end();
+});

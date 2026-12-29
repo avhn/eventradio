@@ -4,10 +4,30 @@ export const defaults: Clock = {
   now: () => Date.now(),
   random: () => Math.random(),
   after(ms, run) {
-    const timer = setTimeout(run, Math.min(ms, 2 ** 31 - 1));
-    return () => clearTimeout(timer);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A wall clock correction cannot tell us how late a timer was.
+    function arm(left: number) {
+      const part = Math.min(left, 2 ** 31 - 1);
+      const handle = setTimeout(() => {
+        if (timer !== handle) return;
+        timer = undefined;
+        if (left > part) arm(left - part);
+        else run();
+      }, part);
+      timer = handle;
+    }
+    arm(Math.ceil(ms));
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+    };
   },
 };
+
+// Wall time can be fractional even when every configured duration is whole.
+export function timestamp(at: unknown): at is number {
+  return typeof at === "number" && Math.abs(at) <= Number.MAX_SAFE_INTEGER;
+}
 
 export function positive(n: number) {
   return Number.isSafeInteger(n) && n > 0;

@@ -1,4 +1,4 @@
-import { buffer, positive, size } from "./time.js";
+import { buffer, positive, size, timestamp } from "./time.js";
 import type { Failure, Limits, Route, Scope, Stop } from "./types.js";
 
 type Sample = [
@@ -73,7 +73,7 @@ function validControl(item: Control, issued: number) {
     case "buffered":
       return item.length === 1;
     case "expect":
-      return item.length === 1 || (item.length === 2 && Number.isSafeInteger(item[1]));
+      return item.length === 1 || (item.length === 2 && timestamp(item[1]));
     case "retryAfter":
       return (
         item.length === 3 &&

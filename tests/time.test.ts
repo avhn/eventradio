@@ -631,3 +631,28 @@ test("a slow first join cannot time out the next channel before its join is atte
   live.end();
   expect(result).toEqual({ joins: ["first", "second"], errors: [], second: "active" });
 });
+
+for (const start of [0, 0.5]) {
+  for (const delta of [-0.25, 0, 0.25, -2000]) {
+    test(`fractional deadline at ${start} checks ingress at offset ${delta}`, () => {
+      const { attempts, clock, live, status, channel } = owned(() => ({ start() {}, stop() {} }));
+      clock.jump(start);
+      let sink: Sink | undefined;
+      const seen: number[] = [];
+      channel.on((n) => seen.push(n));
+      const link = attempts[0]!.ready((s) => {
+        sink = s;
+        s.joined();
+        return () => {};
+      });
+      link.expect(start + 11);
+      link.expect(start + 10.25);
+      link.expect(start + 10.5);
+      expect(status().phase).toBe("open");
+      clock.jump(10.5 + delta);
+      sink!.receive(1);
+      expect(seen).toEqual(delta === -0.25 ? [1] : []);
+      live.end();
+    });
+  }
+}

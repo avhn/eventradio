@@ -1,7 +1,7 @@
 import { handles, closed, type Host } from "./channel.js";
 import { list, probe, reporter, type Run, type Probe } from "./list.js";
 import type { Definition, Plan } from "./rules.js";
-import { delay, settings } from "./time.js";
+import { delay, settings, timestamp } from "./time.js";
 import type { Adapter, Attempt, Connection, Link, Online, Sink, Stop } from "./types.js";
 
 export const disconnected: Connection = { phase: "idle", failures: 0, ready: 0, retryAt: null };
@@ -81,7 +81,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     report,
     expect(at = clock.now() + policy.connectTimeoutMs) {
       explicit = true;
-      if (!Number.isSafeInteger(at) || at <= clock.now()) return fail("timeout");
+      if (!timestamp(at) || at <= clock.now()) return fail("timeout");
       deadline = at;
       // A wake that is already earlier will recheck the latest deadline.
       if (at < wakeAt) schedule();

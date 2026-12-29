@@ -171,7 +171,7 @@ function connect<N extends string>(
       deferred = false;
       for (const route of routes.values()) {
         if (!route.needed()) continue;
-        online?.expect(Math.ceil(now + connectTimeoutMs));
+        online?.expect(now + connectTimeoutMs);
         if (live()) void read();
         return;
       }

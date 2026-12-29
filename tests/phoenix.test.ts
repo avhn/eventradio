@@ -814,3 +814,17 @@ test("a custom heartbeat interval applies again after each matching reply", () =
   live.end();
   expect(time.clock.pending()).toBe(0);
 });
+
+test("a fractional Phoenix heartbeat waits for its answer", () => {
+  const time = setup();
+  time.clock.jump(0.5);
+  const { make, sockets } = network();
+  const feed = phoenix(url, { count: keyed(Number) }, { make, heartbeatMs: 20 });
+  const live = createClient({ feed }, time);
+  live.events.feed.count("A").on(() => {});
+  sockets[0]!.open();
+  time.clock.advance(20);
+  expect(sockets[0]!.sent.at(-1)).toContain("heartbeat");
+  expect(live.status.feed.getSnapshot().phase).toBe("open");
+  live.end();
+});

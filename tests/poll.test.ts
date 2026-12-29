@@ -933,3 +933,16 @@ for (const [name, changes] of [
     end();
   });
 }
+
+test("a fractional poll deadline expires exactly before the timer runs", async () => {
+  const { clock, calls, listen, seen, end, status } = polling({ connectTimeoutMs: 10 });
+  clock.jump(0.5);
+  listen();
+  await calls[0]!.reply({ change, nextMs: 20 });
+  clock.advance(20);
+  clock.jump(10);
+  await calls[1]!.reply({ change, nextMs: 20 });
+  expect(seen).toEqual([4]);
+  expect(status().phase).toBe("waiting");
+  end();
+});
