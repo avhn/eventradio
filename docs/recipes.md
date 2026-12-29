@@ -1478,7 +1478,7 @@ A return checks deadlines and can shorten a local retry delay. It cannot undo `l
 
 ## Retrying after a network return
 
-Set `retryOnReturn: true` on an owned source when it often stays in a long backoff after an outage. A network return can already skip the local wait. If the source has been failing, this option gives it one shorter retry when the next opening fails with a retry or timeout before it is ready. An opening already in progress can also use it. The shorter delay uses the first retry window. It does not reset the failure count or the usual backoff. The option is off by default and can shorten at most one retry per `retryMaxMs` for that source.
+Set `retryOnReturn: true` on an owned source when it often stays in a long backoff after an outage. A network return can already skip the local wait. If the source has been failing, this option gives it one shorter retry when the next opening fails with a retry or timeout before it is ready. An opening already in progress can also use it. The shorter delay uses the first retry window. It does not reset the failure count or the usual backoff. The ordinary retry or a wake that skips its wait replaces an unfinished extra opening. The option is off by default and can shorten at most one retry per `retryMaxMs` for that source.
 
 With `page`, an `online` event after `offline` counts while the page is visible and not suspended. With `native`, call the `onOnline` wake function on the same transition while active. Focus or foreground alone is not a network return. A return does not lift a pause, shorten a server minimum, reopen a refused source or change the cadence of successful polls. A borrowed socket keeps its owner's retry policy.
 

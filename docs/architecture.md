@@ -181,7 +181,7 @@ Pass the optional [lifecycle](api.md#lifecycle) to `createClient` to follow the 
 
 [page](api.md#page) keeps hidden tabs connected by default. A freeze or `pagehide` pauses the session immediately. [native](api.md#native) waits for the first active state and pauses in the background by default. Both can delay a background pause with `pauseAfterMs`. The client checks that deadline before accepting late input, even if the timer never ran. A discarded page needs a new session.
 
-With [`retryOnReturn`](recipes.md#retrying-after-a-network-return), a network wake gives an already failing owned source one chance to use its first retry window if the opening fails with a retry or timeout. It does not reset the failure count. That chance is limited to once per `retryMaxMs` and is not saved through a pause or a server wait. If the app paused offline, lift that pause before `wake`. A plain `live.resume()` does not waive a local wait.
+With [`retryOnReturn`](recipes.md#retrying-after-a-network-return), a network wake gives an already failing owned source one chance to use its first retry window if the opening fails with a retry or timeout. The ordinary retry keeps its deadline and backoff, even through a credential refresh. If the extra opening is still pending, the ordinary retry or an eligible wake replaces it. Server waits still apply. That chance is limited to once per `retryMaxMs` and is not saved through a pause or a server wait. If the app paused offline, lift that pause before `wake`. A plain `live.resume()` does not waive a local wait.
 
 ## Ending a session
 

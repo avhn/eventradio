@@ -117,7 +117,8 @@ export function bind(name: string, spec: Definition, run: Run) {
     bypass = true,
     refresh = false;
   let windows = 0,
-    ceiling = Infinity,
+    extraAt = Infinity,
+    extraBypass = false,
     shortRetry = false,
     nextReturn = -Infinity;
   let returnFailure: number | undefined;
@@ -140,8 +141,9 @@ export function bind(name: string, spec: Definition, run: Run) {
 
   const running = () => !run.dead && !run.paused;
   const terminal = () => closed[snapshot.phase];
+  const retryTime = () => Math.max(Math.min(localAt, extraAt), serverAt);
   function show(phase: Phase, decision?: "attempt" | "open" | "rebuild" | false) {
-    let retryAt = phase === "waiting" && !gate.held ? Math.max(localAt, serverAt) : null;
+    let retryAt = phase === "waiting" && !gate.held ? retryTime() : null;
     if (phase === "offline") ({ phase, retryAt } = outage);
     const previous = snapshot.phase;
     if (
@@ -169,6 +171,7 @@ export function bind(name: string, spec: Definition, run: Run) {
       // With a link attached, the retry belongs to whoever holds the connection.
       const retryAt = current ? null : snapshot.retryAt;
       due = Math.min(deadline, rebuildAt, retryAt ?? Infinity, stable);
+      if (current && extraAt !== Infinity) due = Math.min(due, localAt);
       let settled = failures && evidence && interval && stable === Infinity;
       for (const slot of slots) {
         due = Math.min(due, slot.due(!!join && rebuildAt === Infinity));
@@ -210,7 +213,7 @@ export function bind(name: string, spec: Definition, run: Run) {
         update();
         run.now = clock.now();
         run.swept = true;
-      } else if (now !== last) last = Math.max(last, now);
+      } else if (extraAt === Infinity && now !== last) last = Math.max(last, now);
     }
     return running();
   }
@@ -242,9 +245,9 @@ export function bind(name: string, spec: Definition, run: Run) {
   }
   function retire(phase: Phase, reason?: Failure | "down") {
     shortRetry = false;
-    if (phase !== "waiting" && ceiling !== Infinity) {
-      localAt = ceiling;
-      ceiling = Infinity;
+    if (phase !== "waiting" && extraAt !== Infinity) {
+      refresh = false;
+      extraAt = Infinity;
     }
     const invalid = reason === "overflow" || reason === "decode";
     const old = current,
@@ -303,35 +306,35 @@ export function bind(name: string, spec: Definition, run: Run) {
       return;
     }
     const now = clock.now();
-    returnFailure = run.returning ? now : undefined;
-    refresh = reason === "refresh";
-    const credentials = refresh || reason === "now";
+    const extra = extraAt !== Infinity;
     failures++;
-    const transport = owned && (reason === "retry" || reason === "timeout");
-    if (transport && ceiling !== Infinity) {
-      // An extra opening must not consume the next ordinary window or jitter draw.
-      localAt = Math.max(now, ceiling);
-      ceiling = Infinity;
+    const credentials = reason === "refresh" || reason === "now";
+    // Only ordinary failures advance the plan. Even a credential retry inside
+    // the extra opening borrows time from the same window, not the next one.
+    if (extra) {
+      extraAt = credentials && extraBypass ? now : Infinity;
+      extraBypass = false;
     } else {
+      returnFailure = run.returning ? now : undefined;
       windows++;
-      ceiling = Infinity;
-      if (credentials && bypass) localAt = now;
-      else {
+      localAt = now;
+      if (!credentials || !bypass) {
         const sample = clock.random();
-        localAt = now + delay(policy, windows, clock, sample);
-        if (shortRetry && transport) {
-          ceiling = localAt;
-          localAt = now + delay(policy, 1, clock, sample);
+        localAt += delay(policy, windows, clock, sample);
+        if (shortRetry && owned && (reason === "retry" || reason === "timeout")) {
+          extraAt = now + delay(policy, 1, clock, sample);
+          extraBypass = bypass;
         }
       }
+      if (credentials) bypass = false;
     }
-    if (credentials) bypass = false;
-    serverAt = Math.max(serverAt, now + minimum);
+    refresh = reason === "refresh";
+    if (!extra || minimum) serverAt = Math.max(serverAt, now + minimum);
     retire(wanted() ? "waiting" : "idle", reason);
     report(credentials || reason === "retry" ? "transport" : reason, undefined, cause);
   }
   function open(now: number) {
-    if (now >= ceiling) ceiling = Infinity;
+    if (now >= localAt) extraAt = Infinity;
     const attempt = (current = new AbortController());
     owned = adapter.owner === "owned";
     deadline = owned ? now + policy.connectTimeoutMs : Infinity;
@@ -353,16 +356,20 @@ export function bind(name: string, spec: Definition, run: Run) {
       retryAfter(ms, from) {
         if (!live()) return;
         if (ms < 0 || !Number.isSafeInteger(ms)) return fail("decode");
-        if (from === "now") serverAt = Math.max(serverAt, clock.now() + ms);
-        else minimum = ms;
+        if (from !== "now") minimum = ms;
+        else if (ms || extraAt === Infinity) serverAt = Math.max(serverAt, clock.now() + ms);
       },
       ready(acquire): Online {
         const next = new AbortController();
         const online = () => next === interval && check() && next === interval;
         if (!live() || interval) next.abort();
         else {
+          if (extraAt !== Infinity) {
+            localAt = now;
+            last = Math.max(last, clock.now());
+          }
           shortRetry = false;
-          ceiling = Infinity;
+          extraAt = Infinity;
           interval = next;
           join = acquire;
           gate.buffered = explicit = probing = evidence = false;
@@ -404,16 +411,23 @@ export function bind(name: string, spec: Definition, run: Run) {
       if (live()) fail("adapter", cause);
     }
   }
-  function expire(now: number) {
+  function expire(now: number, timed?: boolean) {
     const delta = now - last;
-    last = delta < -slack ? now : Math.max(last, now);
     if (delta < -slack) {
+      last = now;
       nextReturn += delta;
-      ceiling += delta;
+      extraAt += delta;
       localAt += delta;
       serverAt += delta;
       for (const slot of slots) slot.retry += delta;
       if (current) return fail("timeout");
+    } else if (!timed || extraAt === Infinity || now >= localAt) {
+      // Extra timers must not move the reference point for a later clock correction.
+      last = Math.max(last, now);
+    }
+    if (current && extraAt !== Infinity && now >= localAt) {
+      extraAt = Infinity;
+      return retire("waiting");
     }
     if (now >= deadline && current) {
       const probe = interval && link?.probe;
@@ -460,10 +474,18 @@ export function bind(name: string, spec: Definition, run: Run) {
       }
     }
     // A second signal for this return must not waive a failure caused by the first.
-    const expedite = wake && !current && wanted() && localAt >= now && returnFailure !== now;
+    const expedite =
+      wake &&
+      (!current || extraAt !== Infinity) &&
+      wanted() &&
+      localAt >= now &&
+      returnFailure !== now;
     if (expedite) {
       localAt = now;
-      ceiling = Infinity;
+      if (!current && extraAt !== Infinity) {
+        refresh = false;
+        extraAt = Infinity;
+      }
     }
     if (retiring) {
       reconcile = true;
@@ -474,7 +496,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     // A probe can receive a synchronous reply. Its answer deadline still applies.
     if (checking) return expire(now);
     checking = true;
-    expire(now);
+    expire(now, timed);
     for (const slot of slots) slot.tick(now);
     if (now >= stable) stable = Infinity;
     if ((timed || policy.keepMs) && now >= rebuildAt) retire(wanted() ? "rebuilding" : "idle");
@@ -484,7 +506,7 @@ export function bind(name: string, spec: Definition, run: Run) {
       shortRetry = false;
       if (!current || (!gate.closing && !wanted(true))) return retire("idle");
     } else if (!current) {
-      if (!expedite && !gate.held && now >= Math.max(localAt, serverAt)) return open(now);
+      if (!expedite && !gate.held && now >= retryTime()) return open(now);
       else if (snapshot.phase === "rebuilding") deadline = serverAt;
       else show("waiting");
     } else {

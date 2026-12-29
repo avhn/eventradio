@@ -352,3 +352,175 @@ for (const action of ["pause", "release"]) {
     live.end();
   });
 }
+
+type Reply = number | "hang" | "refresh" | "limit";
+const actions = [
+  "wake",
+  "pause",
+  "resume",
+  "hide",
+  "show",
+  "release",
+  "subscribe",
+  "wait",
+] as const;
+type Step = readonly [ms: number, action: (typeof actions)[number], jump?: number];
+
+// Elapsed time drives the server even when the client's wall clock moves.
+function timeline(
+  policy: Policy,
+  samples: number[],
+  restored: number,
+  answer: (at: number) => Reply,
+  steps: readonly Step[],
+) {
+  const clock = fakeClock(samples);
+  let offset = 0,
+    active = 0,
+    peak = 0,
+    recovered = Infinity;
+  const elapsed = () => clock.now() - offset;
+  const starts: number[] = [];
+  let wake: Stop = () => {},
+    hide = wake,
+    show = wake;
+  const feed = source(
+    {
+      owner: "owned",
+      create: () => (attempt) => ({
+        start() {
+          peak = Math.max(peak, ++active);
+          const at = elapsed();
+          starts.push(clock.now());
+          if (at >= restored) {
+            recovered = Math.min(recovered, at);
+            attempt.ready((sink) => {
+              sink.joined();
+              return () => {};
+            });
+            return;
+          }
+          const reply = answer(at);
+          if (reply === "hang") return;
+          if (reply === "refresh" && !attempt.refresh) return attempt.fail("refresh");
+          if (reply === "limit") attempt.retryAfter(120, "now");
+          if (typeof reply === "number" && reply > 0)
+            clock.after(reply, () => attempt.fail("retry"));
+          else attempt.fail("retry");
+        },
+        stop() {
+          active--;
+        },
+      }),
+    },
+    { count: Number },
+    { retryMinMs: 100, retryMaxMs: 800, connectTimeoutMs: 500, ...policy },
+  );
+  const live = createClient(
+    { feed },
+    {
+      clock,
+      onError() {},
+      lifecycle(controls) {
+        ({ wake, pause: hide, resume: show } = controls);
+        return () => {};
+      },
+    },
+  );
+  const subscribe = () => live.events.feed.count.on(() => {});
+  let stop = subscribe();
+  for (const [ms, action, jump] of steps) {
+    clock.advance(ms);
+    if (recovered !== Infinity) break;
+    if (jump) {
+      clock.jump(jump);
+      offset += jump;
+      live.resume();
+    }
+    if (action === "wake") wake();
+    if (action === "pause") live.pause();
+    if (action === "resume") live.resume();
+    if (action === "hide") hide();
+    if (action === "show") show();
+    if (action === "release") {
+      stop();
+      stop = () => {};
+    }
+    if (action === "subscribe") {
+      stop();
+      stop = subscribe();
+    }
+  }
+  if (recovered === Infinity) {
+    show();
+    live.resume();
+    stop();
+    subscribe();
+    clock.advance(10000);
+  }
+  live.end();
+  expect(peak).toBe(1);
+  return { starts, recovered, draws: clock.draws() };
+}
+
+for (const [name, reply, restored, end, jump] of [
+  ["hung opening", "hang", 400, 551, 0],
+  ["late failure", 375, 400, 551, 0],
+  ["second wake", 100, 250, 250, 0],
+  ["credential refresh", "refresh", 400, 551, 0],
+  ["clock correction", 0, 251, 251, -100],
+] as const) {
+  test(`the ordinary retry survives an extra try: ${name}`, () => {
+    const steps = [
+      [151, "wake"],
+      [end - 151, end === 551 ? "wait" : "wake", jump],
+      [800, "wait"],
+    ] as const;
+    const run = (policy: Policy) =>
+      timeline(policy, [0], restored, (at) => (at === 201 ? reply : 0), steps);
+    const off = run({});
+    expect(off.starts).toEqual([0, 50, 150, 151, end + jump]);
+    expect(run(fast)).toEqual({
+      ...off,
+      starts: [0, 50, 150, 151, 201, ...(reply === "refresh" ? [201] : []), end + jump],
+    });
+  });
+}
+
+test("seeded outages never recover later than the ordinary schedule", () => {
+  let seed = 4567;
+  const pick = (n: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor((seed / 2 ** 32) * n);
+  };
+  for (let i = 0; i < 500; i++) {
+    const samples = Array.from({ length: 40 }, () => pick(1000) / 1000);
+    const replies = Array.from(
+      { length: 80 },
+      () => ([0, 0, 0, "hang", "refresh", 75, 375, 650] as const)[pick(8)]!,
+    );
+    // Both clients receive the same rate limit. A limit seen only by an extra
+    // request must win even if the other client could have recovered earlier.
+    const initial: Reply = pick(4) ? 0 : "limit";
+    const answer = (at: number): Reply =>
+      at === 0 ? initial : at < 250 ? 0 : (replies[Math.floor(at / 50)] ?? 0);
+    const restored = 300 + pick(2500);
+    const steps = [
+      [251, "wake"],
+      ...Array.from(
+        { length: 24 },
+        () =>
+          [
+            1 + pick(180),
+            actions[pick(12)] ?? "wait",
+            pick(6) ? 0 : [-1200, -100, 200][pick(3)]!,
+          ] as const,
+      ),
+    ] as const;
+    const run = (policy: Policy) => timeline(policy, samples, restored, answer, steps);
+    const off = run({});
+    expect(off.recovered).toBeFinite();
+    expect(run({ retryOnReturn: false })).toEqual(off);
+    expect(run(fast).recovered, `timeline ${i}`).toBeLessThanOrEqual(off.recovered);
+  }
+});

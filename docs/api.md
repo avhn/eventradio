@@ -583,7 +583,8 @@ interface Policy {
   readonly retryMaxMs?: number;
   /** After a network return, use the first retry window once if the opening fails
    * before readiness. Only owned sources qualify. At most one return counts per
-   * retryMaxMs. Server waits still apply. The default is false. */
+   * retryMaxMs. The ordinary retry or an eligible wake replaces a pending extra
+   * opening. Server waits still apply. The default is false. */
   readonly retryOnReturn?: boolean;
   /** By default each queue allows 4096 items, 256 KiB and 5000 milliseconds. Set only the
    * limits you want to change. */
