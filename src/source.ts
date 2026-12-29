@@ -116,7 +116,9 @@ export function bind(name: string, spec: Definition, run: Run) {
     failures = 0,
     bypass = true,
     refresh = false;
-  let shortRetry = false,
+  let windows = 0,
+    ceiling = Infinity,
+    shortRetry = false,
     nextReturn = -Infinity;
   let returnFailure: number | undefined;
   let localAt = -Infinity,
@@ -179,7 +181,7 @@ export function bind(name: string, spec: Definition, run: Run) {
           settled = false;
       }
       if (settled) {
-        failures = 0;
+        failures = windows = 0;
         bypass = true;
         show(snapshot.phase);
         return schedule();
@@ -240,6 +242,10 @@ export function bind(name: string, spec: Definition, run: Run) {
   }
   function retire(phase: Phase, reason?: Failure | "down") {
     shortRetry = false;
+    if (phase !== "waiting" && ceiling !== Infinity) {
+      localAt = ceiling;
+      ceiling = Infinity;
+    }
     const invalid = reason === "overflow" || reason === "decode";
     const old = current,
       online = interval,
@@ -301,14 +307,31 @@ export function bind(name: string, spec: Definition, run: Run) {
     refresh = reason === "refresh";
     const credentials = refresh || reason === "now";
     failures++;
-    const short = shortRetry && owned && (reason === "retry" || reason === "timeout");
-    localAt = now + (credentials && bypass ? 0 : delay(policy, short ? 1 : failures, clock));
+    const transport = owned && (reason === "retry" || reason === "timeout");
+    if (transport && ceiling !== Infinity) {
+      // An extra opening must not consume the next ordinary window or jitter draw.
+      localAt = Math.max(now, ceiling);
+      ceiling = Infinity;
+    } else {
+      windows++;
+      ceiling = Infinity;
+      if (credentials && bypass) localAt = now;
+      else {
+        const sample = clock.random();
+        localAt = now + delay(policy, windows, clock, sample);
+        if (shortRetry && transport) {
+          ceiling = localAt;
+          localAt = now + delay(policy, 1, clock, sample);
+        }
+      }
+    }
     if (credentials) bypass = false;
     serverAt = Math.max(serverAt, now + minimum);
     retire(wanted() ? "waiting" : "idle", reason);
     report(credentials || reason === "retry" ? "transport" : reason, undefined, cause);
   }
   function open(now: number) {
+    if (now >= ceiling) ceiling = Infinity;
     const attempt = (current = new AbortController());
     owned = adapter.owner === "owned";
     deadline = owned ? now + policy.connectTimeoutMs : Infinity;
@@ -339,6 +362,7 @@ export function bind(name: string, spec: Definition, run: Run) {
         if (!live() || interval) next.abort();
         else {
           shortRetry = false;
+          ceiling = Infinity;
           interval = next;
           join = acquire;
           gate.buffered = explicit = probing = evidence = false;
@@ -385,6 +409,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     last = delta < -slack ? now : Math.max(last, now);
     if (delta < -slack) {
       nextReturn += delta;
+      ceiling += delta;
       localAt += delta;
       serverAt += delta;
       for (const slot of slots) slot.retry += delta;
@@ -436,7 +461,10 @@ export function bind(name: string, spec: Definition, run: Run) {
     }
     // A second signal for this return must not waive a failure caused by the first.
     const expedite = wake && !current && wanted() && localAt >= now && returnFailure !== now;
-    if (expedite) localAt = now;
+    if (expedite) {
+      localAt = now;
+      ceiling = Infinity;
+    }
     if (retiring) {
       reconcile = true;
       return;

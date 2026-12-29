@@ -95,10 +95,10 @@ export function settings(name: string, options: Policy) {
 
 export type Settings = ReturnType<typeof settings>;
 
-export function delay(policy: Settings, failures: number, clock: Clock) {
+export function delay(policy: Settings, failures: number, clock: Clock, sample = clock.random()) {
   const window = Math.min(policy.retryMaxMs, policy.retryMinMs * 2 ** (failures - 1));
   const half = Math.floor(window / 2);
-  return window - half + Math.floor(clock.random() * (half + 1));
+  return window - half + Math.floor(sample * (half + 1));
 }
 
 // The socket can belong to a different window. The native getter checks the buffer itself.

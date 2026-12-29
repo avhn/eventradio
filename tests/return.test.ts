@@ -84,9 +84,9 @@ test("one return shortens one wait", () => {
   clock.advance(1);
   expect(clock.draws()).toBe(8);
   starts[8]!.fail("retry");
-  expect(wait()).toBe(22600);
-  clock.advance(22600);
-  clock.advance(6647);
+  expect(wait()).toBe(22600 - 753);
+  clock.advance(wait());
+  clock.advance(7400);
   wake();
   starts[9]!.fail("retry");
   expect(wait()).toBe(753);
@@ -247,3 +247,108 @@ test("a return without demand does not reserve the next opening", () => {
   expect(wait()).toBe(22600);
   live.end();
 });
+
+// Both runs see the same outage and jitter samples. Only the extra try differs.
+function recovery(
+  retryOnReturn: boolean,
+  edge: number,
+  restored: number,
+  samples: readonly number[],
+  max = 800,
+) {
+  const clock = fakeClock(samples);
+  const starts: number[] = [];
+  let wake: Stop = () => {};
+  const feed = source(
+    {
+      owner: "owned",
+      create: () => (attempt) => ({
+        start() {
+          starts.push(clock.now());
+          if (clock.now() < restored) attempt.fail("retry");
+          else
+            attempt.ready((sink) => {
+              sink.joined();
+              return () => {};
+            });
+        },
+        stop() {},
+      }),
+    },
+    { count: Number },
+    { retryOnReturn, retryMinMs: 100, retryMaxMs: max },
+  );
+  const live = createClient(
+    { feed },
+    {
+      clock,
+      onError() {},
+      lifecycle(controls) {
+        wake = controls.wake;
+        return () => {};
+      },
+    },
+  );
+  live.events.feed.count.on(() => {});
+  clock.advance(edge);
+  wake();
+  clock.advance(restored + max);
+  live.end();
+  return starts;
+}
+
+test("the original retry at 551 survives a failed extra try at 201", () => {
+  expect(recovery(false, 151, 400, [0])).toEqual([0, 50, 150, 151, 551]);
+  expect(recovery(true, 151, 400, [0])).toEqual([0, 50, 150, 151, 201, 551]);
+});
+
+test("the extra attempt cannot delay recovery across windows and jitter sequences", () => {
+  for (const samples of [[0], [0.999], [0.1, 0.9, 0.4, 0, 0.99, 0.2, 0.6]])
+    for (const cap of [200, 800, 3200])
+      for (const edge of [1, 51, 151, 300, 1100]) {
+        const baseline = recovery(false, edge, 5000, samples, cap);
+        const accelerated = recovery(true, edge, 5000, samples, cap);
+        // Every possible restoration between two openings must still find the next one.
+        for (const at of baseline.slice(0, -1)) expect(accelerated).toContain(at);
+        expect(accelerated.at(-1)!).toBeLessThanOrEqual(baseline.at(-1)!);
+      }
+});
+
+test("a server floor on the extra opening wins over the original retry", () => {
+  const { clock, starts, live, wait, wake, status } = outage(fast);
+  wake();
+  clock.advance(0);
+  starts[7]!.fail("retry");
+  clock.advance(wait());
+  starts[8]!.retryAfter(60000, "now");
+  starts[8]!.fail("retry");
+  expect(wait()).toBe(60000);
+  expect(status().failures).toBe(9);
+  clock.advance(59999);
+  expect(starts).toHaveLength(9);
+  clock.advance(1);
+  expect(starts).toHaveLength(10);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+for (const action of ["pause", "release"]) {
+  test(`${action} cancels a scheduled extra opening without moving the ordinary retry`, () => {
+    const { clock, starts, live, wake, wait, stop } = outage(fast);
+    wake();
+    clock.advance(0);
+    starts[7]!.fail("retry");
+    expect(wait()).toBe(753);
+    if (action === "pause") {
+      live.pause();
+      live.resume();
+    } else {
+      stop();
+      live.events.feed.count.on(() => {});
+    }
+    expect(wait()).toBe(22600);
+    clock.advance(22600);
+    expect(starts).toHaveLength(9);
+    live.end();
+  });
+}
