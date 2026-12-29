@@ -4,7 +4,9 @@
 
 - Use `retryOnReturn` for one shorter retry if an owned connection still fails to open after the network returns.
 - Use `heartbeat.immediate` to send the first heartbeat as soon as the source is ready. With Socket.IO, `acks.heartbeat` checks the server's callback and can report round-trip time.
-- Use `acks.room` on an owned Socket.IO socket to confirm joins and leaves. Check `Health.joinFailure` to show when a room can be retried or access was denied.
+- Use `acks.room` on an owned Socket.IO socket to confirm joins and leaves. Checked rooms honor `keepMs`. A new join can wait for a leave to free space within `joinTimeoutMs`. Check `Health.joinFailure` to show when a room can be retried or access was denied. A denial clears the value.
+- Room traffic and valid join answers reset `silenceMs`. Check `onError` for room setup errors and heartbeat checks that return promises.
+- The core and several adapters are larger than in 1.0.1, especially `eventradio/socket-io`.
 - Fixed: delays longer than one host timer now wait out the full delay.
 - Fixed: clocks with fractional milliseconds no longer cause valid deadlines to be rejected or rounded away.
 - Existing code needs no change.

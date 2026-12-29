@@ -116,7 +116,7 @@ The channel can read up to 256 pages in a row. A new gap during recovery does no
 
 Save the validated pair together, not just the position. Keep it separate for each account and channel. Return it from `seed(key)` on the first join. The app sees it as stale until replay or a snapshot confirms coverage. The seed never goes to `on`.
 
-A release clears the value but keeps the known positions for this session. A new subscription then needs a snapshot. Call `live.end()` before switching users. Late replies from the old login cannot update the new one.
+A release clears the value but keeps the known positions for this session. A new subscription then needs a snapshot. If a [checked Socket.IO room](recipes.md#confirming-a-room-with-a-callback) is denied, the channel also skips `seed` for the rest of this session, even if it never read the saved pair. Call `live.end()` before switching users. Late replies from the old login cannot update the new one.
 
 ## Handle failures
 

@@ -947,7 +947,7 @@ export function prices(make = io) {
 
 Use `protocol.heartbeat.immediate` to send the first ping once the source is ready, after early input and queued join requests. It does not wait for join replies. Without `immediate`, the first ping waits one period. There is only one reply outstanding, and missed pings do not play back after sleep.
 
-For a checked Socket.IO callback, set `heartbeat.confirms: true` and supply `acks.heartbeat`. Here the server must call `ack("ok")`. `accept` must return exactly `true`, synchronously and before `answerTimeoutMs` expires. Socket.IO errors, late replies and rejected answers do not confirm the heartbeat. A transport ping, a pong packet or an ordinary event cannot stand in for the callback.
+For a checked Socket.IO callback, set `heartbeat.confirms: true` and supply `acks.heartbeat`. Here the server must call `ack("ok")`. `accept` must return exactly `true`, synchronously and before `answerTimeoutMs` expires. A promise cannot confirm the heartbeat, even if it resolves to `true`. The client reports a `listener` problem through `onError` when it settles. Socket.IO errors, late replies and rejected answers do not confirm the heartbeat. A transport ping, a pong packet or an ordinary event cannot stand in for the callback.
 
 This works with a borrowed or owned Socket.IO socket. If the socket runs in a worker or in the tab owner, the check and `onRoundTrip` run there too. `onRoundTrip` receives milliseconds from the emit to callback entry. It does not include time spent checking the reply. A valid heartbeat proves the link answered, not that a room is joined or a value is current.
 
@@ -982,14 +982,18 @@ Use an owned Socket.IO factory with a fresh socket and a dedicated Manager. `ack
 
 The server calls `ack("ok")` after entering or leaving a room. Check the reply in `classifyJoin` or `acceptLeave` without returning a promise. Return `denied` only if the reply proves there is no membership to clean up. A queue update has no room. Returning `undefined` from `room` keeps the ordinary protocol for that event.
 
-The source drops room data from before the request. It holds later messages until the join succeeds. The smaller of the room and source limits applies. The source reserves space for cleanup before sending each join. The reservations share `maxKeys` and the source count and byte limits. A full budget blocks a new room, not an existing one.
+The source drops room data from before the request. It holds later messages until the join succeeds. Held messages and valid join answers reset `silenceMs`. They cannot replace a checked heartbeat reply. The smaller of the room and source limits applies. If `room` throws or returns an invalid setup, check the `cause` of the `listener` problem in `onError`.
+
+The source reserves space for cleanup before sending each join. The reservations share `maxKeys` and the source count and byte limits. When space runs out, a new opening can wait for a pending leave to free it. The wait and the join share one `joinTimeoutMs` deadline. Unacknowledged leaves can fill the budget until the next connection.
 
 Read `line(key).status.getSnapshot().joinFailure` when the room is `waiting`. The connection and other rooms can still be active.
 
-- `retryable`: show that the room could not open and offer Retry. This includes a timeout, a reply the app cannot accept, or a full buffer. The next connection can try again if a listener still wants the room. It does not retry on a timer on the same connection.
-- `denied`: show that access was denied. Hide room content, and do not offer an automatic retry. A reconnect does not clear the denial. Try again only after access changes or the user makes a new request.
+- `retryable`: show that the room could not open and offer Retry. This includes a timeout, a reply the app cannot accept, a full buffer, or a held message reaching `limits.ageMs`. That limit defaults to 5000 ms, shorter than the 10000 ms join timeout. The next connection can try again if a listener still wants the room. It does not retry on a timer on the same connection.
+- `denied`: the client clears the value and sets freshness to `unknown`. Show that access was denied and do not offer an automatic retry. A reconnect does not clear the denial. Try again only after access changes or the user makes a new request.
 
-To try on the same connection, release the last event or value listener and then listen again. Watching status does not keep the room open. A new opening can wait for the previous leave and retry that cleanup once. The wait counts against `joinTimeoutMs`. Each leave uses `answerTimeoutMs`. Until cleanup succeeds, the source does not send a new join for that room on the same socket.
+To try on the same connection, release the last event or value listener and then listen again. Watching status does not keep the room open. The example sets `keepMs: 0` to send the leave immediately. Keep the 100 ms default if a quick remount should reuse a healthy room.
+
+A new opening of the same room waits for the previous leave. It can retry cleanup once only if time remains after that leave fails. Each leave uses `answerTimeoutMs`. Both timeouts default to 10000 ms, so an immediate return can expire with the first unanswered leave, without a retry. Until cleanup succeeds, the source does not send a new join for that room on the same socket.
 
 With `acks`, `joinTimeoutMs` and `answerTimeoutMs` cannot exceed 2147483647 ms. The Socket.IO callback timer has that limit.
 

@@ -69,7 +69,7 @@ A plain decoder publishes an event and its value with `unknown` freshness. It ca
 
 A channel's `ready` records the connection number of its last successful join. A rejoin on the same connection can keep that number. Watch `losses` too if every break matters. On a break the last value may stay visible, so read freshness before displaying it. A permanent refusal clears the affected value. Neither a new join nor an SSE id proves that a gap was filled.
 
-A checked room that fails to join stays `waiting` with `Health.joinFailure`. The connection can stay `open`. A new connection may retry a `retryable` room with listeners, but not a `denied` room. Nothing is retried on the same connection until all event or value listeners leave and a new listener starts a new opening. Read `joinFailure` before showing room content.
+A checked room that fails to join stays `waiting` with `Health.joinFailure`. The connection can stay `open`. A new connection may retry a `retryable` room with listeners, but not a `denied` room. A denial clears the value and sets freshness to `unknown` before listeners run. Nothing is retried on the same connection until all event or value listeners leave and a new listener starts a new opening. Read `joinFailure` before showing room content.
 
 ## Delivery
 
