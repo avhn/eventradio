@@ -107,7 +107,6 @@ export function protocol<F>(
   owner: Adapter["owner"] = "owned",
   writeSize: (frame: F) => number = size,
   callbackOnly = false,
-  room?: (member: LocalDelivery, route: Route) => Stop | undefined,
 ) {
   const { live, fail, limits, clock, gate } = attempt as Attempt & { gate: Gate };
   const routes = new Map<string, Map<string | undefined, Sink>>();
@@ -152,7 +151,7 @@ export function protocol<F>(
     const route = key === undefined ? { id, event } : { id, event, key };
     // A failure building the request leaves no uncertain membership on the server.
     member.preparing = true;
-    const selected = room?.(member, route);
+    const selected = member.askRoom;
     const frame = selected ? undefined : codec.join?.(route);
     if (!active() || sink.signal.aborted) return noop;
     const keys = keysFor(routes, event);

@@ -30,7 +30,7 @@ export interface Host {
   policy: ReturnType<typeof settings>;
   gate: {
     /** A join can expire inside its first status notification, before the adapter runs. */
-    callbackJoins?: boolean;
+    prepareRoom?: (sink: LocalDelivery) => void;
     /** Use the arrival of a batch, not the start of each handler. */
     received?: number;
     /** Preserve the current frame's age even when a listener receives another frame. */
@@ -58,6 +58,8 @@ export interface Host {
 type Slot = ReturnType<typeof channel>;
 
 export interface LocalDelivery extends Delivery {
+  /** Write the selected request after opening input has drained. */
+  askRoom?: Stop;
   /** A checked room can expire before its join timeout when its first input ages out. */
   readonly joinBy: number;
   shorten(at: number): void;
@@ -553,9 +555,10 @@ function channel(
         if (live()) fault("refused", cause);
       },
     };
-    if (host.gate.callbackJoins) sink.timeout = () => sink.park("retryable");
     membership = sink;
     set("joining");
+    host.gate.prepareRoom?.(sink);
+    if (lease !== current) return;
     trace?.("join");
     notify();
     if (!live()) return;

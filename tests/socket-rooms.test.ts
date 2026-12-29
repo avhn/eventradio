@@ -567,7 +567,7 @@ test("recording and faults see only data from an accepted opening", () => {
   reply(peer)(null, "no");
   stop();
   a.on((n) => seen.push(n));
-  reply(peer, "exit")(null, true);
+  expect(writes(peer, "exit")).toHaveLength(0);
   peer.incoming("line", "secret-a", 2);
   expect(tape.read().rows).toEqual([]);
   reply(peer, "enter", "secret-a", 1)(null, "yes");
@@ -593,4 +593,190 @@ test("a callback during the write activates only the selected route", () => {
   expect(seen).toEqual([1, 2]);
   isolated();
   end();
+});
+
+test("an authoritative denial frees capacity before notifying the room", () => {
+  for (const limits of [{ count: 1 }, { bytes: 27 }]) {
+    const time = setup();
+    const peer = new Peer();
+    const feed = socketIO(() => peer, { line: keyed(Number) }, { limits, acks: { room: select } });
+    const live = createClient({ feed }, time);
+    const a = live.events.feed.line("A"),
+      b = live.events.feed.line("B");
+    a.status.subscribe(() => {
+      if (a.status.getSnapshot().joinFailure === "denied") b.on(() => {});
+    });
+    a.on(() => {});
+    peer.up();
+    reply(peer, "enter", "A")(null, "no");
+    expect(peer.writes.map((frame) => frame.slice(0, 2))).toEqual([
+      ["enter", "A"],
+      ["enter", "B"],
+    ]);
+    reply(peer, "enter", "B")(null, "yes");
+    expect(b.status.getSnapshot().phase).toBe("active");
+    live.end();
+    expect(time.clock.pending()).toBe(0);
+  }
+});
+
+test("a retired denial cannot clear a pending leave or the replacement's reservation", () => {
+  const { stop, listen, peer, health, end } = desk();
+  const stale = reply(peer);
+  stop();
+  const off = listen();
+  stale(null, "no");
+  expect(writes(peer)).toHaveLength(1);
+  reply(peer, "exit")(null, true);
+  reply(peer, "enter", "secret-a", 1)(null, "yes");
+  expect(health().phase).toBe("active");
+  off();
+  expect(writes(peer, "exit")).toHaveLength(2);
+  end();
+});
+
+test("ordinary routes expiring in the joining notification keep ordinary retries", () => {
+  const time = setup();
+  const peer = new Peer();
+  let calls = 0;
+  const feed = socketIO(
+    () => peer,
+    { queue: Number },
+    {
+      joinTimeoutMs: 10,
+      acks: {
+        room(route) {
+          calls++;
+          return select(route);
+        },
+      },
+    },
+  );
+  const live = createClient({ feed }, time);
+  const queue = live.events.feed.queue;
+  let first = true;
+  queue.status.subscribe(() => {
+    if (first && queue.status.getSnapshot().phase === "joining") {
+      first = false;
+      time.clock.jump(10);
+    }
+  });
+  queue.on(() => {});
+  peer.up();
+  expect(queue.status.getSnapshot().joinFailure).toBeUndefined();
+  expect(calls).toBe(1);
+  time.clock.advance(125);
+  peer.up();
+  expect(queue.status.getSnapshot().phase).toBe("active");
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
+test("checked socket durations fit the host timer before setup", () => {
+  const cap = 2147483647;
+  let opens = 0;
+  const open = () => {
+    opens++;
+    return new Peer();
+  };
+  const heartbeat = {
+    protocol: {
+      read: () => undefined,
+      heartbeat: { everyMs: 1, confirms: true, frame: () => ["ping"] as const },
+    },
+    acks: { heartbeat: { accept: () => true } },
+  };
+  for (const key of ["joinTimeoutMs", "answerTimeoutMs"]) {
+    expect(() =>
+      socketIO(open, { line: Number }, { acks: { room: select }, [key]: cap + 1 }),
+    ).toThrow(new RegExp(`${key}.*2147483647`));
+    expect(() =>
+      socketIO(open, { line: Number }, { acks: { room: select }, [key]: cap }),
+    ).not.toThrow();
+    expect(() => socketIO(open, { line: Number }, { [key]: cap + 1 })).not.toThrow();
+  }
+  expect(() =>
+    socketIO(open, { line: Number }, { ...heartbeat, answerTimeoutMs: cap + 1 }),
+  ).toThrow(/answerTimeoutMs.*2147483647/);
+  expect(opens).toBe(0);
+});
+
+test("a missed leave while the peer is unavailable can still be cleaned up", () => {
+  const { peer, stop, listen, health, isolated, end } = desk();
+  reply(peer)(null, "yes");
+  peer.connected = false;
+  stop();
+  expect(writes(peer, "exit")).toHaveLength(0);
+  peer.connected = true;
+  listen();
+  expect(writes(peer, "exit")).toHaveLength(1);
+  reply(peer, "exit")(null, true);
+  reply(peer, "enter", "secret-a", 1)(null, "yes");
+  expect(health().phase).toBe("active");
+  isolated();
+  end();
+});
+
+test("a deadline checked from the selector waits for the route decision", () => {
+  const time = setup();
+  const peer = new Peer();
+  let selecting = true;
+  const feed = socketIO(
+    () => peer,
+    { queue: Number, line: keyed(Number) },
+    {
+      joinTimeoutMs: 10,
+      acks: {
+        room(route) {
+          if (route.key === "slow" && selecting) {
+            selecting = false;
+            time.clock.jump(10);
+            live.resume();
+          }
+          return select(route);
+        },
+      },
+    },
+  );
+  const live = createClient({ feed }, time);
+  const { line, queue } = live.events.feed;
+  queue.on(() => {});
+  peer.up();
+  line("slow").on(() => {});
+  expect(line("slow").status.getSnapshot().joinFailure).toBe("retryable");
+  expect(queue.status.getSnapshot()).toMatchObject({ phase: "active", losses: 0 });
+  expect(live.status.feed.getSnapshot().phase).toBe("open");
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
+test("a small clock rollback cannot overflow a valid callback timer", () => {
+  const waits: number[] = [];
+  const time = setup();
+  class Timed extends Peer {
+    override timeout(ms: number) {
+      waits.push(ms);
+      return this;
+    }
+  }
+  const peer = new Timed();
+  const feed = socketIO(
+    () => peer,
+    { line: keyed(Number) },
+    {
+      joinTimeoutMs: 2147483647,
+      acks: {
+        room(route) {
+          time.clock.jump(-1);
+          return select(route);
+        },
+      },
+    },
+  );
+  const live = createClient({ feed }, time);
+  live.events.feed.line("secret-a").on(() => {});
+  peer.up();
+  expect(waits).toEqual([2147483647]);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
 });

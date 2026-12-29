@@ -3340,7 +3340,8 @@ interface SocketAcks {
         readonly join: SocketFrame;
         /** Confirm cleanup before another opening of this event and key. */
         readonly leave: SocketFrame;
-        /** Check the server arguments synchronously. Only joined releases held input. */
+        /** Check the server arguments synchronously. Only joined releases held input.
+         * Return denied only when the server confirms there is no membership to leave. */
         readonly classifyJoin: (args: readonly unknown[]) => "joined" | "retryable" | "denied";
         /** Only a timely true permits reuse. A new opening can retry cleanup once. */
         readonly acceptLeave: (args: readonly unknown[]) => boolean;
@@ -3376,8 +3377,8 @@ interface SocketIOOptions extends Policy {
   /** Read the first argument as data by default. Supply a protocol to use other arguments,
    * route by key or send control frames. Set heartbeat.confirms to require an acknowledgement or pong. */
   readonly protocol?: SocketProtocol;
-  /** Check server callbacks on the socket owner. Without this option a pong can
-   * also confirm a heartbeat. */
+  /** Check server callbacks on the socket owner. With this option joinTimeoutMs and
+   * answerTimeoutMs must not exceed 2147483647. Without it a pong can also confirm a heartbeat. */
   readonly acks?: SocketAcks;
   /** Charge each incoming frame in bytes. By default the name and arguments count separately. */
   readonly bytes?: (frame: SocketFrame) => number;

@@ -89,7 +89,8 @@ export interface SocketAcks {
         readonly join: SocketFrame;
         /** Confirm cleanup before another opening of this event and key. */
         readonly leave: SocketFrame;
-        /** Check the server arguments synchronously. Only joined releases held input. */
+        /** Check the server arguments synchronously. Only joined releases held input.
+         * Return denied only when the server confirms there is no membership to leave. */
         readonly classifyJoin: (args: readonly unknown[]) => "joined" | "retryable" | "denied";
         /** Only a timely true permits reuse. A new opening can retry cleanup once. */
         readonly acceptLeave: (args: readonly unknown[]) => boolean;
@@ -117,8 +118,8 @@ export interface SocketIOOptions extends Policy {
   /** Read the first argument as data by default. Supply a protocol to use other arguments,
    * route by key or send control frames. Set heartbeat.confirms to require an acknowledgement or pong. */
   readonly protocol?: SocketProtocol;
-  /** Check server callbacks on the socket owner. Without this option a pong can
-   * also confirm a heartbeat. */
+  /** Check server callbacks on the socket owner. With this option joinTimeoutMs and
+   * answerTimeoutMs must not exceed 2147483647. Without it a pong can also confirm a heartbeat. */
   readonly acks?: SocketAcks;
   /** Charge each incoming frame in bytes. By default the name and arguments count separately. */
   readonly bytes?: (frame: SocketFrame) => number;
@@ -144,6 +145,10 @@ function bytes(frame: SocketFrame) {
   for (const value of frame) total += size(value);
   return total;
 }
+
+// Even a valid duration can have a longer remainder after a wall clock correction.
+const timerLimit = 2147483647;
+const remainingMs = (ms: number) => Math.min(timerLimit, Math.ceil(ms));
 
 // The socket owns its timeout. Its callback must not retain a detached session.
 function confirmation(answer: (error: unknown, args: readonly unknown[]) => void) {
@@ -210,7 +215,7 @@ function connection(
       pendingBeat = ticket;
       const remaining = deadline - clock.now();
       if (remaining <= 0) return;
-      const writer = peer.timeout(Math.ceil(remaining));
+      const writer = peer.timeout(remainingMs(remaining));
       if (!timely()) return;
       const sent = clock.now();
       if (sent < deadline) writer.emit(...frame, ticket.receive);
@@ -230,8 +235,7 @@ function connection(
     // packet arrived before any request made while processing that frame.
     let latest = 0,
       arrival = { id: 0, at: 0 };
-    const room =
-      select &&
+    if (select)
       checkedRooms(
         peer,
         attempt,
@@ -241,7 +245,7 @@ function connection(
         () => latest,
         () => arrival,
       );
-    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes, !!check, room);
+    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes, !!check);
     function receive(...frame: [name: string, ...args: unknown[]]) {
       if (input.receive !== receive) return;
       // Checking the link and measuring the frame can take time. Count the age from arrival.
@@ -354,10 +358,17 @@ export function socketIO<const E extends InputEvents>(
   events: Checked<E>,
   options: SocketIOOptions = {},
 ): Source<E> {
-  const select = options.acks?.room;
+  const { acks } = options;
+  if (acks) {
+    for (const key of ["joinTimeoutMs", "answerTimeoutMs"] as const) {
+      if ((options[key] ?? 0) > timerLimit)
+        throw new RangeError(`With acks, set ${key} to at most ${timerLimit} ms.`);
+    }
+  }
+  const select = acks?.room;
   const localOnly = "Use acks.room on an owned Socket.IO socket without tabs or a worker.";
   if (select && typeof endpoint !== "function") throw new TypeError(localOnly);
-  const check = options.acks?.heartbeat;
+  const check = acks?.heartbeat;
   if (check && options.protocol?.heartbeat?.confirms !== true)
     throw new TypeError("For acks.heartbeat, set protocol.heartbeat.confirms to true.");
   const owned = typeof endpoint === "function";
@@ -427,17 +438,24 @@ function checkedRooms(
   arrival: () => { id: number; at: number },
 ) {
   const { clock, live, limits } = attempt;
-  gateOf(attempt).callbackJoins = true;
+  const gate = gateOf(attempt);
+  gate.prepareRoom = prepare;
   const fences = new Map<string, Fence>();
   let reservedBytes = 0;
   attempt.signal.addEventListener(
     "abort",
     () => {
+      if (gate.prepareRoom === prepare) delete gate.prepareRoom;
       for (const fence of fences.values()) fence.cancel?.();
       fences.clear();
     },
     { once: true },
   );
+
+  function release(key: string, fence: Fence) {
+    fences.delete(key);
+    reservedBytes -= fence.charge;
+  }
 
   function leave(key: string, fence: Fence) {
     const due = clock.now() + answerTimeoutMs;
@@ -456,10 +474,8 @@ function checkedRooms(
       cancel();
       const next = fence.waiting;
       delete fence.waiting;
-      if (clear) {
-        fences.delete(key);
-        reservedBytes -= fence.charge;
-      } else fence.failed = true;
+      if (clear) release(key, fence);
+      else fence.failed = true;
       next?.(clear);
     }
     let timer: Stop = noop;
@@ -478,7 +494,7 @@ function checkedRooms(
     check();
     try {
       if (current())
-        peer.timeout(Math.ceil(due - clock.now())).emit(...fence.frame, ticket.receive);
+        peer.timeout(remainingMs(due - clock.now())).emit(...fence.frame, ticket.receive);
     } catch {
       if (current()) finish(false);
     }
@@ -495,7 +511,13 @@ function checkedRooms(
     );
   }
 
-  return (sink: LocalDelivery, route: Route): Stop | undefined => {
+  // Select once before a status observer can advance the join deadline.
+  function prepare(sink: LocalDelivery) {
+    const { id, event, key: name } = sink;
+    const route = name === undefined ? { id, event } : { id, event, key: name };
+    // A selector can reenter the deadline sweep. The channel checks again
+    // after selection, once it knows whether to park or retry normally.
+    sink.timeout = noop;
     const selected = invoke(() => {
       const spec = select(route);
       if (spec === undefined) return "ordinary";
@@ -520,13 +542,14 @@ function checkedRooms(
         budget,
       };
     });
-    if (selected === "ordinary") {
+    if (selected === "ordinary" || sink.signal.aborted) {
       delete sink.timeout;
       return;
     }
     const fail = () => sink.park("retryable");
+    sink.timeout = sink.askRoom = fail;
     sink.room = noop;
-    if (!selected || !("budget" in selected)) return fail;
+    if (!selected || !("budget" in selected)) return;
     const room = selected;
     const { budget } = room;
     const key = JSON.stringify([sink.event, sink.key]);
@@ -539,7 +562,14 @@ function checkedRooms(
       if (!sink.needed()) return;
       const answer = error == null && invoke(() => room.classifyJoin(args));
       if (!sink.needed()) return;
-      if (answer !== "joined") return sink.park(answer === "denied" ? "denied" : "retryable");
+      if (answer === "denied") {
+        // A current denial proves there is nothing to leave. Retire the
+        // reservation before notifying observers that might open another key.
+        sent = undefined;
+        release(key, fences.get(key)!);
+        return sink.park("denied");
+      }
+      if (answer !== "joined") return fail();
       sink.joined();
       // Keep appending during activation and publication. A nested arrival
       // cannot overtake an older item or escape this opening's limits.
@@ -566,6 +596,7 @@ function checkedRooms(
     };
     function start() {
       if (!sink.needed()) return;
+      if (!peer.connected) return fail();
       const old = fences.get(key);
       if (old) {
         old.waiting = resume;
@@ -576,7 +607,7 @@ function checkedRooms(
       if (fences.size >= Math.min(maxKeys, limits.count) || reservedBytes + charge > limits.bytes)
         return fail();
       try {
-        const writer = peer.timeout(Math.ceil(sink.joinBy - clock.now()));
+        const writer = peer.timeout(remainingMs(sink.joinBy - clock.now()));
         if (!sink.needed()) return;
         fences.set(key, { frame: room.leave, accept: room.acceptLeave, charge });
         reservedBytes += charge;
@@ -602,10 +633,13 @@ function checkedRooms(
         const fence = fences.get(key);
         if (!fence) return;
         if (fence.waiting === resume) delete fence.waiting;
-        if (sent !== undefined && live() && peer.connected) leave(key, fence);
+        if (sent !== undefined && live()) {
+          if (peer.connected) leave(key, fence);
+          else fence.failed = true;
+        }
       },
       { once: true },
     );
-    return start;
-  };
+    sink.askRoom = start;
+  }
 }
