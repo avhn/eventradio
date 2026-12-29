@@ -545,6 +545,29 @@ for (const traffic of ["messages", "answer"]) {
   });
 }
 
+for (const action of ["pause", "end"] as const)
+  test(`a denial can ${action} the client from its status listener`, () => {
+    const { clock, live, a, stop, peer, peers } = rooms({ keepMs: 5000, stableMs: 10 });
+    reply(peer, "enter", "a")(null, "yes");
+    peer.down();
+    clock.advance(125);
+    const next = peers[1]!;
+    next.up();
+    clock.advance(10);
+    stop();
+    expect(live.status.feed.getSnapshot().failures).toBe(1);
+    let calls = 0;
+    // The answer clears the failure count, so this runs before the room is released.
+    live.status.feed.subscribe(() => {
+      if (!calls++) live[action]();
+    });
+    expect(() => reply(next, "enter", "a")(null, "no")).not.toThrow();
+    expect(calls).toBeGreaterThan(0);
+    expect(a.value.getSnapshot()).toBeUndefined();
+    live.end();
+    expect(clock.pending()).toBe(0);
+  });
+
 test("a live heartbeat cannot acknowledge a room or consume its answer", () => {
   const time = setup();
   const peer = new Peer();

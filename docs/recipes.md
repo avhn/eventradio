@@ -984,7 +984,7 @@ The server calls `ack("ok")` after entering or leaving a room. Check the reply i
 
 The source drops room data from before the request. It holds later messages until the join succeeds. Held messages and valid join answers reset `silenceMs`. They cannot replace a checked heartbeat reply. The smaller of the room and source limits applies. If `room` throws or returns an invalid setup, check the `cause` of the `listener` problem in `onError`.
 
-The source reserves space for cleanup before sending each join. The reservations share `maxKeys` and the source count and byte limits. When space runs out, a new opening can wait for a pending leave to free it. The wait and the join share one `joinTimeoutMs` deadline. Unacknowledged leaves can fill the budget until the next connection.
+The source reserves space for cleanup before sending each join. The reservations share `maxKeys` and the source count and byte limits. When space runs out, a new opening can wait for a pending leave to free it. The wait and the join share one `joinTimeoutMs` deadline. It ends early when no leave is pending any more. A room held by `keepMs` still uses its place. Unacknowledged leaves can fill the budget until the next connection.
 
 Read `line(key).status.getSnapshot().joinFailure` when the room is `waiting`. The connection and other rooms can still be active.
 

@@ -601,7 +601,11 @@ function checkedRooms(
       if (!sink.needed()) return;
       const answer = error == null && invoke(() => room.classifyJoin(args));
       if (!sink.needed()) return;
-      if (answer === "joined" || answer === "denied") beat();
+      if (answer === "joined" || answer === "denied") {
+        beat();
+        // A status listener or an overdue deadline can end this attempt here.
+        if (!sink.needed()) return;
+      }
       if (answer === "denied") {
         // A current denial proves there is nothing to leave. Retire the
         // reservation before notifying observers that might open another key.
