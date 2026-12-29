@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0
+
+- Use `retryOnReturn` for one shorter retry if an owned connection still fails to open after the network returns.
+- Use `heartbeat.immediate` to send the first heartbeat as soon as the source is ready. With Socket.IO, `acks.heartbeat` checks the server's callback and can report round-trip time.
+- Use `acks.room` on an owned Socket.IO socket to confirm joins and leaves. Check `Health.joinFailure` to show when a room can be retried or access was denied.
+- Fixed: delays longer than one host timer now wait out the full delay.
+- Fixed: clocks with fractional milliseconds no longer cause valid deadlines to be rejected or rounded away.
+- Existing code needs no change.
+
 ## 1.0.1
 
 - Fixed: options that a class defines as getters or methods now count in every source. Before, `signalR`, `fromWorker`, `tabs`, `pusher` and `graphql` ignored some of them, such as an inherited `maxKeys` or `make`. In every socket source, `make` and `ping` can now use `this`.

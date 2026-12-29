@@ -265,6 +265,12 @@ export const prices = signalR(
 
 **Not supported.** Negotiation, Azure SignalR redirects, the server-sent events and long polling transports, MessagePack, stateful reconnect, streams from the client to the hub, results that the hub asks the client for and hub calls other than joining, leaving and server streams.
 
+## Checking Socket.IO callbacks
+
+For a server that calls back in reply to a heartbeat, set `protocol.heartbeat.confirms: true` and use [`acks.heartbeat`](recipes.md#checking-a-heartbeat-reply). Only a timely reply that the check accepts confirms the beat. Use `heartbeat.immediate` to send the first ping after readiness and the initial join requests, without waiting for their replies.
+
+For rooms, use [`acks.room`](recipes.md#confirming-a-room-with-a-callback) with a direct owned socket. It holds input after the join request until the callback confirms the join. A failed join sets `Health.joinFailure` for that room, not for the whole connection. A borrowed socket leaves membership to its owner. Worker and tab relays do not carry the checked room's join and cleanup flow. They can still host a checked heartbeat, which is handled where the socket runs.
+
 ## In a worker or across tabs
 
 With [`fromWorker`](recipes.md#running-a-source-in-a-worker), the source and its functions run in the worker. The page holds the listeners. It passes the event rules under the same name that `serveWorker` uses. The token function of the page runs in the page each time the worker calls `token()`.

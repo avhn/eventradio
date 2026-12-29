@@ -4,10 +4,12 @@ Each block is a complete file from the repository. Replace the example addresses
 
 - Already connected? [Move to eventradio in two steps](moving.md), or [borrow a store](#borrowing-a-store).
 - Match a server's messages with [WebSocket](#your-own-protocol) or [Socket.IO](#socketio-prices-in-rooms).
-- Start with [polling](#from-polling-to-server-sent-events) or [read an HTTP stream](#server-sent-events).
+- [Check a heartbeat](#checking-a-heartbeat-reply) or [confirm a Socket.IO room](#confirming-a-room-with-a-callback).
+- Start with [polling](#from-polling-to-server-sent-events), [time reads beside a query cache](#timed-reads-with-a-query-cache) or [read an HTTP stream](#server-sent-events).
 - [Validate a payload](#validating-with-a-schema), [move a source to a worker](#running-a-source-in-a-worker) or [share a connection across tabs](#sharing-a-connection-between-tabs).
 - [Recover numbered trades](#numbered-trades) with a snapshot or pages of history.
-- [Resume after sleep](#returning-to-the-app), [handle push hints](#push-hints) or [refresh a query](#refreshing-a-tanstack-query-key).
+- [Resume after sleep](#returning-to-the-app), [retry after the network returns](#retrying-after-a-network-return) or [use a clock for local checks](#a-clock-for-local-checks).
+- [Handle push hints](#push-hints) or [refresh a query](#refreshing-a-tanstack-query-key).
 - [Bind an inbox](#framework-bindings) in [React](#sharing-a-client-in-react), [Vue](#sharing-a-client-in-vue), [Svelte](#sharing-a-client-in-svelte), [Solid](#sharing-a-client-in-solid) or [Angular](#sharing-a-client-in-angular). [Test it offline](#testing-a-component).
 - [Trace delivery](#tracing-delivery), [show the panel](#showing-the-panel), [serve a report](#serving-a-trace) or [repeat a failure](#repeating-a-failure).
 
@@ -943,7 +945,11 @@ export function prices(make = io) {
 
 ## Checking a heartbeat reply
 
-Use `immediate` to send the first ping after the opening joins. Here the server must call `ack("ok")`. A transport ping, a pong packet or an ordinary event cannot replace the callback. The socket owner measures each accepted round trip in milliseconds. The measurement excludes the time spent checking the reply.
+Use `protocol.heartbeat.immediate` to send the first ping once the source is ready, after early input and queued join requests. It does not wait for join replies. Without `immediate`, the first ping waits one period. There is only one reply outstanding, and missed pings do not play back after sleep.
+
+For a checked Socket.IO callback, set `heartbeat.confirms: true` and supply `acks.heartbeat`. Here the server must call `ack("ok")`. `accept` must return exactly `true`, synchronously and before `answerTimeoutMs` expires. Socket.IO errors, late replies and rejected answers do not confirm the heartbeat. A transport ping, a pong packet or an ordinary event cannot stand in for the callback.
+
+This works with a borrowed or owned Socket.IO socket. If the socket runs in a worker or in the tab owner, the check and `onRoundTrip` run there too. `onRoundTrip` receives milliseconds from the emit to callback entry. It does not include time spent checking the reply. A valid heartbeat proves the link answered, not that a room is joined or a value is current.
 
 [examples/recipes/socket-heartbeat.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/socket-heartbeat.ts)
 
@@ -972,11 +978,20 @@ export function checkedFeed(socket: Socket, onRoundTrip: (ms: number) => void) {
 
 ## Confirming a room with a callback
 
-Use an owned Socket.IO factory with a fresh socket and a dedicated Manager. Do not use a borrowed socket, shared tabs or a worker. The server calls `ack("ok")` after entering or leaving a room. A queue update has no room. Returning `undefined` from `room` keeps the ordinary protocol for that event.
+Use an owned Socket.IO factory with a fresh socket and a dedicated Manager. `acks.room` needs the same owner to hold input for a join and to confirm cleanup before reusing the room. A borrowed socket leaves membership with its owner. The tab and worker relays do not support this join and cleanup flow. Use a direct owned source instead.
+
+The server calls `ack("ok")` after entering or leaving a room. Check the reply in `classifyJoin` or `acceptLeave` without returning a promise. Return `denied` only if the reply proves there is no membership to clean up. A queue update has no room. Returning `undefined` from `room` keeps the ordinary protocol for that event.
 
 The source drops room data from before the request. It holds later messages until the join succeeds. The smaller of the room and source limits applies. The source reserves space for cleanup before sending each join. The reservations share `maxKeys` and the source count and byte limits. A full budget blocks a new room, not an existing one.
 
-Read `line(key).status.getSnapshot().joinFailure` while the channel is waiting. A `retryable` room can join on the next connection. A `denied` room cannot. For either failure, release the last event or value listener and listen again to open a new subscription. Watching status does not keep the room open. A new opening waits for the previous leave and can retry that cleanup once. The wait counts against `joinTimeoutMs`. Each leave uses `answerTimeoutMs`.
+Read `line(key).status.getSnapshot().joinFailure` when the room is `waiting`. The connection and other rooms can still be active.
+
+- `retryable`: show that the room could not open and offer Retry. This includes a timeout, a reply the app cannot accept, or a full buffer. The next connection can try again if a listener still wants the room. It does not retry on a timer on the same connection.
+- `denied`: show that access was denied. Hide room content, and do not offer an automatic retry. A reconnect does not clear the denial. Try again only after access changes or the user makes a new request.
+
+To try on the same connection, release the last event or value listener and then listen again. Watching status does not keep the room open. A new opening can wait for the previous leave and retry that cleanup once. The wait counts against `joinTimeoutMs`. Each leave uses `answerTimeoutMs`. Until cleanup succeeds, the source does not send a new join for that room on the same socket.
+
+With `acks`, `joinTimeoutMs` and `answerTimeoutMs` cannot exceed 2147483647 ms. The Socket.IO callback timer has that limit.
 
 [examples/recipes/socket-rooms.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/socket-rooms.ts)
 
@@ -1460,6 +1475,84 @@ export function phone(AppState: NativeState, NetInfo: Network) {
 ```
 
 A return checks deadlines and can shorten a local retry delay. It cannot undo `live.pause()` or shorten a [minimum wait](architecture.md#retries-and-minimum-waits). The client caps `retry:` at five minutes and `Retry-After` at 24 hours. Use `live.resume()` to lift a manual pause. Set `silenceMs` or a heartbeat if a quiet connection after sleep could mean the server is gone.
+
+## Retrying after a network return
+
+Set `retryOnReturn: true` on an owned source when it often stays in a long backoff after an outage. A network return can already skip the local wait. If the source has been failing, this option gives it one shorter retry when the next opening fails with a retry or timeout before it is ready. An opening already in progress can also use it. The shorter delay uses the first retry window. It does not reset the failure count or the usual backoff. The option is off by default and can shorten at most one retry per `retryMaxMs` for that source.
+
+With `page`, an `online` event after `offline` counts while the page is visible and not suspended. With `native`, call the `onOnline` wake function on the same transition while active. Focus or foreground alone is not a network return. A return does not lift a pause, shorten a server minimum, reopen a refused source or change the cadence of successful polls. A borrowed socket keeps its owner's retry policy.
+
+If your app pauses offline, lift that pause before calling `wake`, or do both in the same handler in that order. The example uses the lifecycle's own `pause` and `resume`. If your app called `live.pause()`, call `live.resume()` for that pause instead, then call the lifecycle's `wake`. A plain `live.resume()` checks deadlines but does not skip the local wait. Do not lift a different pause just because the network returned.
+
+[examples/recipes/network-return.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/network-return.ts)
+
+```ts
+import type { Lifecycle, Stop } from "eventradio";
+
+/** Pause while this network monitor reports offline. Wake only on a known return.
+ * @example
+ * import { createClient } from "eventradio";
+ * import { webSocket } from "eventradio/websocket";
+ * declare const monitor: Parameters<typeof resumeWhenOnline>[0];
+ * const prices = webSocket("wss://prices.example/feed", { price: Number }, { retryOnReturn: true });
+ * const live = createClient({ prices }, { lifecycle: resumeWhenOnline(monitor) });
+ */
+export function resumeWhenOnline(
+  listen: (read: (online: boolean | null) => void) => Stop,
+): Lifecycle {
+  return ({ pause, resume, wake }) => {
+    let online = true;
+    return listen((next) => {
+      if (next === null || next === online) return;
+      online = next;
+      if (!online) pause();
+      else {
+        resume();
+        wake();
+      }
+    });
+  };
+}
+```
+
+## A clock for local checks
+
+Use the default wall clock when a source compares server dates or must count time while the device sleeps. For elapsed checks in one live session, you can anchor a clock to `Date.now()` once and add the elapsed time from `performance.now()`. A wall clock correction then does not change the local age of a value. Pass it as `{ clock: localClock() }` to `createClient`.
+
+This clock keeps fractional milliseconds and rounds up only for the timer. Its timestamps can drift from real wall time. Do not use it for HTTP-date `Retry-After`, token expiry or dates shared with another process. Some hosts stop counting elapsed time during system sleep. Keep the default when that time must count. Do not mix readings from different clocks when you compute an age.
+
+[examples/recipes/local-clock.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/local-clock.ts)
+
+```ts
+import type { Clock } from "eventradio";
+
+/** Keep local elapsed checks steady when the wall clock changes.
+ * @example
+ * import { createClient } from "eventradio";
+ * const live = createClient({}, { clock: localClock() });
+ */
+export function localClock(read = () => performance.now()): Clock {
+  const start = read();
+  const wall = Date.now();
+  return {
+    now: () => wall + (read() - start),
+    random: Math.random,
+    after(ms, run) {
+      let timer: ReturnType<typeof setTimeout>;
+      // Wait through every part of a delay that cannot fit in one host timer.
+      function arm(left: number) {
+        const part = Math.min(left, 2 ** 31 - 1);
+        timer = setTimeout(() => {
+          if (left > part) arm(left - part);
+          else run();
+        }, part);
+      }
+      arm(Math.ceil(ms));
+      return () => clearTimeout(timer);
+    },
+  };
+}
+```
 
 ## Push hints
 
@@ -1986,6 +2079,72 @@ export function recentMessages(cache: QueryClient, account: string, line: Channe
 ```
 
 Each function returns a stop function. Ending the session also stops them. Neither action can undo a fetch already running inside the cache. Give each login a private cache, or keep keys unique to the login and cancel the old requests when switching users.
+
+## Timed reads with a query cache
+
+Pick one owner for the read. If a query library owns it, use its polling and retry rules. Do not also run `poll` or a separate timer for the same key. After a transient failure, keep the next read scheduled. After a final refusal, stop both retries and timed reads. Disable other automatic refetches until the app can try again with new access. If the server asks you to wait, enforce that minimum on retries and on reads triggered by the timer, focus or reconnect.
+
+If eventradio owns the read, use `poll` and let the query cache hold the results in a cache-only key. Do not give that key a query function, interval or other automatic refetch. A failed request or `{ failure: "retry" }` uses backoff and keeps reading. Return `{ failure: "refused" }` only for a final refusal under your server's contract. Watch `live.status.orders` to show that refusal rather than showing the cached value as current. Pass `Retry-After` through on success and retryable errors. `poll` respects it up to 24 hours and waits the longer of the server minimum and your next local delay. End the client and clear private cache entries when the login ends.
+
+Stamp a result when it arrives, before validation, delivery or writing the cache. This example can stamp at the response headers because that is where the count arrives. For a body, stamp when you have the whole value. Put `receivedAt` beside the data and compute its age with the same clock. Do not use the time the request started, the cache's update time or the next screen render.
+
+[examples/recipes/timed-orders.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/timed-orders.ts)
+
+```ts
+import type { QueryClient } from "@tanstack/query-core";
+import { createClient, latest, type Options } from "eventradio";
+import { poll } from "eventradio/poll";
+
+/** Let poll run the reads. Put this count in a cache key with no query function.
+ * The endpoint sends X-Open-Orders and uses 403 only for a final refusal.
+ * @example
+ * declare const cache: QueryClient;
+ * const live = readOrderCount(cache, (signal) => fetch("/orders/count", { method: "HEAD", signal }));
+ * live.end();
+ */
+export function readOrderCount(
+  cache: QueryClient,
+  load: (signal: AbortSignal) => Promise<Response>,
+  options?: Options,
+) {
+  const orders = poll(
+    async ({ signal, clock }) => {
+      const response = await load(signal);
+      const receivedAt = clock.now();
+      const retryAfter = response.headers.get("Retry-After");
+      if (response.status === 403) return { failure: "refused" };
+      if (!response.ok) return { failure: "retry", retryAfter };
+      return {
+        nextMs: 5000,
+        retryAfter,
+        change: {
+          event: "count",
+          raw: { count: response.headers.get("X-Open-Orders"), receivedAt },
+        },
+      };
+    },
+    {
+      count: latest((raw) => {
+        if (
+          !raw ||
+          typeof raw !== "object" ||
+          !("count" in raw) ||
+          typeof raw.count !== "string" ||
+          !/^\d+$/.test(raw.count) ||
+          !Number.isSafeInteger(Number(raw.count)) ||
+          !("receivedAt" in raw) ||
+          typeof raw.receivedAt !== "number"
+        )
+          throw new TypeError("Send a nonnegative count and its arrival time.");
+        return { count: Number(raw.count), receivedAt: raw.receivedAt };
+      }),
+    },
+  );
+  const live = createClient({ orders }, options);
+  live.events.orders.count.on((sample) => cache.setQueryData(["timed-orders", "count"], sample));
+  return live;
+}
+```
 
 ## Borrowing a store
 

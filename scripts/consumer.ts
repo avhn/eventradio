@@ -32,6 +32,7 @@ const integrations = [
 const typeTests = [
   "tests/types.ts",
   "tests/react.types.ts",
+  "tests/socket-io.types.ts",
   "tests/hub.types.ts",
   "tests/server-sse.types.ts",
   ...["angular", "solid", "svelte", "vue"].map((name) => `tests/${name}.types.ts`),

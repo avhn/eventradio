@@ -86,6 +86,8 @@ A command emitted on a socket that never connects is lost with that socket. Hold
 
 To hear that a borrowed socket needs attention, use [needsOwner](api.md#socketiooptions). If your events carry more than one argument or a room key, [describe the protocol](api.md#socketprotocol).
 
+You can [check a heartbeat reply](recipes.md#checking-a-heartbeat-reply) without changing who owns the socket. The owner still decides when to reconnect, so `retryOnReturn` does not change its policy. If you want eventradio to [confirm joins and leaves](recipes.md#confirming-a-room-with-a-callback), pass a factory for fresh sockets instead. The same source must own the socket and manage the room from join through cleanup, so do not wrap it in `tabs` or host it in a worker.
+
 ## Keep a WebSocket client
 
 Programs: [before](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/before.ts), [before on partysocket](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/before-partysocket.ts), [step one](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/step.ts), [step two](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/after.ts). For the `PartySocket` class with a room: [before](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/party-before.ts), [step one](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/party-step.ts), [step two](https://github.com/avhn/eventradio/blob/main/examples/moving/reconnecting-websocket/party-after.ts). Tested with `reconnecting-websocket` 4.4.0 and `partysocket` 1.3.0.

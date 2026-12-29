@@ -222,7 +222,9 @@ On logout, call `live.end()`. It clears values and aborts `live.signal`. Remove 
 
 ## When something goes wrong
 
-- If an owned connection breaks, that source retries. Check `phase` and `retryAt`. A permanent refusal stops retries. A borrowed socket keeps its owner's retry policy.
+- If an owned connection breaks, that source retries. Check `phase` and `retryAt`. A permanent refusal stops retries. A borrowed socket keeps its owner's retry policy. Use [`retryOnReturn`](docs/recipes.md#retrying-after-a-network-return) for one shorter retry after the network returns.
+- If your Socket.IO server uses callbacks, [check a heartbeat reply](docs/recipes.md#checking-a-heartbeat-reply) or [confirm a room join and leave](docs/recipes.md#confirming-a-room-with-a-callback). Read `Health.joinFailure` to show a room failure without treating the socket as down.
+- For [timed reads beside a query cache](docs/recipes.md#timed-reads-with-a-query-cache), let only one of them run the timer.
 - A message that your decoder rejects marks the kept value `stale`. The channel stays joined and takes the next message. An `ordered` channel [starts again](docs/architecture.md#rejected-messages) instead. A bad frame in `read` affects the whole source. After a [channel overflow](docs/architecture.md#limits), dense and linked channels request a snapshot. For unnumbered changes, fetch fresh state yourself.
 - A handler that throws does not stop the other listeners. The failed call is never repeated.
 

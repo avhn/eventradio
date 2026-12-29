@@ -28,6 +28,8 @@ An owned link lets eventradio reconnect and check its health. A borrowed link at
 
 A borrowed Socket.IO socket keeps its settings. While it is active the adapter waits for the Manager. If it is inactive, `needsOwner` can tell the app to act. Only a successful connection resets this notice. The adapter can retry attaching its listeners, but never starts or closes the borrowed connection. See [moving an existing app](moving.md).
 
+[Checked Socket.IO rooms](recipes.md#confirming-a-room-with-a-callback) require a direct owned socket. The same source tracks when input arrived, holds it until the join is confirmed and checks the leave before reusing the room. This is not available on a borrowed socket or through the tab and worker relays.
+
 ## Servers you already have
 
 The [GraphQL, Phoenix, Pusher and SignalR sources](protocols.md) are owned sources on the same contract. `src/socket-link.ts` opens the socket, checks its size limits and closes it. Each protocol adds its handshake, joins and answers.
@@ -65,7 +67,9 @@ The connection phase tells you when the server can take requests. The channel ph
 
 A plain decoder publishes an event and its value with `unknown` freshness. It cannot say whether a previous change is missing. `latest(decode)` says each event replaces the whole value. An optional second function can mark a decoded value `stale` by returning false. It still reaches listeners. Throw in the decoder to reject invalid input instead. [Rejected messages](#rejected-messages) shows what happens then.
 
-A channel's `ready` records the connection number of its last successful join. A rejoin on the same connection can keep that number. Watch `losses` too if every break matters. On a break the last value may stay visible, so read freshness before displaying it. On refusal the affected value is cleared. Neither a new join nor an SSE id proves that a gap was filled.
+A channel's `ready` records the connection number of its last successful join. A rejoin on the same connection can keep that number. Watch `losses` too if every break matters. On a break the last value may stay visible, so read freshness before displaying it. A permanent refusal clears the affected value. Neither a new join nor an SSE id proves that a gap was filled.
+
+A checked room that fails to join stays `waiting` with `Health.joinFailure`. The connection can stay `open`. A new connection may retry a `retryable` room with listeners, but not a `denied` room. Nothing is retried on the same connection until all event or value listeners leave and a new listener starts a new opening. Read `joinFailure` before showing room content.
 
 ## Delivery
 
@@ -127,6 +131,8 @@ A [push hint](recipes.md#push-hints) names a login and an operation. The worker 
 
 At most four invalidation calls run per Query client, one per key. One call can refresh several active queries. A change during a call can request one more batch. A refresh that joins a first fetch with no data can also need a follow-up, since that fetch may have started before the change. A call that times out after thirty seconds still holds its slot until it settles. Stopping the subscription cannot cancel work inside Query.
 
+For [timed reads](recipes.md#timed-reads-with-a-query-cache), either Query schedules and retries a read or `poll` does. If `poll` runs the read, give the cache the result, not a second request. The timer counts from the reply. An age on the resulting value counts from its arrival, not from the cache write.
+
 ## Planned reconnects
 
 Some servers accept a join and have no leave message. Use an owned connection for these rooms. A borrowed link ignores `rebuild()` and `expect()`. Supply `leave` or have the owner manage the remaining rooms. Once the hold after the last listener expires, the protocol asks to replace that connection. `rebuilding` marks the planned change. New joins wait and more releases can share the replacement during another `keepMs` window. The source opens again only if somebody still wants data. Planning the replacement adds no failure. A real failure while reconnecting still counts.
@@ -138,7 +144,7 @@ A planned break can miss data too. A retained channel still needs a fresh value.
 - A failed owned connection backs off: each failure doubles the retry window up to `retryMaxMs`. The actual delay is random in the upper half of that window. The defaults start at 125 to 250 ms and cap the window at 30000 ms. `retryAt` is the earliest next attempt while waiting.
 - `now` asks for another attempt with changed credentials. `refresh` also tells the endpoint to refresh them. They share one chance to skip the local delay. Repeated failures back off. A stable connection restores that chance after `stableMs` (30000 ms), incoming traffic and active subscriptions for the wanted channels.
 - SSE `retry:` sets a minimum after each failure, capped at five minutes. Zero clears it. For `sse` and `poll`, HTTP `Retry-After` sets a separate deadline up to 24 hours from the response. This cap applies to both seconds and HTTP dates, not to `nextMs` or a custom adapter's `attempt.retryAfter`. The latest applicable deadline wins. A credential change, pause or new subscription cannot shorten it.
-- A failed channel has its own retry delay. Publishing a value resets that channel's failure count. If a join times out before its answer, an owned source can also plan a replacement to clear uncertain server state.
+- A failed channel has its own retry delay. Publishing a value resets that channel's failure count. If a join times out before its answer, an owned source can also plan a replacement to clear uncertain server state. A checked Socket.IO room instead waits with `joinFailure` and does not force a reconnect.
 - A permanent refusal stops retries for that source or channel. The app decides which server replies mean refusal. A missing WebSocket close code or 1006 is always retried. SSE retries an ordinary end of stream. HTTP 204 ends it cleanly. An unsupported transport ends with a problem.
 
 ## Rejected messages
@@ -167,11 +173,15 @@ Credentials, connection and readiness share `connectTimeoutMs`. A join answer ha
 
 A sleeping computer can wake after a deadline but before the timer runs. The source checks the clock again before delivery and on `resume()`. A backward jump of more than 1000 ms makes elapsed time uncertain. The source moves retry deadlines with the clock and fails an existing attempt rather than trusting it.
 
+The default clock splits delays over 2147483647 ms across host timers so they cannot fire early at that limit. Timers can still run late. Configured durations stay whole milliseconds. Absolute deadlines can include a fraction of a millisecond; the default clock rounds up only when it sets a timer. See [a clock for local checks](recipes.md#a-clock-for-local-checks) for an elapsed clock and when not to use it.
+
 ## Returning to the app
 
 Pass the optional [lifecycle](api.md#lifecycle) to `createClient` to follow the page or app. The lifecycle and the app can each pause it. Both must lift their pause before a source can start. A network return can shorten the current local retry delay, never a server deadline or a refusal.
 
 [page](api.md#page) keeps hidden tabs connected by default. A freeze or `pagehide` pauses the session immediately. [native](api.md#native) waits for the first active state and pauses in the background by default. Both can delay a background pause with `pauseAfterMs`. The client checks that deadline before accepting late input, even if the timer never ran. A discarded page needs a new session.
+
+With [`retryOnReturn`](recipes.md#retrying-after-a-network-return), a network wake gives an already failing owned source one chance to use its first retry window if the opening fails with a retry or timeout. It does not reset the failure count. That chance is limited to once per `retryMaxMs` and is not saved through a pause or a server wait. If the app paused offline, lift that pause before `wake`. A plain `live.resume()` does not waive a local wait.
 
 ## Ending a session
 
