@@ -116,7 +116,8 @@ export interface Health {
    * missed an update, even if the connection stayed open. */
   readonly losses: number;
   /** A checked room join failed. Release the last listener and subscribe again.
-   * A new connection also retries a retryable failure, but not a denial. */
+   * A new connection also retries a retryable failure, but not a denial.
+   * A denial clears the value and sets freshness to unknown. */
   readonly joinFailure?: "retryable" | "denied";
 }
 

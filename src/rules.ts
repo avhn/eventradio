@@ -59,7 +59,7 @@ export interface Projector {
   input(value: unknown, writer: Writer, bytes: number, until: number): void | true;
   drained?(writer: Writer): void;
   joined?(writer: Writer, invalidate: Stop, current: boolean): void;
-  invalid?(): void;
+  invalid?(denied: boolean): void;
   stop?(reason: "interrupt" | "loss" | "release" | "end"): void;
 }
 

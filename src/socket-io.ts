@@ -80,7 +80,8 @@ export interface Socket {
  * const checks: SocketAcks = { heartbeat: { accept: args => args[0] === "ok" } };
  */
 export interface SocketAcks {
-  /** Select a room on an owned socket. Return undefined for ordinary routes.
+  /** Select a room synchronously on an owned socket. Return undefined for ordinary routes.
+   * The room stays joined for keepMs. Waiting for cleanup counts against joinTimeoutMs.
    * Do not share this source across tabs or run it in a worker. */
   readonly room?: (route: Route) =>
     | undefined
@@ -92,7 +93,8 @@ export interface SocketAcks {
         /** Check the server arguments synchronously. Only joined releases held input.
          * Return denied only when the server confirms there is no membership to leave. */
         readonly classifyJoin: (args: readonly unknown[]) => "joined" | "retryable" | "denied";
-        /** Only a timely true permits reuse. A new opening can retry cleanup once. */
+        /** Only a timely true permits reuse. A new opening can retry cleanup once
+         * if time remains in joinTimeoutMs after the previous leave fails. */
         readonly acceptLeave: (args: readonly unknown[]) => boolean;
         /** Tighten the source limits for messages held before confirmation. */
         readonly limits?: Partial<Limits>;
@@ -179,12 +181,14 @@ function connection(
   function report(cause: unknown) {
     gateOf(attempt).report("listener", undefined, cause);
   }
-  // A promise cannot confirm a heartbeat. Still observe its rejection.
-  function invoke<T>(read: () => T, reject = report): T | undefined {
+  // An observer can return a promise, but a check must answer synchronously.
+  function invoke<T>(read: () => T, sync?: string, reject = report): T | undefined {
     try {
       const result = read();
-      if (thenable(result)) Promise.resolve(result).catch(reject);
-      else return result;
+      if (!thenable(result)) return result;
+      Promise.resolve(result).then(() => {
+        if (sync) reject(new TypeError(`${sync} must return synchronously.`));
+      }, reject);
     } catch (cause) {
       reject(cause);
     }
@@ -207,7 +211,7 @@ function connection(
       const ticket = confirmation((error, args) => {
         const received = clock.now();
         if (!timely() || error != null || received >= deadline) return;
-        const accepted = invoke(() => check.accept(args));
+        const accepted = invoke(() => check.accept(args), "acks.heartbeat.accept");
         if (!timely() || accepted !== true || !acknowledge()) return;
         const ms = received - sent;
         if (Number.isFinite(ms) && ms >= 0) invoke(() => check.onRoundTrip?.(ms));
@@ -235,17 +239,20 @@ function connection(
     // packet arrived before any request made while processing that frame.
     let latest = 0,
       arrival = { id: 0, at: 0 };
+    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes, !!check);
     if (select)
       checkedRooms(
         peer,
         attempt,
         select,
         options,
-        (read) => invoke(read, () => report(undefined)),
+        // Report setup errors, but not errors that can contain the server's private reply.
+        (read, setup) =>
+          setup ? invoke(read, "acks.room") : invoke(read, undefined, () => report(undefined)),
+        session.beat,
         () => latest,
         () => arrival,
       );
-    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes, !!check);
     function receive(...frame: [name: string, ...args: unknown[]]) {
       if (input.receive !== receive) return;
       // Checking the link and measuring the frame can take time. Count the age from arrival.
@@ -424,7 +431,7 @@ type Fence = {
   charge: number;
   cancel?: Stop;
   check?: Stop;
-  waiting?: (clear: boolean) => void;
+  waiting?: Stop;
   failed?: boolean;
 };
 
@@ -433,7 +440,8 @@ function checkedRooms(
   attempt: Attempt,
   select: SelectRoom,
   { answerTimeoutMs = 10000, maxKeys = 4096 }: SocketIOOptions,
-  invoke: <T>(read: () => T) => T | undefined,
+  invoke: <T>(read: () => T, setup?: boolean) => T | undefined,
+  beat: Stop,
   latest: () => number,
   arrival: () => { id: number; at: number },
 ) {
@@ -441,20 +449,39 @@ function checkedRooms(
   const gate = gateOf(attempt);
   gate.prepareRoom = prepare;
   const fences = new Map<string, Fence>();
-  let reservedBytes = 0;
+  const waiting = new Set<Stop>();
+  let reservedBytes = 0,
+    leaving = 0,
+    draining = false,
+    again = false;
   attempt.signal.addEventListener(
     "abort",
     () => {
       if (gate.prepareRoom === prepare) delete gate.prepareRoom;
       for (const fence of fences.values()) fence.cancel?.();
       fences.clear();
+      waiting.clear();
     },
     { once: true },
   );
 
-  function release(key: string, fence: Fence) {
+  function release(key: string, fence: Fence, denied?: LocalDelivery) {
     fences.delete(key);
     reservedBytes -= fence.charge;
+    denied?.park("denied");
+    // A write can release a place for an earlier opening. Walk again rather
+    // than starting another walk inside a synchronous answer.
+    again = true;
+    if (draining) return;
+    draining = true;
+    while (again) {
+      again = false;
+      for (const start of waiting) {
+        start();
+        if (again) break;
+      }
+    }
+    draining = false;
   }
 
   function leave(key: string, fence: Fence) {
@@ -475,11 +502,15 @@ function checkedRooms(
       const next = fence.waiting;
       delete fence.waiting;
       if (clear) release(key, fence);
-      else fence.failed = true;
-      next?.(clear);
+      else {
+        fence.failed = true;
+        next?.();
+      }
     }
     let timer: Stop = noop;
+    leaving++;
     function cancel() {
+      leaving--;
       ticket.answer = undefined;
       delete fence.cancel;
       delete fence.check;
@@ -524,16 +555,12 @@ function checkedRooms(
       if (thenable(spec)) return spec;
       const { join, leave, classifyJoin, acceptLeave } = spec;
       const budget = bounded(spec.limits, limits);
-      if (
-        !valid(join) ||
-        !valid(leave) ||
-        typeof classifyJoin !== "function" ||
-        typeof acceptLeave !== "function" ||
-        !positive(budget.count) ||
-        !positive(budget.bytes) ||
-        !positive(budget.ageMs)
-      )
-        return;
+      if (!valid(join) || !valid(leave))
+        throw new TypeError("acks.room: Check join and leave frames.");
+      if (typeof classifyJoin !== "function" || typeof acceptLeave !== "function")
+        throw new TypeError("acks.room: Supply classifyJoin and acceptLeave functions.");
+      if (!positive(budget.count) || !positive(budget.bytes) || !positive(budget.ageMs))
+        throw new RangeError("acks.room: Set limits to positive integers.");
       return {
         join: [...join] as SocketFrame,
         leave: [...leave] as SocketFrame,
@@ -541,7 +568,7 @@ function checkedRooms(
         acceptLeave,
         budget,
       };
-    });
+    }, true);
     if (selected === "ordinary" || sink.signal.aborted) {
       delete sink.timeout;
       return;
@@ -556,18 +583,30 @@ function checkedRooms(
     const charge = bytes(room.leave);
     let sent: number | undefined,
       retried = false,
+      listening = true,
+      delivered = 0,
       used = 0;
     let held: [unknown, number, number][] | undefined = [];
+    sink.demand = (active) => {
+      listening = active;
+      if (!active && held?.length) {
+        // A remount inside delivery must not append to the old reader's queue.
+        const skipped = delivered < held.length;
+        held.length = used = 0;
+        if (delivered) held = undefined;
+        if (skipped) sink.skipped?.(true);
+      }
+    };
     const ticket = confirmation((error, args) => {
       if (!sink.needed()) return;
       const answer = error == null && invoke(() => room.classifyJoin(args));
       if (!sink.needed()) return;
+      if (answer === "joined" || answer === "denied") beat();
       if (answer === "denied") {
         // A current denial proves there is nothing to leave. Retire the
         // reservation before notifying observers that might open another key.
         sent = undefined;
-        release(key, fences.get(key)!);
-        return sink.park("denied");
+        return release(key, fences.get(key)!, sink);
       }
       if (answer !== "joined") return fail();
       sink.joined();
@@ -576,6 +615,7 @@ function checkedRooms(
       for (const [data, size, until] of held!) {
         if (!sink.needed()) return;
         if (clock.now() >= until) return fail();
+        delivered++;
         sink.deliver(data, size, false, until, fail);
       }
       held = undefined;
@@ -584,6 +624,7 @@ function checkedRooms(
       const frame = arrival();
       if (sent === undefined || frame.id <= sent || !sink.needed()) return;
       if (!held) return sink.deliver(data, size, false, deadline);
+      if (!listening) return sink.skipped?.(true);
       const until = Math.min(deadline, frame.at + budget.ageMs);
       if (
         held.length >= Math.min(budget.count, limits.count) ||
@@ -599,13 +640,19 @@ function checkedRooms(
       if (!peer.connected) return fail();
       const old = fences.get(key);
       if (old) {
-        old.waiting = resume;
-        if (old.failed) resume(false);
+        waiting.add(start);
+        old.waiting = retry;
+        if (old.failed) retry();
         else old.check?.();
         return;
       }
-      if (fences.size >= Math.min(maxKeys, limits.count) || reservedBytes + charge > limits.bytes)
-        return fail();
+      if (fences.size >= Math.min(maxKeys, limits.count) || reservedBytes + charge > limits.bytes) {
+        // The channel's original join deadline also bounds the wait for space.
+        if (leaving) waiting.add(start);
+        else fail();
+        return;
+      }
+      waiting.delete(start);
       try {
         const writer = peer.timeout(remainingMs(sink.joinBy - clock.now()));
         if (!sink.needed()) return;
@@ -617,22 +664,22 @@ function checkedRooms(
         if (ticket.answer) fail();
       }
     }
-    function resume(clear: boolean) {
+    function retry() {
       if (!sink.needed()) return;
-      if (clear) return start();
       if (retried) return fail();
       retried = true;
       const old = fences.get(key)!;
-      old.waiting = resume;
+      old.waiting = retry;
       leave(key, old);
     }
     sink.signal.addEventListener(
       "abort",
       () => {
         ticket.answer = undefined;
+        waiting.delete(start);
         const fence = fences.get(key);
         if (!fence) return;
-        if (fence.waiting === resume) delete fence.waiting;
+        if (fence.waiting === retry) delete fence.waiting;
         if (sent !== undefined && live()) {
           if (peer.connected) leave(key, fence);
           else fence.failed = true;

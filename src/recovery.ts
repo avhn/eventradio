@@ -417,7 +417,9 @@ export function attach<T, S>(
     drained(writer) {
       if (writer === work?.writer) work.settle();
     },
-    invalid() {
+    invalid(denied) {
+      // Even a denial before the first join rules out a saved value for this login.
+      if (denied) seeded = true;
       needSnapshot = true;
     },
     stop(reason) {

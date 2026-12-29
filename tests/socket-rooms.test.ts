@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { createClient, keyed, latest, type Limits, type Stop, type TraceEntry } from "eventradio";
+import {
+  createClient,
+  keyed,
+  latest,
+  type Limits,
+  type Policy,
+  type Stop,
+  type TraceEntry,
+} from "eventradio";
+import { ordered } from "eventradio/ordered";
 import { socketIO, type SocketAcks } from "eventradio/socket-io";
 import { faults, record } from "eventradio/testing";
 import { tabs } from "eventradio/tabs";
@@ -221,7 +230,8 @@ for (const kind of [
     expect(seen).toEqual([]);
     if (kind === "throw" || kind === "promise")
       expect(errors.map((p) => p.code)).toContain("listener");
-    expect(errors.every((problem) => problem.cause === undefined)).toBe(true);
+    if (kind === "invalid frame") expect(String(errors[0]?.cause)).toContain("acks.room");
+    else expect(errors.every((problem) => problem.cause === undefined)).toBe(true);
     expect(JSON.stringify([errors, traces, health()])).not.toMatch(/private|secret-a/);
     isolated();
     end();
@@ -288,6 +298,64 @@ for (const denied of [true, false])
     expect(status().failures).toBe(0);
     end();
   });
+
+test("a denial on reconnect erases the last value before observers run", () => {
+  const { peer, peers, a, health, clock, live, end } = desk();
+  const changes: unknown[] = [];
+  a.value.subscribe(() => changes.push([a.value.getSnapshot(), health().freshness]));
+  reply(peer)(null, "yes");
+  peer.incoming("line", "secret-a", 7);
+  peer.down();
+  expect(a.value.getSnapshot()).toBe(7);
+  clock.advance(125);
+  const next = peers[1]!;
+  next.up();
+  next.incoming("line", "secret-a", 8);
+  reply(next)(null, "no");
+  expect(changes).toEqual([
+    [7, "current"],
+    [undefined, "unknown"],
+  ]);
+  expect(health()).toMatchObject({ phase: "waiting", joinFailure: "denied", losses: 1 });
+  live.pause();
+  live.resume();
+  peers[2]!.up();
+  expect(writes(peers[2]!)).toHaveLength(0);
+  expect(a.value.getSnapshot()).toBeUndefined();
+  expect(health().freshness).toBe("unknown");
+  end();
+});
+
+test("a denied first join cannot restore a saved pair on a later opening", async () => {
+  const time = setup();
+  const peer = new Peer();
+  const line = keyed(
+    ordered({
+      mode: "dense",
+      decode: Number,
+      position: (n) => n,
+      seed: () => ({ at: 1, state: 7 }),
+      snapshot: () => Promise.resolve(8),
+      readSnapshot: (raw) => ({ at: 1, state: Number(raw) }),
+      apply: (total, n) => total + n,
+    }),
+  );
+  const feed = socketIO(() => peer, { line, queue: Number }, { acks: { room: select } });
+  const live = createClient({ feed }, time);
+  live.events.feed.queue.on(() => {});
+  const a = live.events.feed.line("secret-a");
+  const stop = a.on(() => {});
+  peer.up();
+  reply(peer)(null, "no");
+  stop();
+  a.on(() => {});
+  reply(peer, "enter", "secret-a", 1)(null, "yes");
+  expect(a.value.getSnapshot()).toBeUndefined();
+  await Promise.resolve();
+  expect(a.value.getSnapshot()).toEqual({ at: 1, state: 8 });
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
 
 test("room mode refuses borrowed, shared and worker hosts before opening", () => {
   const peer = new Peer();
@@ -423,6 +491,60 @@ for (const kind of ["slow join", "slow leave", "throw leave", "async leave", "in
   });
 }
 
+for (const kind of ["throw", "async", "limits", "classifyJoin", "acceptLeave"]) {
+  test(`a room setup error reports the cause without sending a join: ${kind}`, async () => {
+    const time = setup();
+    const peer = new Peer();
+    const error = new Error("missing setting");
+    const feed = socketIO(
+      () => peer,
+      { line: keyed(Number) },
+      {
+        acks: {
+          room(route) {
+            if (kind === "throw") throw error;
+            if (kind === "async") return Promise.resolve(select(route)) as never;
+            const room = select(route)!;
+            if (kind === "limits") return { ...room, limits: { count: 0 } };
+            return { ...room, [kind]: undefined };
+          },
+        },
+      },
+    );
+    const live = createClient({ feed }, time);
+    const a = live.events.feed.line("a");
+    a.on(() => {});
+    peer.up();
+    await Promise.resolve();
+    expect(time.errors.map((p) => p.code)).toEqual(["listener"]);
+    const cause = time.errors[0]?.cause;
+    if (kind === "throw") expect(cause).toBe(error);
+    else expect(String(cause)).toContain("acks.room");
+    expect(a.status.getSnapshot().joinFailure).toBe("retryable");
+    expect(peer.writes).toHaveLength(0);
+    live.end();
+    expect(time.clock.pending()).toBe(0);
+  });
+}
+
+for (const traffic of ["messages", "answer"]) {
+  test(`joining room ${traffic} renew silence without disabling the timer`, () => {
+    const { clock, peer, live, a } = rooms({ silenceMs: 50 });
+    for (let i = 1; i <= 2; i++) {
+      clock.advance(20);
+      if (traffic === "messages") peer.incoming("line", "a", i);
+    }
+    if (traffic === "answer") reply(peer, "enter", "a")(null, "yes");
+    clock.advance(49);
+    expect(live.status.feed.getSnapshot().phase).toBe("open");
+    expect(a.status.getSnapshot().phase).toBe(traffic === "messages" ? "joining" : "active");
+    clock.advance(1);
+    expect(live.status.feed.getSnapshot().phase).toBe("waiting");
+    live.end();
+    expect(clock.pending()).toBe(0);
+  });
+}
+
 test("a live heartbeat cannot acknowledge a room or consume its answer", () => {
   const time = setup();
   const peer = new Peer();
@@ -486,21 +608,247 @@ test("a frame that makes the socket ready predates the request, even its last pa
   expect(time.clock.pending()).toBe(0);
 });
 
-test("a saturated cleanup budget never evicts an uncertain room", () => {
-  const { peer, stop, live, listen, isolated, end } = desk({}, { count: 2 });
+function rooms(policy: Policy, first = new Peer()) {
+  const time = setup();
+  const peers: Peer[] = [];
+  const feed = socketIO(
+    () => {
+      const peer = peers.length ? new Peer() : first;
+      peers.push(peer);
+      return peer;
+    },
+    { line: keyed(latest(Number)), queue: Number },
+    {
+      keepMs: 0,
+      ...policy,
+      protocol: { read: ([event, key, data]) => ({ event, key: String(key), data }) },
+      acks: { room: select },
+    },
+  );
+  const live = createClient({ feed }, time);
+  const { line, queue } = live.events.feed;
+  const a = line("a");
+  const stop = a.on(() => {});
+  const peer = peers[0]!;
+  peer.up();
+  return { ...time, live, line, queue, a, stop, peer, peers };
+}
+
+for (const when of ["active", "joining"]) {
+  test(`keepMs keeps one ${when} room and socket through a remount`, () => {
+    const { live, clock, a, stop, peer, peers } = rooms({ keepMs: 5000 });
+    const yes = reply(peer, "enter", "a");
+    if (when === "active") yes(null, "yes");
+    stop();
+    if (when === "joining") yes(null, "yes");
+    peer.incoming("line", "a", 1);
+    clock.advance(4999);
+    const off = a.on(() => {});
+    expect(peers).toHaveLength(1);
+    expect(peer.writes).toHaveLength(1);
+    expect(a.status.getSnapshot()).toMatchObject({ phase: "active", freshness: "stale" });
+    expect(a.value.getSnapshot()).toBeUndefined();
+    peer.incoming("line", "a", 2);
+    expect(a.value.getSnapshot()).toBe(2);
+    off();
+    clock.advance(5000);
+    expect(writes(peer, "exit", "a")).toHaveLength(1);
+    expect(peer.closes).toBe(1);
+    live.end();
+    expect(clock.pending()).toBe(0);
+  });
+}
+
+test("a remount cannot inherit held input or its age from an earlier listener", () => {
+  const { live, a, stop, peer, clock } = rooms({ keepMs: 50, limits: { ageMs: 10 } });
+  peer.incoming("line", "a", 1);
+  stop();
+  peer.incoming("line", "a", 2);
+  clock.advance(11);
+  const seen: number[] = [];
+  a.on((n) => seen.push(n));
+  peer.incoming("line", "a", 3);
+  reply(peer, "enter", "a")(null, "yes");
+  expect(seen).toEqual([3]);
+  expect(peer.writes).toHaveLength(1);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("a listener replaced during a held delivery sees only new input on the kept room", () => {
+  const { live, a, stop, peer, clock } = rooms({ keepMs: 50 });
+  const seen: number[] = [];
+  const off = a.on(() => {
+    stop();
+    off();
+    a.on((n) => seen.push(n));
+    peer.incoming("line", "a", 3);
+  });
+  peer.incoming("line", "a", 1);
+  peer.incoming("line", "a", 2);
+  reply(peer, "enter", "a")(null, "yes");
+  clock.advance(0);
+  expect(seen).toEqual([3]);
+  expect(peer.writes).toHaveLength(1);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("a failed join during keepMs leaves no listener or reservation behind", () => {
+  const { live, stop, peer, clock } = rooms({ keepMs: 50, maxKeys: 1 });
+  stop();
+  reply(peer, "enter", "a")(null, "no");
+  expect(live.status.feed.getSnapshot().phase).toBe("idle");
+  live.events.feed.line("b").on(() => {});
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("a saturated cleanup budget waits for a pending leave without evicting the room", () => {
+  const { peer, stop, live, isolated, end } = desk({}, { count: 2 });
   stop();
   const c = live.events.feed.line("c");
-  const off = c.on(() => {});
-  expect(c.status.getSnapshot().joinFailure).toBe("retryable");
+  c.on(() => {});
+  // The old leave still owns its place, but its answer can free it before this join expires.
+  expect(c.status.getSnapshot().phase).toBe("joining");
   expect(writes(peer, "enter", "c")).toHaveLength(0);
-  listen();
-  expect(writes(peer)).toHaveLength(1);
-  reply(peer, "exit")(null, true);
-  expect(writes(peer)).toHaveLength(2);
-  off();
+  const leave = reply(peer, "exit");
+  leave(null, true);
+  leave(null, true);
+  expect(writes(peer, "enter", "c")).toHaveLength(1);
+  reply(peer, "enter", "c")(null, "yes");
+  expect(c.status.getSnapshot().phase).toBe("active");
   isolated();
   end();
 });
+
+for (const policy of [{ maxKeys: 1 }, { limits: { bytes: 27 } }]) {
+  test(`switching at ${JSON.stringify(policy)} spends only the original join window`, () => {
+    const { live, line, queue, stop, peer, clock } = rooms({ ...policy, joinTimeoutMs: 20 });
+    queue.on(() => {});
+    reply(peer, "enter", "a")(null, "yes");
+    stop();
+    const b = line("b");
+    b.on(() => {});
+    clock.advance(19);
+    expect(b.status.getSnapshot().phase).toBe("joining");
+    reply(peer, "exit", "a")(null, true);
+    expect(writes(peer, "enter", "b")).toHaveLength(1);
+    clock.advance(1);
+    reply(peer, "enter", "b")(null, "yes");
+    expect(b.status.getSnapshot().joinFailure).toBe("retryable");
+    live.end();
+    expect(clock.pending()).toBe(0);
+  });
+}
+
+test("an expired wait cannot join on a late release, even before the timer runs", () => {
+  const { live, line, queue, stop, peer, clock } = rooms({ maxKeys: 1, joinTimeoutMs: 20 });
+  queue.on(() => {});
+  stop();
+  const b = line("b");
+  b.on(() => {});
+  expect(b.status.getSnapshot().phase).toBe("joining");
+  clock.jump(20);
+  reply(peer, "exit", "a")(null, true);
+  clock.advance(60000);
+  expect(b.status.getSnapshot().joinFailure).toBe("retryable");
+  expect(writes(peer, "enter", "b")).toHaveLength(0);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("leaves answered out of order admit waiting rooms in opening order, skipping stops", () => {
+  const { live, line, queue, stop, peer, clock } = rooms({ limits: { count: 2 } });
+  queue.on(() => {});
+  const other = line("b").on(() => {});
+  stop();
+  other();
+  line("c").on(() => {});
+  const cancel = line("d").on(() => {});
+  line("e").on(() => {});
+  cancel();
+  const joins = () => peer.writes.filter(([name]) => name === "enter").map(([, key]) => key);
+  expect(joins()).toEqual(["a", "b"]);
+  reply(peer, "exit", "b")(null, true);
+  expect(joins()).toEqual(["a", "b", "c"]);
+  reply(peer, "exit", "a")(null, true);
+  expect(joins()).toEqual(["a", "b", "c", "e"]);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("an answer inside a queued write also wakes an earlier return to the same key", () => {
+  class Immediate extends Peer {
+    override emit(name: string, ...args: unknown[]) {
+      super.emit(name, ...args);
+      if (name === "enter" && args[0] === "c") reply(this, "exit", "a")(null, true);
+      return this;
+    }
+  }
+  const { live, line, queue, stop, peer, clock } = rooms({ limits: { count: 2 } }, new Immediate());
+  queue.on(() => {});
+  const other = line("b").on(() => {});
+  stop();
+  other();
+  line("a").on(() => {});
+  line("c").on(() => {});
+  line("d").on(() => {});
+  reply(peer, "exit", "b")(null, true);
+  expect(peer.writes.filter(([name]) => name === "enter").map(([, key]) => key)).toEqual([
+    "a",
+    "b",
+    "c",
+    "a",
+  ]);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+test("a missing leave answer never frees a place or extends the join deadline", () => {
+  const { live, line, queue, stop, peer, clock } = rooms({ maxKeys: 1 });
+  queue.on(() => {});
+  stop();
+  const b = line("b");
+  b.on(() => {});
+  clock.advance(9999);
+  expect(b.status.getSnapshot().phase).toBe("joining");
+  clock.advance(1);
+  expect(b.status.getSnapshot().joinFailure).toBe("retryable");
+  reply(peer, "exit", "a")(null, true);
+  expect(writes(peer, "enter", "b")).toHaveLength(0);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
+for (const action of ["reconnect", "pause"]) {
+  test(`a capacity wait belongs to one socket across ${action}`, () => {
+    const { live, line, queue, stop, peer, peers, clock } = rooms({ maxKeys: 1 });
+    queue.on(() => {});
+    stop();
+    const b = line("b");
+    b.on(() => {});
+    expect(b.status.getSnapshot().phase).toBe("joining");
+    const leave = reply(peer, "exit", "a");
+    if (action === "pause") {
+      live.pause();
+      expect(clock.pending()).toBe(0);
+      live.resume();
+    } else {
+      peer.down();
+      clock.advance(125);
+    }
+    const next = peers[1]!;
+    next.up();
+    leave(null, true);
+    expect(writes(peer, "enter", "b")).toHaveLength(0);
+    expect(writes(next, "enter", "b")).toHaveLength(1);
+    reply(next, "enter", "b")(null, "yes");
+    expect(b.status.getSnapshot().phase).toBe("active");
+    live.end();
+    expect(clock.pending()).toBe(0);
+  });
+}
 
 test("expiry inside the joining notification never rebuilds a neighbouring channel", () => {
   const { live, clock, isolated, end } = desk();

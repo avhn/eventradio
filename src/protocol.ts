@@ -296,7 +296,7 @@ export function protocol<F>(
       const hold = (sink as Delivery).room;
       if (hold) {
         if (!buffered) hold(packet.data, bytes, deadline);
-        return;
+        return interval?.beat();
       }
       if (buffered && !codec.confirms) sink.joined();
       (sink as Delivery).deliver(

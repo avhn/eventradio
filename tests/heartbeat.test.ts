@@ -238,6 +238,21 @@ for (const target of ["accept", "observer"])
     });
   }
 
+test("a resolved promise reports an asynchronous heartbeat check and cannot confirm", async () => {
+  const { peer, clock, errors, status, live } = fixture({
+    accept: () => Promise.resolve(true) as never,
+  });
+  peer.up();
+  callback(peer)(null);
+  await Promise.resolve();
+  expect(errors.map((p) => p.code)).toEqual(["listener"]);
+  expect(String(errors[0]?.cause)).toMatch(/accept.*synchronous/);
+  clock.advance(20);
+  expect(status().phase).toBe("waiting");
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
+
 test("the timeout uses the remaining window and the sample starts at emit", () => {
   const time = setup();
   const waits: number[] = [];

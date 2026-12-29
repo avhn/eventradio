@@ -228,7 +228,7 @@ function channel(
     skipped = false;
   let untrack: Stop | undefined;
   let lease: AbortController | undefined,
-    membership: Delivery | undefined,
+    membership: LocalDelivery | undefined,
     release: Stop | undefined,
     work: ReturnType<typeof dispatch> | undefined;
   function set(phase: Phase, freshness = health.freshness, loss = false) {
@@ -280,16 +280,17 @@ function channel(
   function retire(
     phase: Phase,
     loss = false,
-    invalid = false,
+    invalid: boolean | Health["joinFailure"] = false,
     notice?: Parameters<Delivery["deliver"]>,
   ) {
     const old = lease,
       stop = release,
       previous = work;
     lease = membership = release = work = undefined;
-    if (invalid) plan?.invalid?.();
+    const denied = invalid === "denied";
+    if (invalid) plan?.invalid?.(denied);
     joining = hold = Infinity;
-    const erase = phase !== "waiting";
+    const erase = phase !== "waiting" || denied;
     if (health.joinFailure) {
       // A parked room has no coverage to lose on a later disconnect.
       loss = false;
@@ -495,7 +496,11 @@ function channel(
       },
       park(reason) {
         if (lease !== current) return;
-        const finish = retire("waiting", reason === "retryable", true);
+        if (!demand) {
+          retire("idle", false, reason)();
+          return host.update();
+        }
+        const finish = retire("waiting", reason === "retryable", reason);
         health = { ...health, joinFailure: reason };
         slot.retry = Infinity;
         finish();
@@ -515,6 +520,8 @@ function channel(
           holding = !!holdReplies;
           return true;
         }
+        // A checked answer can arrive during the hold, before a listener returns.
+        if (sink.room && run.now < hold) return true;
         retire("idle")();
         host.update();
         return false;
@@ -634,10 +641,12 @@ function channel(
           const old = work;
           work = undefined;
           hold =
-            !health.joinFailure && !membership?.room && !membership?.finishing && host.connected()
+            !health.joinFailure && !membership?.finishing && host.connected()
               ? clock.now() + policy.keepMs
               : -Infinity;
           const joined = membership;
+          // Releasing the held input also releases its earlier expiry, not the join deadline.
+          if (joined?.room && joining !== Infinity) joining = joined.joinBy;
           joined?.demand?.(false);
           const discarded = old?.stop();
           if (discarded) joined?.rejected?.();
