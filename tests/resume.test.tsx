@@ -38,6 +38,26 @@ function screen(lifecycle: Lifecycle) {
   return { ...time, wire, count, live, status: live.status.feed.getSnapshot };
 }
 
+test("a page return calls wake through a wrapper that spreads the controls", () => {
+  let calls = 0;
+  const live = createClient(
+    {},
+    {
+      lifecycle: (controls) =>
+        page({
+          ...controls,
+          wake() {
+            calls++;
+            controls.wake();
+          },
+        }),
+    },
+  );
+  visibility("visible");
+  live.end();
+  expect(calls).toBe(1);
+});
+
 test("hiding keeps a healthy link but a suspended app expires it before the first timer runs", () => {
   const { wire, clock, live, count, status, errors } = screen(page);
   wire.at(0).open();

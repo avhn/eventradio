@@ -67,9 +67,10 @@ export function createClient<const M extends Readonly<Record<string, Source<Inpu
       hidden = false;
       reconcile(true);
     },
-    foreground: () => reconcile(true),
     wake: () => reconcile(true, true),
   };
+  // A lifecycle that spreads the controls can supply its own wake.
+  Object.defineProperty(controls, "foreground", { value: () => reconcile(true) });
   let detach = options.lifecycle?.(controls);
   run.guard = controls.guard;
   function end() {
