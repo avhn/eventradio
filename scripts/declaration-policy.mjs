@@ -4,7 +4,4 @@
  * @example
  * Object.keys(accepted);
  */
-export const accepted = {
-  "dist/protocol.d.ts: Protocol changed (0f9e552795b62276)":
-    "The heartbeat gained the optional `immediate`. Protocols without it keep their first full period.",
-};
+export const accepted = {};
