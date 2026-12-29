@@ -572,3 +572,57 @@ test("a borrowed socket behind the relay keeps its handshake deadline and counts
     r.stop();
   }
 });
+
+test("worker heartbeat checks and samples stay at the host, even across sleep", async () => {
+  const options = setup();
+  const peer = new Peer();
+  const samples: number[] = [];
+  const feed = socketIO(
+    () => peer,
+    { count: Number },
+    {
+      protocol: {
+        read: () => undefined,
+        heartbeat: { everyMs: 10, immediate: true, confirms: true, frame: () => ["beat"] },
+      },
+      answerTimeoutMs: 20,
+      acks: {
+        heartbeat: {
+          accept: () => true,
+          onRoundTrip(ms) {
+            samples.push(ms);
+            throw new Error("observer");
+          },
+        },
+      },
+    },
+  );
+  const [page, server] = ports();
+  const stop = host(feed, server, { clock: options.clock, signal: new AbortController().signal });
+  const live = createClient({ feed: remote(feed, () => page) }, options);
+  try {
+    live.events.feed.count.on(() => {});
+    await until(() => peer.starts === 1);
+    peer.up();
+    await until(() => live.status.feed.getSnapshot().phase === "open");
+    const answer = (index: number) => {
+      const ack = peer.writes[index]?.at(-1);
+      if (typeof ack !== "function") throw new Error("Missing callback");
+      Reflect.apply(ack, undefined, [null]);
+    };
+    options.clock.advance(3);
+    answer(0);
+    await until(() => options.errors.length === 1);
+    expect(options.errors[0]?.code).toBe("listener");
+    options.clock.advance(7);
+    options.clock.jump(20);
+    answer(1);
+    expect(samples).toEqual([3]);
+    live.resume();
+    expect(live.status.feed.getSnapshot().phase).toBe("waiting");
+  } finally {
+    live.end();
+    stop();
+  }
+  expect(options.clock.pending()).toBe(0);
+});

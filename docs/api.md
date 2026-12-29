@@ -21,7 +21,7 @@ These are the exports of each entry point. The descriptions come from the commen
 - `eventradio/server`: [`createHub`](#createhub), [`HubMemory`](#hubmemory), [`HubReply`](#hubreply), [`HubStore`](#hubstore), [`HistoryOptions`](#historyoptions), [`ServerData`](#serverdata), [`ServerPosition`](#serverposition), [`HubSocket`](#hubsocket), [`HubConnection`](#hubconnection), [`HubOptions`](#huboptions), [`Hub`](#hub)
 - `eventradio/server/sse`: [`createStream`](#createstream), [`HistoryOptions`](#historyoptions-serversse), [`ServerPosition`](#serverposition-serversse), [`StreamEntry`](#streamentry), [`StreamStore`](#streamstore), [`StreamServerOptions`](#streamserveroptions), [`Stream`](#stream)
 - `eventradio/signalr`: [`signalR`](#signalr), [`HubCall`](#hubcall), [`SignalROptions`](#signalroptions)
-- `eventradio/socket-io`: [`socketIO`](#socketio), [`SocketFrame`](#socketframe), [`SocketProtocol`](#socketprotocol), [`Socket`](#socket), [`SocketIOOptions`](#socketiooptions)
+- `eventradio/socket-io`: [`socketIO`](#socketio), [`SocketFrame`](#socketframe), [`SocketProtocol`](#socketprotocol), [`Socket`](#socket), [`SocketAcks`](#socketacks), [`SocketIOOptions`](#socketiooptions)
 - `eventradio/solid`: [`createEvent`](#createevent), [`createStatus`](#createstatus), [`createValue`](#createvalue)
 - `eventradio/sse`: [`sse`](#sse), [`StreamFetch`](#streamfetch), [`StreamPlan`](#streamplan), [`StreamOptions`](#streamoptions)
 - `eventradio/store`: [`fromStore`](#fromstore)
@@ -3322,6 +3322,32 @@ import { type Socket } from "eventradio/socket-io";
 const online = (socket: Socket) => socket.connected;
 ```
 
+### `SocketAcks`
+
+Check replies to outgoing Socket.IO messages on the connection owner.
+
+```ts
+interface SocketAcks {
+  /** Require a timely callback instead of a pong. Set protocol.heartbeat.confirms
+   * to true. An error, a rejected answer or a throw leaves the timeout in place. */
+  readonly heartbeat?: {
+    /** Check the server arguments without the transport error. Return true synchronously. */
+    readonly accept: (args: readonly unknown[]) => boolean;
+    /** Receive elapsed milliseconds from emit to callback entry after acceptance.
+     * A clock correction can make the measurement unavailable. */
+    readonly onRoundTrip?: (ms: number) => void;
+  };
+}
+```
+
+Example:
+
+```ts
+import { type SocketAcks } from "eventradio/socket-io";
+
+const checks: SocketAcks = { heartbeat: { accept: (args) => args[0] === "ok" } };
+```
+
 ### `SocketIOOptions`
 
 Describe one namespace and how it signals a refusal.
@@ -3331,6 +3357,9 @@ interface SocketIOOptions extends Policy {
   /** Read the first argument as data by default. Supply a protocol to use other arguments,
    * route by key or send control frames. Set heartbeat.confirms to require an acknowledgement or pong. */
   readonly protocol?: SocketProtocol;
+  /** Check server callbacks on the socket owner. Without this option a pong can
+   * also confirm a heartbeat. */
+  readonly acks?: SocketAcks;
   /** Charge each incoming frame in bytes. By default the name and arguments count separately. */
   readonly bytes?: (frame: SocketFrame) => number;
   /** Classify a disconnect reason or the original connect_error. Only a refusal stops a borrowed source. */
@@ -4710,6 +4739,9 @@ interface Protocol<F = string | ArrayBuffer> {
   readonly heartbeat?: {
     /** Send a heartbeat this often in milliseconds. */
     readonly everyMs: number;
+    /** Send the first heartbeat after early input and join requests, without waiting
+     * for join answers. By default the first send waits one period. */
+    readonly immediate?: boolean;
     /** Make a fresh message for each heartbeat. */
     readonly frame: () => F;
     /** Require a pong or a transport acknowledgement. Otherwise any incoming message counts. */

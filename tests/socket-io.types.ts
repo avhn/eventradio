@@ -1,5 +1,5 @@
 import { createClient, keyed } from "eventradio";
-import { socketIO, type Socket } from "eventradio/socket-io";
+import { socketIO, type Socket, type SocketAcks } from "eventradio/socket-io";
 import type { Socket as ClientSocket } from "socket.io-client";
 
 declare const plain: ClientSocket;
@@ -39,3 +39,28 @@ socketIO(input, { bad: () => Promise.resolve(1) });
 socketIO(typed.io, { sample: Number });
 // @ts-expect-error The app's own writer still checks its event map.
 typed.emit("bid", "NOVA", "3", () => {});
+
+const acks: SocketAcks = {
+  heartbeat: {
+    accept(args) {
+      // @ts-expect-error The server arguments are readonly.
+      args[0] = 1;
+      return args[0] === "ok";
+    },
+    onRoundTrip: (ms) => ms.toFixed(),
+  },
+};
+socketIO(
+  typed,
+  { quote: Number },
+  {
+    protocol: {
+      read: () => undefined,
+      heartbeat: { everyMs: 10, immediate: true, frame: () => ["beat"], confirms: true },
+    },
+    acks,
+  },
+);
+// @ts-expect-error Only synchronous checks can confirm a heartbeat.
+const invalid: SocketAcks = { heartbeat: { accept: () => Promise.resolve(true) } };
+void invalid;

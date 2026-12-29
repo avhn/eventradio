@@ -207,6 +207,9 @@ function client(attempt: Attempt & { shared?: Shared }, connect: Connect, check:
           for (const entry of keys.values()) send(["leave", entry.id]);
         pending.clear();
         break;
+      case "listener":
+        inner.report("listener");
+        break;
       case "beat":
         online?.beat();
         break;
@@ -417,8 +420,10 @@ export function host(
     group = undefined;
     if (message) send(message);
   }
-  const gate: Relay & Omit<Gate, "slots" | "name" | "report" | "borrow" | "follow"> = {
+  const gate: Relay & Omit<Gate, "slots" | "name" | "borrow" | "follow"> = {
     update: noop,
+    // Never forward callback arguments or application errors over the port.
+    report: () => send(["listener"]),
     drain: () => queue?.flush(),
     announce: (reason, cause) => send(["closing", reason, cause]),
     rooms: (fallback, timeout) => send(["rooms", fallback, timeout]),

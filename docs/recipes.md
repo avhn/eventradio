@@ -941,6 +941,35 @@ export function prices(make = io) {
 }
 ```
 
+## Checking a heartbeat reply
+
+Use `immediate` to send the first ping after the opening joins. Here the server must call `ack("ok")`. A transport ping, a pong packet or an ordinary event cannot replace the callback. The socket owner measures each accepted round trip in milliseconds. The measurement excludes the time spent checking the reply.
+
+[examples/recipes/socket-heartbeat.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/socket-heartbeat.ts)
+
+```ts
+import { socketIO, type Socket } from "eventradio/socket-io";
+
+/** Check a server that calls its heartbeat callback with the single argument "ok".
+ * @example
+ * declare const socket: Socket;
+ * const feed = checkedFeed(socket, console.log);
+ */
+export function checkedFeed(socket: Socket, onRoundTrip: (ms: number) => void) {
+  return socketIO(
+    socket,
+    { count: Number },
+    {
+      protocol: {
+        read: ([event, data]) => ({ event, data }),
+        heartbeat: { everyMs: 10000, immediate: true, confirms: true, frame: () => ["ping"] },
+      },
+      acks: { heartbeat: { accept: (args) => args.length === 1 && args[0] === "ok", onRoundTrip } },
+    },
+  );
+}
+```
+
 ## A Socket.IO session
 
 The chat server reports the same codes in `connect_error.data` during login and in a `session.error` event before closing. Read a token on each attempt. Only `session.ready` releases the lines that arrived early. A server disconnect without an error code leads to an ordinary retry.

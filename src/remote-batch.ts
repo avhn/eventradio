@@ -28,7 +28,7 @@ export type Control =
       unknown,
       number?,
     ]
-  | ["beat" | "down" | "rebuild" | "buffered"]
+  | ["beat" | "down" | "rebuild" | "buffered" | "listener"]
   | ["expect", number?]
   | ["retryAfter", number, "now" | "failure"];
 type Item = Control | Sample;
@@ -70,6 +70,7 @@ function validControl(item: Control, issued: number) {
     case "beat":
     case "down":
     case "rebuild":
+    case "listener":
     case "buffered":
       return item.length === 1;
     case "expect":

@@ -78,6 +78,9 @@ export interface Protocol<F = string | ArrayBuffer> {
   readonly heartbeat?: {
     /** Send a heartbeat this often in milliseconds. */
     readonly everyMs: number;
+    /** Send the first heartbeat after early input and join requests, without waiting
+     * for join answers. By default the first send waits one period. */
+    readonly immediate?: boolean;
     /** Make a fresh message for each heartbeat. */
     readonly frame: () => F;
     /** Require a pong or a transport acknowledgement. Otherwise any incoming message counts. */
@@ -98,11 +101,12 @@ export function protocol<F>(
     // Internal codecs can interleave actions, such as ending one stream, with ordinary events.
     read(frame: F): Packet | readonly (Packet | ((ceiling: number) => void))[] | undefined;
   },
-  write: (frame: F, acknowledge?: Stop) => void,
+  write: (frame: F, acknowledge?: () => boolean, deadline?: number) => void,
   // A one-way keepalive has no answer deadline. It must not renew incoming activity.
   answerTimeoutMs: number | null = 10000,
   owner: Adapter["owner"] = "owned",
   writeSize: (frame: F) => number = size,
+  callbackOnly = false,
 ) {
   const { live, fail, limits, clock, gate } = attempt as Attempt & { gate: Gate };
   const routes = new Map<string, Map<string | undefined, Sink>>();
@@ -132,10 +136,10 @@ export function protocol<F>(
   function expire() {
     if (active() && due !== Infinity) cancel = clock.after(due - clock.now(), expire);
   }
-  function send(frame: F, acknowledge?: Stop) {
+  function send(frame: F, acknowledge?: () => boolean, deadline?: number) {
     if (!active()) return;
     try {
-      write(frame, acknowledge);
+      write(frame, acknowledge, deadline);
     } catch (cause) {
       fail("retry", cause);
     }
@@ -177,7 +181,7 @@ export function protocol<F>(
   }
   function heartbeat(online: Online, beat: NonNullable<Protocol<F>["heartbeat"]>) {
     const { everyMs } = beat;
-    let next = clock.now() + everyMs;
+    let next = clock.now() + (beat.immediate ? 0 : everyMs);
     function arm(at: number) {
       if (answerTimeoutMs !== null) gate.expect(at + answerTimeoutMs);
     }
@@ -190,15 +194,20 @@ export function protocol<F>(
       if (!active()) return;
       const now = clock.now();
       if (now < next) return schedule();
+      // In a worker the page enforces the watchdog. Do not renew an expired
+      // question while the page is still asleep.
+      if (callbackOnly && answerTimeoutMs !== null && now >= next + answerTimeoutMs) return;
       if (now > next) arm(now);
       next = now + everyMs;
       // A pong has no id. Keep only one question outstanding, even with a long timeout.
       const acknowledge = () => {
-        if (answer !== acknowledge || !active()) return;
+        if (answer !== acknowledge || !active()) return false;
         answer = undefined;
         cancel?.();
         online.beat();
-        if (active()) schedule();
+        if (!active()) return false;
+        schedule();
+        return true;
       };
       try {
         if (answerTimeoutMs === null) {
@@ -206,12 +215,19 @@ export function protocol<F>(
           return schedule();
         }
         answer = acknowledge;
-        send(beat.frame(), beat.confirms ? acknowledge : undefined);
+        send(
+          beat.frame(),
+          callbackOnly || beat.confirms ? acknowledge : undefined,
+          now + answerTimeoutMs,
+        );
       } catch (cause) {
         fail("retry", cause);
       }
     }
-    schedule();
+    if (beat.immediate) {
+      arm(next);
+      tick();
+    } else schedule();
   }
   function start() {
     if (ready) return fail("decode");
@@ -278,8 +294,9 @@ export function protocol<F>(
     if (packet.type === "ready") return start();
     if (!ready) return fail("decode");
     interval?.beat();
-    if (packet.type === "pong") answer?.();
-    else if ("id" in packet || "event" in packet) {
+    if (packet.type === "pong") {
+      if (!callbackOnly) answer?.();
+    } else if ("id" in packet || "event" in packet) {
       const sink =
         "id" in packet ? tickets.get(packet.id) : routes.get(packet.event)?.get(packet.key);
       if (!sink || sink.id > ceiling || !tickets.has(sink.id)) return;
@@ -334,7 +351,7 @@ export function protocol<F>(
         )
           return dispatch(packets, bytes, ceiling, deadline);
         if (!active()) return;
-        if (answer && !codec.heartbeat?.confirms) answer();
+        if (answer && !callbackOnly && !codec.heartbeat?.confirms) answer();
         if (packets === undefined) return interval?.beat();
         if (!ready) incoming += bytes;
         if ("data" in packets || "type" in packets)

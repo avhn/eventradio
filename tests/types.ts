@@ -15,7 +15,7 @@ import {
 import { local } from "eventradio/local";
 import { testSource } from "eventradio/testing";
 import { checkAdapter, type Harness } from "eventradio/testing/contract";
-import type { Packet } from "eventradio/websocket";
+import type { Packet, Protocol } from "eventradio/websocket";
 
 function price(raw: unknown) {
   return { last: Number(raw) };
@@ -161,3 +161,12 @@ void missing;
 testSource({ count: Number }, { policy: { retryOnReturn: true } });
 // @ts-expect-error The network return policy takes a boolean.
 testSource({ count: Number }, { policy: { retryOnReturn: 1 } });
+
+const beat: NonNullable<Protocol<string>["heartbeat"]> = {
+  everyMs: 100,
+  immediate: true,
+  frame: () => "ping",
+};
+// @ts-expect-error The first send is selected with a boolean.
+const badBeat: typeof beat = { ...beat, immediate: 1 };
+void badBeat;

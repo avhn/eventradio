@@ -1,3 +1,5 @@
+import { thenable } from "./list.js";
+import { gateOf } from "./source.js";
 import { protocol, type Protocol } from "./protocol.js";
 import { source, type InputEvents } from "./rules.js";
 import { size } from "./time.js";
@@ -70,6 +72,22 @@ export interface Socket {
   readonly timeout: (ms: number) => Pick<Socket, "emit">;
 }
 
+/** Check replies to outgoing Socket.IO messages on the connection owner.
+ * @example
+ * const checks: SocketAcks = { heartbeat: { accept: args => args[0] === "ok" } };
+ */
+export interface SocketAcks {
+  /** Require a timely callback instead of a pong. Set protocol.heartbeat.confirms
+   * to true. An error, a rejected answer or a throw leaves the timeout in place. */
+  readonly heartbeat?: {
+    /** Check the server arguments without the transport error. Return true synchronously. */
+    readonly accept: (args: readonly unknown[]) => boolean;
+    /** Receive elapsed milliseconds from emit to callback entry after acceptance.
+     * A clock correction can make the measurement unavailable. */
+    readonly onRoundTrip?: (ms: number) => void;
+  };
+}
+
 /** Describe one namespace and how it signals a refusal.
  * @example
  * const options: SocketIOOptions = {
@@ -80,6 +98,9 @@ export interface SocketIOOptions extends Policy {
   /** Read the first argument as data by default. Supply a protocol to use other arguments,
    * route by key or send control frames. Set heartbeat.confirms to require an acknowledgement or pong. */
   readonly protocol?: SocketProtocol;
+  /** Check server callbacks on the socket owner. Without this option a pong can
+   * also confirm a heartbeat. */
+  readonly acks?: SocketAcks;
   /** Charge each incoming frame in bytes. By default the name and arguments count separately. */
   readonly bytes?: (frame: SocketFrame) => number;
   /** Classify a disconnect reason or the original connect_error. Only a refusal stops a borrowed source. */
@@ -106,13 +127,13 @@ function bytes(frame: SocketFrame) {
 }
 
 // The socket owns its timeout. Its callback must not retain a detached session.
-function confirmation(answer: Stop) {
+function confirmation(answer: (error: unknown, args: readonly unknown[]) => void) {
   const pending = {
-    answer: answer as Stop | undefined,
-    receive(this: void, error: unknown) {
+    answer: answer as typeof answer | undefined,
+    receive(this: void, error: unknown, ...args: unknown[]) {
       const accept = pending.answer;
       pending.answer = undefined;
-      if (!error) accept?.();
+      accept?.(error, args);
     },
   };
   return pending;
@@ -124,18 +145,55 @@ function connection(
   owner: Adapter["owner"],
   options: SocketIOOptions,
   state: { notified: boolean },
+  check: SocketAcks["heartbeat"],
 ) {
   const owned = owner === "owned";
   const { live, fail } = attempt;
   const { protocol: codec = direct, answerTimeoutMs = 10000, bytes: measure = bytes } = options;
-  let pending: ReturnType<typeof confirmation> | undefined;
-  function write(frame: SocketFrame, acknowledge?: Stop) {
+  let pendingBeat: ReturnType<typeof confirmation> | undefined;
+  function report(cause: unknown) {
+    gateOf(attempt).report("listener", undefined, cause);
+  }
+  // A promise cannot confirm a heartbeat. Still observe its rejection.
+  function invoke(read: () => unknown) {
+    try {
+      const result = read();
+      if (thenable(result)) Promise.resolve(result).catch(report);
+      else return result;
+    } catch (cause) {
+      report(cause);
+    }
+  }
+  function write(frame: SocketFrame, acknowledge?: () => boolean, deadline = Infinity) {
     if (!peer.connected) return fail("retry");
     if (bytes(frame) > attempt.limits.bytes) return fail("overflow");
-    if (!acknowledge || pending?.answer) peer.emit(...frame);
-    else {
-      pending = confirmation(acknowledge);
-      peer.timeout(answerTimeoutMs).emit(...frame, pending.receive);
+    if (!acknowledge || pendingBeat?.answer) peer.emit(...frame);
+    else if (!check) {
+      pendingBeat = confirmation((error) => {
+        if (!error) acknowledge();
+      });
+      peer.timeout(answerTimeoutMs).emit(...frame, pendingBeat.receive);
+    } else {
+      const { clock } = attempt;
+      const interval = input;
+      // The worker can receive the answer before the page runs its timeout.
+      const timely = () =>
+        live() && interval === input && pendingBeat === ticket && clock.now() < deadline;
+      const ticket = confirmation((error, args) => {
+        const received = clock.now();
+        if (!timely() || error != null || received >= deadline) return;
+        const accepted = invoke(() => check.accept(args));
+        if (!timely() || accepted !== true || !acknowledge()) return;
+        const ms = received - sent;
+        if (Number.isFinite(ms) && ms >= 0) invoke(() => check.onRoundTrip?.(ms));
+      });
+      pendingBeat = ticket;
+      const remaining = deadline - clock.now();
+      if (remaining <= 0) return;
+      const writer = peer.timeout(Math.ceil(remaining));
+      if (!timely()) return;
+      const sent = clock.now();
+      if (sent < deadline) writer.emit(...frame, ticket.receive);
     }
   }
   // Socket.IO drains its receive buffer before it emits connect. Arm a fresh protocol
@@ -148,7 +206,7 @@ function connection(
         if (input.receive === receive) fail(reason, cause);
       },
     };
-    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes);
+    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes, !!check);
     function receive(...frame: [name: string, ...args: unknown[]]) {
       if (input.receive !== receive) return;
       // Checking the link and measuring the frame can take time. Count the age from arrival.
@@ -180,7 +238,7 @@ function connection(
     }
   }
   function down(cause: string | Error) {
-    if (pending) pending.answer = undefined;
+    if (pendingBeat) pendingBeat.answer = undefined;
     if (!live()) return input.session.stop();
     const old = input;
     try {
@@ -206,7 +264,7 @@ function connection(
     if (owned) peer.io[method]("ping", input.session.beat);
   }
   function stop() {
-    if (pending) pending.answer = undefined;
+    if (pendingBeat) pendingBeat.answer = undefined;
     try {
       peer.offAny(input.receive);
     } finally {
@@ -256,6 +314,9 @@ export function socketIO<const E extends InputEvents>(
   events: Checked<E>,
   options: SocketIOOptions = {},
 ): Source<E> {
+  const check = options.acks?.heartbeat;
+  if (check && options.protocol?.heartbeat?.confirms !== true)
+    throw new TypeError("For acks.heartbeat, set protocol.heartbeat.confirms to true.");
   const owned = typeof endpoint === "function";
   const owner = owned ? "owned" : "borrowed";
   const create: Adapter["create"] = () => {
@@ -276,7 +337,7 @@ export function socketIO<const E extends InputEvents>(
             return;
           }
           socket = peer;
-          link = connection(peer, attempt, owner, options, state);
+          link = connection(peer, attempt, owner, options, state, check);
           link.start();
         } catch (cause) {
           fail("retry", cause);

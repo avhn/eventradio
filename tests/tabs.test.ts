@@ -1,3 +1,5 @@
+import { socketIO } from "eventradio/socket-io";
+import { Peer } from "./socket-io-peer.js";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import fc from "fast-check";
 import { input, values, runs, prototypes } from "./input/cases.js";
@@ -2766,4 +2768,55 @@ test("the tab owner applies a network return to its upstream opening", async () 
   expect(attempts).toHaveLength(3);
   live.end();
   await b.clean();
+});
+
+test("a shared heartbeat is emitted and measured only by the tab owner", async () => {
+  const b = browser();
+  const samples: number[] = [];
+  const peers: Peer[] = [];
+  function attach() {
+    b.page();
+    const feed = socketIO(
+      () => {
+        const peer = new Peer();
+        peers.push(peer);
+        return peer;
+      },
+      { count: Number },
+      {
+        protocol: {
+          read: () => undefined,
+          heartbeat: { immediate: true, everyMs: 10, confirms: true, frame: () => ["beat"] },
+        },
+        acks: {
+          heartbeat: {
+            accept: () => true,
+            onRoundTrip(ms) {
+              samples.push(ms);
+            },
+          },
+        },
+      },
+    );
+    const live = createClient({ feed: tabs(feed, { name: "live" }) }, { clock: b.time });
+    live.events.feed.count.on(() => {});
+    return live;
+  }
+  const a = attach();
+  await b.tick();
+  const other = attach();
+  await b.tick();
+  try {
+    expect(peers).toHaveLength(1);
+    peers[0]!.up();
+    await b.tick(3);
+    const ack = peers[0]!.writes[0]?.at(-1);
+    if (typeof ack !== "function") throw new Error("Missing callback");
+    Reflect.apply(ack, undefined, [null]);
+    expect(samples).toEqual([3]);
+  } finally {
+    other.end();
+    a.end();
+    await b.clean();
+  }
 });

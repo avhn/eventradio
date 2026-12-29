@@ -940,3 +940,37 @@ for (const codec of [undefined, channels]) {
     live.end();
   });
 }
+
+test("an immediate heartbeat follows early input and pending joins without waiting for answers", () => {
+  const order: string[] = [];
+  const { sockets, live, clock, log } = market({
+    protocol: {
+      waitForReady: true,
+      read: (frame) => (frame === "start" ? { type: "ready" } : { event: "trade", data: 7 }),
+      join: () => "join",
+      heartbeat: {
+        immediate: true,
+        everyMs: 10,
+        frame: () => {
+          order.push("beat");
+          return "beat";
+        },
+      },
+    },
+  });
+  live.events.feed.trade.on(() => order.push("early"));
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message("early");
+  clock.advance(40);
+  expect(socket.sent).toEqual([]);
+  socket.message("start");
+  expect(log).toEqual([7]);
+  expect(order).toEqual(["early", "beat"]);
+  expect(socket.sent).toEqual(["join", "beat"]);
+  socket.message("data");
+  clock.advance(10);
+  expect(socket.sent).toEqual(["join", "beat", "beat"]);
+  live.end();
+  expect(clock.pending()).toBe(0);
+});
