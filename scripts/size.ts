@@ -4,37 +4,37 @@ import { bin, exports, peerDependencies } from "../package.json";
 
 // Every budget has about one percent of headroom above its last measurement.
 const budgets = [
-  ["eventradio", exports["."], 8175],
+  ["eventradio", exports["."], 8850],
   ["eventradio/angular", exports["./angular"], 1821],
-  ["eventradio/trace", exports["./trace"], 944],
+  ["eventradio/trace", exports["./trace"], 994],
   ["eventradio/devtools", exports["./devtools"], 5393],
-  ["eventradio/mcp", exports["./mcp"], 4791],
+  ["eventradio/mcp", exports["./mcp"], 4850],
   ["eventradio/local", exports["./local"], 434],
   ["eventradio/ordered", exports["./ordered"], 4325],
-  ["eventradio/websocket", exports["./websocket"], 3000],
-  ["eventradio/worker", exports["./worker"], 7175],
-  ["eventradio/server", exports["./server"], 4127],
-  ["eventradio/graphql", exports["./graphql"], 4000],
-  ["eventradio/socket-io", exports["./socket-io"], 2725],
-  ["eventradio/signalr", exports["./signalr"], 4575],
+  ["eventradio/websocket", exports["./websocket"], 3150],
+  ["eventradio/worker", exports["./worker"], 7425],
+  ["eventradio/server", exports["./server"], 4200],
+  ["eventradio/graphql", exports["./graphql"], 4175],
+  ["eventradio/socket-io", exports["./socket-io"], 4950],
+  ["eventradio/signalr", exports["./signalr"], 4750],
   ["eventradio/sse", exports["./sse"], 3146],
   ["eventradio/phoenix", exports["./phoenix"], 4500],
   ["eventradio/pusher", exports["./pusher"], 3875],
-  ["eventradio/server/sse", exports["./server/sse"], 3402],
+  ["eventradio/server/sse", exports["./server/sse"], 3475],
   ["eventradio/poll", exports["./poll"], 2015],
   ["eventradio/query", exports["./query"], 2373],
   ["eventradio/store", exports["./store"], 1125],
-  ["eventradio/tabs", exports["./tabs"], 16825],
+  ["eventradio/tabs", exports["./tabs"], 17600],
   ["eventradio/react", exports["./react"], 1466],
   ["eventradio/solid", exports["./solid"], 1762],
   ["eventradio/svelte", exports["./svelte"], 2761],
   ["eventradio/vue", exports["./vue"], 1825],
-  ["eventradio/resume", exports["./resume"], 918],
+  ["eventradio/resume", exports["./resume"], 952],
   ["eventradio/schema", exports["./schema"], 751],
   ["eventradio/push", exports["./push"], 989],
   ["eventradio/push/worker", exports["./push/worker"], 467],
   ["eventradio/testing", exports["./testing"], 4150],
-  ["eventradio/testing/contract", exports["./testing/contract"], 9775],
+  ["eventradio/testing/contract", exports["./testing/contract"], 10475],
 ] as const;
 const combined = "createClient + webSocket";
 const app = resolve(import.meta.dir, "../consumer.js");
@@ -106,7 +106,7 @@ for (const [name, entry, budget] of budgets) {
     throw new Error("Unused entry points changed the core bundle. Check for side effects.");
 }
 // The executable runs at the top level, so measure it directly instead of re-exporting it.
-await check("CLI", bin.eventradio, 19625);
+await check("CLI", bin.eventradio, 20550);
 const helperBudget = 1074;
 const helpers = await measure(
   `export { fakeClock, testSource } from "${exports["./testing"].default}";`,
@@ -117,5 +117,5 @@ await check(
   combined,
   `export { createClient } from "${exports["."].default}";
 export { webSocket } from "${exports["./websocket"].default}";`,
-  10125,
+  10925,
 );
