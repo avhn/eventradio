@@ -6,7 +6,7 @@
       "name": "eventradio-example-depot-board",
       "dependencies": {
         "@tanstack/react-query": "5.108.7",
-        "eventradio": "1.0.1",
+        "eventradio": "1.1.0",
         "react": "19.3.1",
         "react-dom": "19.3.1",
       },
@@ -112,7 +112,7 @@
 
     "entities": ["entities@7.0.1", "", {}, "sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA=="],
 
-    "eventradio": ["eventradio@1.0.1", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-J/wvAyTB/4DM9OUwtRVMMHoNTtYpYOP3zkoqe97TmhoaaHk+tpNHAOwBlPPlWypn8wVo4rGo0AjjrHHVNNSImQ=="],
+    "eventradio": ["eventradio@1.1.0", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-1mT3LMAuZ76TOnATRyA06t1RuXDn8d4DcbPLaRCxq+GaNXL/Ibi31XG+51Cq0ipqVcTh6n4LLBtFYfxZzv+cGw=="],
 
     "fdir": ["fdir@6.5.0", "", { "peerDependencies": { "picomatch": "^3 || ^4" }, "optionalPeers": ["picomatch"] }, "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg=="],
 

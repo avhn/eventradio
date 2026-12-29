@@ -6,7 +6,7 @@
       "name": "tidebook",
       "dependencies": {
         "@expo/metro-runtime": "58.0.19",
-        "eventradio": "1.0.1",
+        "eventradio": "1.1.0",
         "expo": "58.1.2",
         "expo-network": "58.0.6",
         "expo-notifications": "58.1.11",
@@ -469,7 +469,7 @@
 
     "event-target-shim": ["event-target-shim@5.0.1", "", {}, "sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ=="],
 
-    "eventradio": ["eventradio@1.0.1", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-J/wvAyTB/4DM9OUwtRVMMHoNTtYpYOP3zkoqe97TmhoaaHk+tpNHAOwBlPPlWypn8wVo4rGo0AjjrHHVNNSImQ=="],
+    "eventradio": ["eventradio@1.1.0", "", { "peerDependencies": { "@angular/core": ">=17", "react": ">=18", "solid-js": "^1.0.0 || ^2.0.0", "svelte": "^4.0.0 || ^5.60.2", "vue": "^3.3.0" }, "optionalPeers": ["@angular/core", "react", "solid-js", "svelte", "vue"], "bin": { "eventradio": "dist/cli.js" } }, "sha512-1mT3LMAuZ76TOnATRyA06t1RuXDn8d4DcbPLaRCxq+GaNXL/Ibi31XG+51Cq0ipqVcTh6n4LLBtFYfxZzv+cGw=="],
 
     "expo": ["expo@58.1.2", "", { "dependencies": { "@babel/runtime": "^7.20.0", "@expo/cli": "^58.1.24", "@expo/config": "~58.0.13", "@expo/config-plugins": "~58.0.14", "@expo/devtools": "~58.0.2", "@expo/dom-webview": "~58.0.2", "@expo/fingerprint": "^0.22.0", "@expo/local-build-cache-provider": "^58.0.13", "@expo/log-box": "^58.0.16", "@expo/log-box-utils": "^58.0.2", "@expo/metro": "~58.1.0", "@expo/metro-config": "~58.0.26", "@ungap/structured-clone": "^1.3.0", "babel-preset-expo": "~58.0.29", "expo-asset": "~58.0.21", "expo-constants": "~58.0.16", "expo-file-system": "~58.0.17", "expo-font": "~58.0.12", "expo-keep-awake": "~58.0.4", "expo-modules-autolinking": "~58.1.0", "expo-modules-cli": "~0.5.0", "expo-modules-core": "~58.2.1", "pretty-format": "^29.7.0", "react-refresh": "^0.14.2", "whatwg-url-minimum": "^0.2.0" }, "peerDependencies": { "@expo/metro-runtime": "*", "react": "*", "react-dom": "*", "react-native": "*", "react-native-web": "*", "react-native-webview": "*" }, "optionalPeers": ["@expo/metro-runtime", "react-dom", "react-native-web", "react-native-webview"], "bin": { "expo": "bin/cli", "fingerprint": "bin/fingerprint", "expo-modules": "bin/modules", "expo-modules-autolinking": "bin/autolinking" } }, "sha512-zun8n8D56MR683MG+Pa79aqEXCgXBYSlnuzXQ27/plcyFXUo6zeRl8It2azjlyb3igpFBVpFTVOfFXRtI6rlHw=="],
 
