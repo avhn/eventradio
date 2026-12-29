@@ -205,6 +205,15 @@ export function upstream(spec: Definition, scope: Scope, gate: ReturnType<typeof
     { [name]: feed },
     {
       clock,
+      lifecycle({ wake }) {
+        // Only this tab's active lease can wake the upstream connection.
+        gate.network = () => {
+          if (owner) wake();
+        };
+        return () => {
+          delete gate.network;
+        };
+      },
       onError({ code, event, cause }) {
         // A terminal answer already reports through the receiving client.
         if (code === "refused" || code === "unsupported") return;

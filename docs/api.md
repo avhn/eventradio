@@ -578,6 +578,10 @@ interface Policy {
   readonly retryMinMs?: number;
   /** Stop doubling the retry delay here. The default is 30000. */
   readonly retryMaxMs?: number;
+  /** After a network return, use the first retry window once if the opening fails
+   * before readiness. Only owned sources qualify. At most one return counts per
+   * retryMaxMs. Server waits still apply. The default is false. */
+  readonly retryOnReturn?: boolean;
   /** By default each queue allows 4096 items, 256 KiB and 5000 milliseconds. Set only the
    * limits you want to change. */
   readonly limits?: Partial<Limits>;
@@ -644,7 +648,8 @@ type Lifecycle = (controls: {
   readonly pause: Stop;
   /** Lift this block and try waiting sources now, unless the client is still paused. */
   readonly resume: Stop;
-  /** On a network return, skip the current local wait without lifting a pause or a server limit. */
+  /** Call only when the network returns, not on focus. Skip the local wait without
+   * lifting a pause or a server limit. This can trigger retryOnReturn. */
   readonly wake: Stop;
 }) => Stop;
 ```

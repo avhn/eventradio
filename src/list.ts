@@ -10,7 +10,10 @@ export type Report = (
   action?: string,
 ) => void;
 
-export type Controls = Parameters<Lifecycle>[0] & { guard?: (now: number) => void };
+export type Controls = Parameters<Lifecycle>[0] & {
+  foreground?: () => void;
+  guard?: (now: number) => void;
+};
 
 export interface Run extends Scope {
   dead: boolean;
@@ -23,7 +26,7 @@ export interface Run extends Scope {
   swept: boolean;
   ticket: number;
   depth: number;
-  jobs: Set<(wake?: boolean) => void>;
+  jobs: Set<(wake?: boolean, network?: boolean) => void>;
   onError: Options["onError"];
   trace?:
     | {

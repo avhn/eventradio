@@ -673,3 +673,28 @@ test("explicit pongs do not accumulate outstanding transport acknowledgements", 
   expect(peer.writes.filter((frame) => typeof frame[1] === "function")).toHaveLength(1);
   live.end();
 });
+
+test("network returns leave borrowed reconnection to the owner", () => {
+  const peer = new Peer();
+  const feed = socketIO(peer, { count: Number }, { retryOnReturn: true });
+  let wake: () => void = () => {};
+  const time = setup();
+  const live = createClient(
+    { feed },
+    {
+      ...time,
+      lifecycle(controls) {
+        wake = controls.wake;
+        return () => {};
+      },
+    },
+  );
+  live.events.feed.count.on(() => {});
+  peer.up();
+  peer.down();
+  wake();
+  time.clock.advance(30000);
+  expect(live.status.feed.getSnapshot().phase).toBe("offline");
+  live.end();
+  expect([peer.starts, peer.closes]).toEqual([0, 0]);
+});

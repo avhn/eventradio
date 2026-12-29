@@ -65,7 +65,7 @@ function background(controls: Controls, delay?: number) {
       check();
     }
   }
-  function show(returning: boolean) {
+  function show(returning: boolean, network = false) {
     hidden = false;
     if (clock.now() >= due) {
       block();
@@ -76,7 +76,7 @@ function background(controls: Controls, delay?: number) {
     if (paused) {
       paused = false;
       resume();
-    } else if (returning) wake();
+    } else if (returning) (network ? wake : (controls.foreground ?? wake))();
   }
   if (delay)
     controls.guard = (now) => {
@@ -92,8 +92,9 @@ function attach(controls: Controls, delay?: number): Stop {
   let frozen = false,
     away = false,
     hidden = false,
-    online = false;
+    online: boolean | undefined;
   function change(event?: Event) {
+    const network = event?.type === "online" && online === false;
     switch (event?.type) {
       case "offline":
         online = false;
@@ -118,7 +119,7 @@ function attach(controls: Controls, delay?: number): Stop {
     // A cached page can thaw before it is shown, or be shown in a hidden tab.
     hidden = document.visibilityState === "hidden";
     if (hidden || frozen || away) hide(frozen || away);
-    else show(!!event);
+    else show(!!event, network);
   }
   const doc = ["visibilitychange", "freeze", "resume"];
   const win = ["pagehide", "pageshow", "online", "offline"];

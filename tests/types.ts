@@ -157,3 +157,7 @@ export function projectionOrNone(rule: Rule): Projection<unknown, unknown> | und
 // @ts-expect-error Only an input with a projection witness can cross the package boundary.
 const missing: Rule = {};
 void missing;
+
+testSource({ count: Number }, { policy: { retryOnReturn: true } });
+// @ts-expect-error The network return policy takes a boolean.
+testSource({ count: Number }, { policy: { retryOnReturn: 1 } });

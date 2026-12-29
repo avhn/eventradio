@@ -63,7 +63,12 @@ const times = {
 
 // Read known fields on the original object, including getters inherited from a class.
 export function policy(options: Policy, copy: Policy = {}) {
-  for (const key of [...Object.keys(times), "limits", "silenceMs"] as (keyof Policy)[])
+  for (const key of [
+    ...Object.keys(times),
+    "limits",
+    "silenceMs",
+    "retryOnReturn",
+  ] as (keyof Policy)[])
     if (key in options) Object.assign(copy, { [key]: options[key] });
   return copy;
 }
@@ -80,7 +85,12 @@ export function settings(name: string, options: Policy) {
   for (const option in limits) whole(name, `limits.${option}`, limits[option as keyof Limits]);
   if (values.retryMaxMs < values.retryMinMs)
     throw new RangeError(`${name}: Set retryMaxMs to at least retryMinMs.`);
-  return { ...values, limits, silenceMs: silenceMs ?? Infinity };
+  return {
+    ...values,
+    limits,
+    retryOnReturn: options.retryOnReturn === true,
+    silenceMs: silenceMs ?? Infinity,
+  };
 }
 
 export type Settings = ReturnType<typeof settings>;

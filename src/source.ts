@@ -22,6 +22,7 @@ export type Gate = Host["gate"] & {
   slots: Host["slots"];
   prepare?: Stop | undefined;
   borrow: Stop;
+  network?: Stop;
   follow?: (link: Outage) => void;
 };
 // This is where a connection held elsewhere stands while this source waits for it.
@@ -115,6 +116,8 @@ export function bind(name: string, spec: Definition, run: Run) {
     failures = 0,
     bypass = true,
     refresh = false;
+  let shortRetry = false,
+    nextReturn = -Infinity;
   let returnFailure: number | undefined;
   let localAt = -Infinity,
     serverAt = -Infinity,
@@ -184,7 +187,7 @@ export function bind(name: string, spec: Definition, run: Run) {
       const stop = clock.after(Math.max(0, due - clock.now()), () => {
         if (stop !== cancel) return;
         wakeAt = Infinity;
-        update(false, true);
+        update(false, false, true);
       });
       cancel = stop;
     }
@@ -230,6 +233,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     }
   }
   function retire(phase: Phase, reason?: Failure | "down") {
+    shortRetry = false;
     const invalid = reason === "overflow" || reason === "decode";
     const old = current,
       online = interval,
@@ -291,7 +295,8 @@ export function bind(name: string, spec: Definition, run: Run) {
     refresh = reason === "refresh";
     const credentials = refresh || reason === "now";
     failures++;
-    localAt = now + (credentials && bypass ? 0 : delay(policy, failures, clock));
+    const short = shortRetry && owned && (reason === "retry" || reason === "timeout");
+    localAt = now + (credentials && bypass ? 0 : delay(policy, short ? 1 : failures, clock));
     if (credentials) bypass = false;
     serverAt = Math.max(serverAt, now + minimum);
     retire(wanted() ? "waiting" : "idle", reason);
@@ -327,6 +332,7 @@ export function bind(name: string, spec: Definition, run: Run) {
         const online = () => next === interval && check() && next === interval;
         if (!live() || interval) next.abort();
         else {
+          shortRetry = false;
           interval = next;
           join = acquire;
           gate.buffered = explicit = probing = evidence = false;
@@ -372,6 +378,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     const delta = now - last;
     last = delta < -slack ? now : Math.max(last, now);
     if (delta < -slack) {
+      nextReturn += delta;
       localAt += delta;
       serverAt += delta;
       for (const slot of slots) slot.retry += delta;
@@ -391,7 +398,7 @@ export function bind(name: string, spec: Definition, run: Run) {
       }
     }
   }
-  function update(wake?: boolean, timed?: boolean) {
+  function update(wake?: boolean, network?: boolean, timed?: boolean) {
     if (run.dead) {
       watchers.clear();
       gate.held = undefined;
@@ -402,8 +409,26 @@ export function bind(name: string, spec: Definition, run: Run) {
     }
     if (terminal()) return;
     if (wake) trace?.("wake");
-    // A second signal for this return must not waive a failure caused by the first.
     const now = clock.now();
+    // Give one opening a short retry, never a second connector. The wake itself works
+    // as it does without the option. Do not save a chance behind a server wait.
+    if (network && policy.retryOnReturn && running()) {
+      gate.network?.();
+      const opening = current ? !interval : !gate.held && returnFailure !== now;
+      if (
+        owned &&
+        failures &&
+        opening &&
+        wanted() &&
+        !retiring &&
+        snapshot.phase !== "rebuilding" &&
+        now >= Math.max(nextReturn, serverAt)
+      ) {
+        shortRetry = true;
+        nextReturn = now + policy.retryMaxMs;
+      }
+    }
+    // A second signal for this return must not waive a failure caused by the first.
     const expedite = wake && !current && wanted() && localAt >= now && returnFailure !== now;
     if (expedite) localAt = now;
     if (retiring) {
@@ -422,6 +447,7 @@ export function bind(name: string, spec: Definition, run: Run) {
     checking = false;
     if (!running() || terminal()) return;
     if (!wanted()) {
+      shortRetry = false;
       if (!current || (!gate.closing && !wanted(true))) return retire("idle");
     } else if (!current) {
       if (!expedite && !gate.held && now >= Math.max(localAt, serverAt)) return open(now);

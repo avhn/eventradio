@@ -623,3 +623,32 @@ test("a real worker preserves server errors before decoded partial values and de
     live.end();
   }
 });
+
+test("the page applies an inherited return policy to a worker opening", () => {
+  const time = setup();
+  let peer: WorkerPeer;
+  let wake: () => void = () => {};
+  class Options {
+    get retryOnReturn() {
+      return true;
+    }
+  }
+  const feed = fromWorker(() => (peer = new WorkerPeer()).open(), { count: Number }, new Options());
+  const live = createClient(
+    { feed },
+    {
+      ...time,
+      lifecycle(controls) {
+        wake = controls.wake;
+        return () => {};
+      },
+    },
+  );
+  live.events.feed.count.on(() => {});
+  peer!.reply(["fail", "retry", null]);
+  time.clock.advance(125);
+  wake();
+  peer!.reply(["fail", "retry", null]);
+  expect(live.status.feed.getSnapshot().retryAt).toBe(250);
+  live.end();
+});

@@ -41,16 +41,16 @@ export function createClient<const M extends Readonly<Record<string, Source<Inpu
   let manual = false,
     hidden = false,
     suspending = false;
-  function update(wake?: boolean) {
-    for (const job of jobs) job(wake);
+  function update(wake?: boolean, network?: boolean) {
+    for (const job of jobs) job(wake, network);
   }
-  function reconcile(wake?: boolean) {
+  function reconcile(wake?: boolean, network?: boolean) {
     if (run.dead || suspending) return;
     const blocked = manual || hidden;
     if (blocked && run.paused && !wake) return;
     suspending = run.paused = blocked;
     run.returning = wake;
-    update(wake);
+    update(wake, network);
     run.returning = false;
     suspending = false;
     // An abort handler can lift a block. Finish detaching every source first.
@@ -67,7 +67,8 @@ export function createClient<const M extends Readonly<Record<string, Source<Inpu
       hidden = false;
       reconcile(true);
     },
-    wake: () => reconcile(true),
+    foreground: () => reconcile(true),
+    wake: () => reconcile(true, true),
   };
   let detach = options.lifecycle?.(controls);
   run.guard = controls.guard;

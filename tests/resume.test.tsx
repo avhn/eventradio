@@ -410,3 +410,75 @@ test("a failing native cleanup cannot interrupt end or run twice", () => {
   live.end();
   expect([removes, online, clock.pending()]).toEqual([1, 1, 0]);
 });
+
+test("only an observed browser network return shortens an opening failure", () => {
+  for (const hint of ["initial", "visible", "online", "hidden"]) {
+    const time = setup();
+    const wire = testSource({ count: Number }, { policy: { retryOnReturn: true } });
+    const live = createClient({ feed: wire.source }, { ...time, lifecycle: page });
+    try {
+      live.events.feed.count.on(() => {});
+      wire.at(0).fail("retry");
+      time.clock.advance(125);
+      if (hint === "visible" || hint === "hidden") visibility("hidden");
+      if (hint === "online" || hint === "hidden") window.dispatchEvent(new Event("offline"));
+      if (hint !== "visible") window.dispatchEvent(new Event("online"));
+      if (hint === "visible" || hint === "hidden") visibility("visible");
+      wire.at(1).fail("retry");
+      expect(live.status.feed.getSnapshot().retryAt).toBe(hint === "online" ? 250 : 375);
+    } finally {
+      live.end();
+    }
+  }
+});
+
+test("native active checks deadlines but only onOnline reports a network return", () => {
+  for (const network of [false, true]) {
+    const time = setup();
+    const wire = testSource({ count: Number }, { policy: { retryOnReturn: true } });
+    let active: Stop = () => {};
+    let online: Stop = () => {};
+    const lifecycle = native(
+      {
+        currentState: "active",
+        addEventListener(_, receive) {
+          active = () => receive("active");
+          return { remove() {} };
+        },
+      },
+      {
+        onOnline(wake) {
+          online = wake;
+          return () => {};
+        },
+      },
+    );
+    const live = createClient({ feed: wire.source }, { ...time, lifecycle });
+    live.events.feed.count.on(() => {});
+    wire.at(0).fail("retry");
+    time.clock.advance(125);
+    if (network) online();
+    else active();
+    wire.at(1).fail("retry");
+    expect(live.status.feed.getSnapshot().retryAt).toBe(network ? 250 : 375);
+    live.end();
+  }
+});
+
+test("a tab that returns tries at once with and without retryOnReturn", () => {
+  for (const retryOnReturn of [false, true]) {
+    for (const lifecycle of [page, page({ pauseAfterMs: 0 })]) {
+      const time = setup();
+      const wire = testSource({ count: Number }, { policy: { retryOnReturn } });
+      const live = createClient({ feed: wire.source }, { ...time, lifecycle });
+      live.events.feed.count.on(() => {});
+      wire.at(0).fail("retry");
+      visibility("hidden");
+      time.clock.advance(1);
+      visibility("visible");
+      time.clock.advance(0);
+      expect(wire.starts).toBe(2);
+      live.end();
+    }
+  }
+});

@@ -946,3 +946,29 @@ test("a fractional poll deadline expires exactly before the timer runs", async (
   expect(status().phase).toBe("waiting");
   end();
 });
+
+test("a return waits for a timed out poll to settle and never interrupts cadence", async () => {
+  const { clock, calls, controls, listen, status, end } = polling({
+    retryOnReturn: true,
+    connectTimeoutMs: 10,
+  });
+  listen();
+  await calls[0]!.reply({ failure: "retry" });
+  clock.advance(125);
+  controls.wake();
+  clock.advance(10);
+  expect(status().retryAt).toBeNull();
+  clock.advance(125);
+  expect(calls).toHaveLength(2);
+  await calls[1]!.reply({ nextMs: 1 });
+  expect(calls).toHaveLength(3);
+  await calls[2]!.reply({ nextMs: 60000 });
+  clock.advance(30000);
+  controls.wake();
+  clock.advance(29999);
+  expect(calls).toHaveLength(3);
+  clock.advance(1);
+  await calls[3]!.reply({ status: 429, retryAfter: "60", nextMs: 1 });
+  expect(status().retryAt).toBe(clock.now() + 60000);
+  end();
+});

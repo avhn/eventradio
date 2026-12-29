@@ -2726,3 +2726,44 @@ test("arbitrary tab message bodies cannot inject values or prevent takeover", as
     runs(9107),
   );
 }, 30000);
+
+test("the tab owner applies a network return to its upstream opening", async () => {
+  const b = browser();
+  b.page();
+  let wake: Stop = () => {};
+  const attempts: Attempt[] = [];
+  const feed = source(
+    {
+      owner: "owned",
+      create: () => (attempt) => ({
+        start() {
+          attempts.push(attempt);
+        },
+        stop() {},
+      }),
+    },
+    { line: String },
+    { retryOnReturn: true },
+  );
+  const live = createClient(
+    { feed: tabs(feed, { name: "news" }) },
+    {
+      clock: b.time,
+      onError() {},
+      lifecycle(controls) {
+        wake = controls.wake;
+        return () => {};
+      },
+    },
+  );
+  live.events.feed.line.on(() => {});
+  await b.tick();
+  attempts[0]!.fail("retry");
+  await b.tick(125);
+  wake();
+  attempts[1]!.fail("retry");
+  await b.tick(125);
+  expect(attempts).toHaveLength(3);
+  live.end();
+  await b.clean();
+});
