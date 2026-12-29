@@ -29,6 +29,8 @@ export interface Host {
   run: Run;
   policy: ReturnType<typeof settings>;
   gate: {
+    /** A join can expire inside its first status notification, before the adapter runs. */
+    callbackJoins?: boolean;
     /** Use the arrival of a batch, not the start of each handler. */
     received?: number;
     /** Preserve the current frame's age even when a listener receives another frame. */
@@ -55,9 +57,17 @@ export interface Host {
 }
 type Slot = ReturnType<typeof channel>;
 
+export interface LocalDelivery extends Delivery {
+  /** A checked room can expire before its join timeout when its first input ages out. */
+  readonly joinBy: number;
+  shorten(at: number): void;
+  park(reason: NonNullable<Health["joinFailure"]>): void;
+}
+
 // Built-in inputs can pass an already checked value, a deferred failure or an earlier
 // deadline. Keep these off receive, which can be passed straight to a native API.
 export interface Delivery extends Sink {
+  room?: (data: unknown, bytes: number, deadline: number) => void;
   trace?: Probe | undefined;
   deliver(
     raw: unknown,
@@ -278,6 +288,11 @@ function channel(
     if (invalid) plan?.invalid?.();
     joining = hold = Infinity;
     const erase = phase !== "waiting";
+    if (health.joinFailure) {
+      // A parked room has no coverage to lose on a later disconnect.
+      loss = false;
+      if (erase || health.joinFailure === "retryable") slot.retry = -Infinity;
+    }
     if (erase) assign(undefined);
     set(phase, erase ? "unknown" : loss ? "stale" : health.freshness, loss);
     drop();
@@ -467,8 +482,23 @@ function channel(
       if (pending) pending.push(announce);
       else announce();
     }
-    const sink: Delivery = {
+    const sink: LocalDelivery = {
       id: ++run.ticket,
+      joinBy: joining,
+      shorten(at) {
+        if (lease === current && joining !== Infinity && at < joining) {
+          joining = at;
+          host.schedule();
+        }
+      },
+      park(reason) {
+        if (lease !== current) return;
+        const finish = retire("waiting", reason === "retryable", true);
+        health = { ...health, joinFailure: reason };
+        slot.retry = Infinity;
+        finish();
+        host.schedule();
+      },
       trace,
       event,
       ...(key !== undefined && { key }),
@@ -523,6 +553,7 @@ function channel(
         if (live()) fault("refused", cause);
       },
     };
+    if (host.gate.callbackJoins) sink.timeout = () => sink.park("retryable");
     membership = sink;
     set("joining");
     trace?.("join");
@@ -600,7 +631,9 @@ function channel(
           const old = work;
           work = undefined;
           hold =
-            !membership?.finishing && host.connected() ? clock.now() + policy.keepMs : -Infinity;
+            !health.joinFailure && !membership?.room && !membership?.finishing && host.connected()
+              ? clock.now() + policy.keepMs
+              : -Infinity;
           const joined = membership;
           joined?.demand?.(false);
           const discarded = old?.stop();

@@ -64,3 +64,33 @@ socketIO(
 // @ts-expect-error Only synchronous checks can confirm a heartbeat.
 const invalid: SocketAcks = { heartbeat: { accept: () => Promise.resolve(true) } };
 void invalid;
+
+const roomAnswers: SocketAcks = {
+  room: ({ key }) =>
+    key === undefined
+      ? undefined
+      : {
+          join: ["enter", key],
+          leave: ["exit", key],
+          classifyJoin: (args) => (args[0] === true ? "joined" : "denied"),
+          acceptLeave: (args) => args[0] === true,
+          limits: { count: 4 },
+        },
+};
+const checked = socketIO(() => typed, { quote: keyed(Number) }, { acks: roomAnswers });
+const health = createClient({ checked }).events.checked.quote("X").status.getSnapshot();
+const failure: "retryable" | "denied" | undefined = health.joinFailure;
+void failure;
+const asyncRoom: SocketAcks = {
+  // @ts-expect-error A join answer cannot be asynchronous.
+  room: () => ({
+    join: ["join"],
+    leave: ["leave"],
+    classifyJoin: () => Promise.resolve("joined"),
+    acceptLeave: () => true,
+  }),
+};
+void asyncRoom;
+// @ts-expect-error A room cannot omit cleanup.
+const incomplete: SocketAcks = { room: () => ({ join: ["join"], classifyJoin: () => "joined" }) };
+void incomplete;

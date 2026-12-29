@@ -395,6 +395,7 @@ export function host(
   shared?: Shared,
 ): Stop {
   const spec = source as Definition;
+  if (spec.localOnly) throw new TypeError(spec.localOnly);
   const { clock } = scope;
   const controller = new AbortController();
   const leases = new Map<number, Lease>();

@@ -115,6 +115,9 @@ export interface Health {
   /** Count breaks in coverage, not missing messages. A break means the channel may have
    * missed an update, even if the connection stayed open. */
   readonly losses: number;
+  /** A checked room join failed. Release the last listener and subscribe again.
+   * A new connection also retries a retryable failure, but not a denial. */
+  readonly joinFailure?: "retryable" | "denied";
 }
 
 /** Listen for changes or read the state they produce. Treat both as immutable.

@@ -1,0 +1,596 @@
+import { expect, test } from "bun:test";
+import { createClient, keyed, latest, type Limits, type Stop, type TraceEntry } from "eventradio";
+import { socketIO, type SocketAcks } from "eventradio/socket-io";
+import { faults, record } from "eventradio/testing";
+import { tabs } from "eventradio/tabs";
+import { serveWorker } from "eventradio/worker";
+import { setup } from "./helper.js";
+import { Peer } from "./socket-io-peer.js";
+
+type Room = NonNullable<ReturnType<NonNullable<SocketAcks["room"]>>>;
+const select: NonNullable<SocketAcks["room"]> = ({ event, key }) =>
+  event !== "line"
+    ? undefined
+    : {
+        join: ["enter", key],
+        leave: ["exit", key],
+        classifyJoin: ([value]) =>
+          value === "yes" ? "joined" : value === "no" ? "denied" : "retryable",
+        acceptLeave: ([value]) => value === true,
+      };
+function writes(peer: Peer, name = "enter", key = "secret-a") {
+  return peer.writes.filter((frame) => frame[0] === name && frame[1] === key);
+}
+function reply(peer: Peer, name = "enter", key = "secret-a", index = 0) {
+  const answer = writes(peer, name, key)[index]?.at(-1);
+  if (typeof answer !== "function") throw new Error("Missing room callback");
+  return (...args: unknown[]) => {
+    Reflect.apply(answer, undefined, args);
+  };
+}
+function desk(extra: Partial<Room> = {}, sourceLimits?: Partial<Limits>, first = new Peer()) {
+  const time = setup();
+  const peers: Peer[] = [];
+  const traces: TraceEntry[] = [];
+  const decoded: unknown[] = [];
+  const feed = socketIO(
+    () => {
+      const peer = peers.length ? new Peer() : first;
+      peers.push(peer);
+      return peer;
+    },
+    {
+      line: keyed(
+        latest((raw) => {
+          decoded.push(raw);
+          return Number(raw);
+        }),
+      ),
+      queue: Number,
+    },
+    {
+      bytes: ([, , data]) => (typeof data === "string" ? data.length : 1),
+      joinTimeoutMs: 20,
+      answerTimeoutMs: 5,
+      stableMs: 10,
+      keepMs: 0,
+      ...(sourceLimits && { limits: sourceLimits }),
+      protocol: {
+        read: ([name, key, data]) =>
+          name === "ok"
+            ? { type: "joined", event: "line", key: String(key) }
+            : name === "queue"
+              ? { event: name, data: key }
+              : { event: "line", key: String(key), data },
+      },
+      acks: {
+        room(route) {
+          const spec = select(route);
+          return spec && (route.key === "b" ? spec : { ...spec, ...extra });
+        },
+      },
+    },
+  );
+  const live = createClient(
+    { feed },
+    {
+      ...time,
+      trace(entry) {
+        traces.push(entry);
+      },
+    },
+  );
+  const { line, queue } = live.events.feed;
+  const a = line("secret-a"),
+    b = line("b");
+  const seen: number[] = [],
+    other: number[] = [],
+    tasks: number[] = [];
+  queue.on((n) => tasks.push(n));
+  b.on((n) => other.push(n));
+  const watch = a.status.subscribe(() => {});
+  const listen = () => a.on((n) => seen.push(n));
+  const stop = listen();
+  const peer = peers[0]!;
+  peer.up();
+  reply(peer, "enter", "b")(null, "yes");
+  const status = live.status.feed.getSnapshot;
+  const health = a.status.getSnapshot;
+  function isolated() {
+    peer.incoming("line", "b", 9);
+    peer.incoming("queue", 11);
+    expect(other).toEqual([9]);
+    expect(tasks).toEqual([11]);
+    expect(status()).toEqual({ phase: "open", ready: 1, failures: 0, retryAt: null });
+    for (const channel of [b, queue])
+      expect(channel.status.getSnapshot()).toMatchObject({ phase: "active", losses: 0 });
+    expect(peers).toHaveLength(1);
+  }
+  function end() {
+    watch();
+    live.end();
+    expect(time.clock.pending()).toBe(0);
+  }
+  return {
+    ...time,
+    peer,
+    peers,
+    live,
+    a,
+    b,
+    queue,
+    seen,
+    other,
+    tasks,
+    health,
+    status,
+    stop,
+    listen,
+    end,
+    isolated,
+    decoded,
+    traces,
+  };
+}
+
+test("join holds raw data in order, ignores in-band answers and drains through reentry", () => {
+  const { peer, a, health, decoded, seen, isolated, end } = desk();
+  const ack = reply(peer);
+  peer.incoming("line", "secret-a", 1);
+  peer.incoming("ok", "secret-a");
+  peer.incoming("line", "secret-a", 2);
+  expect(decoded).toEqual([]);
+  expect(health().phase).toBe("joining");
+  a.on((n) => {
+    if (n === 1) peer.incoming("line", "secret-a", 3);
+    throw new Error("listener");
+  });
+  ack(null, "yes");
+  ack(null, "no");
+  expect(seen).toEqual([1, 2, 3]);
+  expect(decoded).toEqual([1, 2, 3]);
+  expect(health().phase).toBe("active");
+  isolated();
+  end();
+});
+
+for (const kind of [
+  "timeout",
+  "error",
+  "bad",
+  "denied",
+  "count",
+  "bytes",
+  "age",
+  "sleep",
+  "throw",
+  "promise",
+  "source count",
+  "invalid frame",
+]) {
+  test(`room ${kind} parks without losses on its neighbours`, async () => {
+    const extra: Partial<Room> =
+      kind === "throw"
+        ? {
+            classifyJoin() {
+              throw new Error("private answer");
+            },
+          }
+        : kind === "promise"
+          ? { classifyJoin: () => Promise.reject(new Error("private answer")) as never }
+          : kind === "invalid frame"
+            ? { leave: ["disconnect"] }
+            : {
+                limits: {
+                  count: kind === "source count" ? 10 : kind === "bytes" ? 3 : 1,
+                  bytes: 100,
+                  ageMs: kind === "age" ? 10 : 100,
+                },
+              };
+    const { peer, health, clock, seen, isolated, end, errors, traces, live } = desk(
+      extra,
+      kind === "source count" ? { count: 2 } : undefined,
+    );
+    const ack = kind === "invalid frame" ? undefined : reply(peer);
+    peer.incoming("line", "secret-a", 1);
+    if (kind === "count" || kind === "source count") {
+      peer.incoming("line", "secret-a", 2);
+      if (kind === "source count") peer.incoming("line", "secret-a", 3);
+    } else if (kind === "bytes") peer.incoming("line", "secret-a", "private message".repeat(20));
+    else if (kind === "timeout") clock.advance(20);
+    else if (kind === "sleep") {
+      clock.jump(20);
+      ack?.(null, "yes");
+    } else if (kind === "age") {
+      clock.jump(10);
+      live.resume();
+    } else
+      ack?.(
+        kind === "error" ? new Error("private answer") : null,
+        kind === "denied" ? "no" : "private answer",
+      );
+    await Promise.resolve();
+    ack?.(null, "yes");
+    expect(health()).toMatchObject({
+      phase: "waiting",
+      joinFailure: kind === "denied" ? "denied" : "retryable",
+      losses: kind === "denied" ? 0 : 1,
+    });
+    clock.advance(10000);
+    expect(writes(peer)).toHaveLength(kind === "invalid frame" ? 0 : 1);
+    expect(seen).toEqual([]);
+    if (kind === "throw" || kind === "promise")
+      expect(errors.map((p) => p.code)).toContain("listener");
+    expect(errors.every((problem) => problem.cause === undefined)).toBe(true);
+    expect(JSON.stringify([errors, traces, health()])).not.toMatch(/private|secret-a/);
+    isolated();
+    end();
+  });
+}
+
+test("a new opening waits for cleanup, ignores late answers and clears failure", () => {
+  const { stop, listen, peer, health, seen, isolated, end } = desk();
+  const old = reply(peer);
+  stop();
+  const leave = reply(peer, "exit");
+  listen();
+  expect(writes(peer)).toHaveLength(1);
+  peer.incoming("line", "secret-a", 0);
+  leave(null, true);
+  old(null, "yes");
+  leave(null, true);
+  peer.incoming("line", "secret-a", 1);
+  expect(seen).toEqual([]);
+  reply(peer, "enter", "secret-a", 1)(null, "yes");
+  expect(seen).toEqual([1]);
+  expect(health().joinFailure).toBeUndefined();
+  isolated();
+  end();
+});
+
+test("only one cleanup retry, no join on an uncertain leave", () => {
+  const { peer, stop, listen, clock, health, isolated, end } = desk();
+  reply(peer)(null, "yes");
+  stop();
+  listen();
+  const old = reply(peer, "exit");
+  clock.advance(5);
+  expect(writes(peer, "exit")).toHaveLength(2);
+  old(null, true);
+  reply(peer, "exit", "secret-a", 1)(null, false);
+  expect(health().joinFailure).toBe("retryable");
+  clock.advance(100);
+  expect(writes(peer, "exit")).toHaveLength(2);
+  expect(writes(peer)).toHaveLength(1);
+  isolated();
+  end();
+});
+
+for (const denied of [true, false])
+  test(`a reconnect respects denial ${denied} and a status watcher is not demand`, () => {
+    const { peer, peers, clock, health, stop, listen, status, end } = desk();
+    reply(peer)(null, denied ? "no" : "bad");
+    peer.down();
+    clock.advance(125);
+    const next = peers[1]!;
+    next.up();
+    expect(writes(next)).toHaveLength(denied ? 0 : 1);
+    if (denied) {
+      expect(health().joinFailure).toBe("denied");
+      stop();
+      listen();
+    }
+    expect(health().joinFailure).toBeUndefined();
+    reply(next)(null, "no");
+    reply(next, "enter", "b")(null, "yes");
+    next.incoming("queue", 1);
+    clock.advance(10);
+    expect(status().failures).toBe(0);
+    end();
+  });
+
+test("room mode refuses borrowed, shared and worker hosts before opening", () => {
+  const peer = new Peer();
+  let calls = 0;
+  const options = { acks: { room: select } };
+  expect(() => socketIO(peer, { line: Number }, options)).toThrow(/acks.room/);
+  const feed = socketIO(
+    () => {
+      calls++;
+      return peer;
+    },
+    { line: Number },
+    options,
+  );
+  expect(() => tabs(feed, { name: "rooms" })).toThrow(/acks.room/);
+  expect(() => serveWorker({ feed })).toThrow(/acks.room/);
+  expect(calls).toBe(0);
+});
+
+test("a listener can replace a room while draining without forwarding the tail", () => {
+  const { peer, a, stop, listen, seen, isolated, end } = desk();
+  const detach = a.on(() => {
+    stop();
+    detach();
+    listen();
+  });
+  peer.incoming("line", "secret-a", 1);
+  peer.incoming("line", "secret-a", 2);
+  reply(peer)(null, "yes");
+  expect(seen).toEqual([1]);
+  reply(peer, "exit")(null, true);
+  reply(peer, "enter", "secret-a", 1)(null, "yes");
+  peer.incoming("line", "secret-a", 3);
+  expect(seen).toEqual([1, 3]);
+  isolated();
+  end();
+});
+
+test("A, B, A changes inside emit retire old callbacks before the new join", () => {
+  let change: Stop = () => {};
+  class Reentrant extends Peer {
+    override emit(name: string, ...args: unknown[]) {
+      super.emit(name, ...args);
+      if (name === "enter" && args[0] === "secret-a" && writes(this).length === 2) change();
+      return this;
+    }
+  }
+  const { peer, stop, listen, health, isolated, end } = desk({}, undefined, new Reentrant());
+  stop();
+  const release = listen();
+  change = () => {
+    release();
+    listen();
+  };
+  reply(peer, "exit")(null, true);
+  expect(writes(peer, "exit")).toHaveLength(2);
+  const old = reply(peer, "enter", "secret-a", 1);
+  reply(peer, "exit", "secret-a", 1)(null, true);
+  old(null, "no");
+  expect(health().phase).toBe("joining");
+  reply(peer, "enter", "secret-a", 2)(null, "yes");
+  expect(health().phase).toBe("active");
+  isolated();
+  end();
+});
+
+test("no leave for an opening released behind an old leave", () => {
+  const { peer, stop, listen, isolated, end } = desk();
+  stop();
+  listen()();
+  reply(peer, "exit")(null, true);
+  expect(writes(peer, "exit")).toHaveLength(1);
+  expect(writes(peer)).toHaveLength(1);
+  isolated();
+  end();
+});
+
+test("the join budget includes a pending leave and its single cleanup retry", () => {
+  const { peer, stop, listen, clock, health, isolated, end } = desk();
+  stop();
+  listen();
+  clock.jump(19);
+  reply(peer, "exit")(null, true);
+  clock.jump(1);
+  reply(peer, "exit", "secret-a", 1)(null, true);
+  expect(health().joinFailure).toBe("retryable");
+  expect(writes(peer)).toHaveLength(1);
+  isolated();
+  end();
+});
+
+test("a listener cannot make a held tail outlive its age while draining", () => {
+  const { peer, a, clock, seen, health, isolated, end } = desk({ limits: { ageMs: 5 } });
+  a.on(() => clock.jump(5));
+  peer.incoming("line", "secret-a", 1);
+  peer.incoming("line", "secret-a", 2);
+  reply(peer)(null, "yes");
+  expect(seen).toEqual([1]);
+  expect(health().joinFailure).toBe("retryable");
+  isolated();
+  end();
+});
+
+for (const kind of ["slow join", "slow leave", "throw leave", "async leave", "invalid limits"]) {
+  test(`${kind} cannot activate a room or disturb another`, async () => {
+    const { clock, peer, stop, listen, health, isolated, end, errors } = desk({
+      ...(kind === "invalid limits" ? { limits: { ageMs: 0 } } : {}),
+      classifyJoin() {
+        if (kind === "slow join") clock.jump(20);
+        return "joined";
+      },
+      acceptLeave() {
+        if (kind === "throw leave") throw new Error("private answer");
+        if (kind === "async leave") return Promise.reject(new Error("private answer")) as never;
+        clock.jump(5);
+        return true;
+      },
+    });
+    if (kind !== "invalid limits") reply(peer)(null);
+    if (kind.includes("leave")) {
+      stop();
+      listen();
+      reply(peer, "exit")(null, true);
+      reply(peer, "exit", "secret-a", 1)(null, true);
+      await Promise.resolve();
+      expect(writes(peer)).toHaveLength(1);
+      if (kind !== "slow leave")
+        expect(errors.map((p) => p.code)).toEqual(["listener", "listener"]);
+    }
+    expect(health().joinFailure).toBe("retryable");
+    isolated();
+    end();
+  });
+}
+
+test("a live heartbeat cannot acknowledge a room or consume its answer", () => {
+  const time = setup();
+  const peer = new Peer();
+  const samples: number[] = [];
+  const feed = socketIO(
+    () => peer,
+    { line: keyed(Number) },
+    {
+      protocol: {
+        read: ([event, key, data]) => ({ event, key: String(key), data }),
+        heartbeat: { immediate: true, confirms: true, everyMs: 10, frame: () => ["beat"] },
+      },
+      acks: {
+        room: select,
+        heartbeat: { accept: () => true, onRoundTrip: (ms) => samples.push(ms) },
+      },
+    },
+  );
+  const live = createClient({ feed }, time);
+  const a = live.events.feed.line("secret-a");
+  a.on(() => {});
+  peer.up();
+  const answer = peer.writes.find((frame) => frame[0] === "beat")?.at(-1);
+  if (typeof answer !== "function") throw new Error("Missing heartbeat");
+  Reflect.apply(answer, undefined, [null]);
+  expect(a.status.getSnapshot().phase).toBe("joining");
+  reply(peer)(null, "yes");
+  expect(a.status.getSnapshot().phase).toBe("active");
+  expect(samples).toEqual([0]);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
+test("a frame that makes the socket ready predates the request, even its last packet", () => {
+  const peer = new Peer();
+  const time = setup();
+  const feed = socketIO(
+    () => peer,
+    { line: keyed(Number) },
+    {
+      protocol: {
+        waitForReady: true,
+        read: ([name, , data]) =>
+          name === "start"
+            ? [{ type: "ready" }, { event: "line", key: "secret-a", data }]
+            : { event: "line", key: "secret-a", data },
+      },
+      acks: { room: select },
+    },
+  );
+  const live = createClient({ feed }, time);
+  const seen: number[] = [];
+  live.events.feed.line("secret-a").on((n) => seen.push(n));
+  peer.up();
+  peer.incoming("early", null, 0);
+  peer.incoming("start", null, 1);
+  peer.incoming("later", null, 2);
+  reply(peer)(null, "yes");
+  expect(seen).toEqual([2]);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
+test("a saturated cleanup budget never evicts an uncertain room", () => {
+  const { peer, stop, live, listen, isolated, end } = desk({}, { count: 2 });
+  stop();
+  const c = live.events.feed.line("c");
+  const off = c.on(() => {});
+  expect(c.status.getSnapshot().joinFailure).toBe("retryable");
+  expect(writes(peer, "enter", "c")).toHaveLength(0);
+  listen();
+  expect(writes(peer)).toHaveLength(1);
+  reply(peer, "exit")(null, true);
+  expect(writes(peer)).toHaveLength(2);
+  off();
+  isolated();
+  end();
+});
+
+test("expiry inside the joining notification never rebuilds a neighbouring channel", () => {
+  const { live, clock, isolated, end } = desk();
+  const c = live.events.feed.line("c");
+  c.status.subscribe(() => {
+    if (c.status.getSnapshot().phase === "joining") clock.jump(20);
+  });
+  c.on(() => {});
+  expect(c.status.getSnapshot().joinFailure).toBe("retryable");
+  isolated();
+  end();
+});
+
+test("a selected room cannot spend a legacy join's pending request budget", () => {
+  const time = setup();
+  const peer = new Peer();
+  const feed = socketIO(
+    () => peer,
+    { line: keyed(Number), queue: Number },
+    {
+      limits: { count: 1 },
+      protocol: {
+        waitForReady: true,
+        join: () => ["listen"],
+        read: ([name]) => (name === "start" ? { type: "ready" } : { event: "queue", data: 8 }),
+      },
+      acks: { room: select },
+    },
+  );
+  const live = createClient({ feed }, time);
+  const seen: number[] = [];
+  live.events.feed.line("secret-a").on(() => {});
+  live.events.feed.queue.on((n) => seen.push(n));
+  peer.up();
+  peer.incoming("early");
+  peer.incoming("start");
+  expect(live.status.feed.getSnapshot().phase).toBe("open");
+  expect(seen).toEqual([8]);
+  expect(peer.writes.map((frame) => frame[0])).toEqual(["enter", "listen"]);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
+test("recording and faults see only data from an accepted opening", () => {
+  const peer = new Peer();
+  const time = setup();
+  const feed = socketIO(
+    () => peer,
+    { line: keyed(Number), queue: Number },
+    {
+      protocol: { read: ([event, key, data]) => ({ event, key: String(key), data }) },
+      acks: { room: select },
+    },
+  );
+  const tape = record(feed, { redact: ({ event, data }) => ({ event, data }) });
+  const wire = faults(tape.source, { seed: 1, drop: 0 });
+  const live = createClient({ feed: wire.source }, time);
+  live.events.feed.queue.on(() => {});
+  const a = live.events.feed.line("secret-a");
+  const seen: number[] = [];
+  const stop = a.on((n) => seen.push(n));
+  peer.up();
+  peer.incoming("line", "secret-a", 1);
+  reply(peer)(null, "no");
+  stop();
+  a.on((n) => seen.push(n));
+  reply(peer, "exit")(null, true);
+  peer.incoming("line", "secret-a", 2);
+  expect(tape.read().rows).toEqual([]);
+  reply(peer, "enter", "secret-a", 1)(null, "yes");
+  expect(seen).toEqual([2]);
+  expect(tape.read().rows).toEqual([{ event: "line", data: 2, ms: 0 }]);
+  live.end();
+  expect(time.clock.pending()).toBe(0);
+});
+
+test("a callback during the write activates only the selected route", () => {
+  class Immediate extends Peer {
+    override emit(name: string, ...args: unknown[]) {
+      super.emit(name, ...args);
+      if (name === "enter" && args[0] === "secret-a") {
+        this.incoming("line", "secret-a", 1);
+        reply(this)(null, "yes");
+        this.incoming("line", "secret-a", 2);
+      }
+      return this;
+    }
+  }
+  const { seen, isolated, end } = desk({}, undefined, new Immediate());
+  expect(seen).toEqual([1, 2]);
+  isolated();
+  end();
+});

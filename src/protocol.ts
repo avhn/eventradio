@@ -1,5 +1,5 @@
 import type { Gate } from "./source.js";
-import type { Delivery } from "./channel.js";
+import type { Delivery, LocalDelivery } from "./channel.js";
 import { keysFor, noop, type Probe } from "./list.js";
 import { buffer, positive, size } from "./time.js";
 import type { Adapter, Attempt, Decision, Online, Route, Sink, Stop } from "./types.js";
@@ -107,6 +107,7 @@ export function protocol<F>(
   owner: Adapter["owner"] = "owned",
   writeSize: (frame: F) => number = size,
   callbackOnly = false,
+  room?: (member: LocalDelivery, route: Route) => Stop | undefined,
 ) {
   const { live, fail, limits, clock, gate } = attempt as Attempt & { gate: Gate };
   const routes = new Map<string, Map<string | undefined, Sink>>();
@@ -120,6 +121,7 @@ export function protocol<F>(
     stopped = false;
   let incoming = 0,
     outgoing = 0,
+    queuedRooms = 0,
     due = Infinity,
     newest = 0;
   let cancel: Stop | undefined, answer: Stop | undefined;
@@ -145,17 +147,26 @@ export function protocol<F>(
     }
   }
   function join(sink: Sink): Stop {
-    const member = sink as Delivery;
+    const member = sink as LocalDelivery;
     const { id, event, key } = sink;
     const route = key === undefined ? { id, event } : { id, event, key };
     // A failure building the request leaves no uncertain membership on the server.
     member.preparing = true;
-    const frame = codec.join?.(route);
+    const selected = room?.(member, route);
+    const frame = selected ? undefined : codec.join?.(route);
     if (!active() || sink.signal.aborted) return noop;
     const keys = keysFor(routes, event);
     keys.set(key, sink);
     newest = Math.max(newest, id);
-    if (frame === undefined) sink.joined();
+    if (selected) {
+      if (!early.length) selected();
+      // Room pressure must not turn the next ordinary request into a link failure.
+      else if (queuedRooms >= limits.count) member.park("retryable");
+      else {
+        queuedRooms++;
+        pending.push(selected);
+      }
+    } else if (frame === undefined) sink.joined();
     else {
       const ask = () => {
         if (!member.needed(!codec.confirms)) return;
@@ -165,7 +176,10 @@ export function protocol<F>(
         if (!codec.confirms) sink.joined();
       };
       if (!early.length) ask();
-      else if (pending.length >= limits.count || (outgoing += writeSize(frame)) > limits.bytes)
+      else if (
+        pending.length - queuedRooms >= limits.count ||
+        (outgoing += writeSize(frame)) > limits.bytes
+      )
         overflow();
       else pending.push(ask);
     }
@@ -280,6 +294,11 @@ export function protocol<F>(
       }
       const sink = routes.get(packet.event)?.get(packet.key);
       if (!sink || sink.id > ceiling) return interval?.beat();
+      const hold = (sink as Delivery).room;
+      if (hold) {
+        if (!buffered) hold(packet.data, bytes, deadline);
+        return;
+      }
       if (buffered && !codec.confirms) sink.joined();
       (sink as Delivery).deliver(
         packet.data,

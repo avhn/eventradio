@@ -170,7 +170,13 @@ export function bind(name: string, spec: Definition, run: Run) {
       let settled = failures && evidence && interval && stable === Infinity;
       for (const slot of slots) {
         due = Math.min(due, slot.due(!!join && rebuildAt === Infinity));
-        if (settled && slot.wants() && slot.health().phase !== "active") settled = false;
+        if (
+          settled &&
+          slot.wants() &&
+          !slot.health().joinFailure &&
+          slot.health().phase !== "active"
+        )
+          settled = false;
       }
       if (settled) {
         failures = 0;

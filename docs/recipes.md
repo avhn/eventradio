@@ -970,6 +970,56 @@ export function checkedFeed(socket: Socket, onRoundTrip: (ms: number) => void) {
 }
 ```
 
+## Confirming a room with a callback
+
+Use an owned Socket.IO factory with a fresh socket and a dedicated Manager. Do not use a borrowed socket, shared tabs or a worker. The server calls `ack("ok")` after entering or leaving a room. A queue update has no room. Returning `undefined` from `room` keeps the ordinary protocol for that event.
+
+The source drops room data from before the request. It holds later messages until the join succeeds. The smaller of the room and source limits applies. The source reserves space for cleanup before sending each join. The reservations share `maxKeys` and the source count and byte limits. A full budget blocks a new room, not an existing one.
+
+Read `line(key).status.getSnapshot().joinFailure` while the channel is waiting. A `retryable` room can join on the next connection. A `denied` room cannot. For either failure, release the last event or value listener and listen again to open a new subscription. Watching status does not keep the room open. A new opening waits for the previous leave and can retry that cleanup once. The wait counts against `joinTimeoutMs`. Each leave uses `answerTimeoutMs`.
+
+[examples/recipes/socket-rooms.ts](https://github.com/avhn/eventradio/blob/main/examples/recipes/socket-rooms.ts)
+
+```ts
+import { keyed } from "eventradio";
+import { socketIO, type Socket } from "eventradio/socket-io";
+
+/** Keep the queue live even if the server refuses one room.
+ * @example
+ * declare const open: () => Socket;
+ * const feed = roomFeed(open);
+ */
+export function roomFeed(open: () => Socket) {
+  return socketIO(
+    open,
+    { queue: Number, line: keyed(String) },
+    {
+      keepMs: 0,
+      protocol: {
+        read: ([name, first, text]) => {
+          if (name === "queue") return { event: name, data: first };
+          if (name === "line" && typeof first === "string" && typeof text === "string")
+            return { event: name, key: first, data: text };
+        },
+      },
+      acks: {
+        room({ event, key }) {
+          if (event !== "line") return;
+          return {
+            join: ["enter", key],
+            leave: ["exit", key],
+            classifyJoin: ([result]) =>
+              result === "ok" ? "joined" : result === "denied" ? "denied" : "retryable",
+            acceptLeave: ([result]) => result === "ok",
+            limits: { count: 32, bytes: 16384, ageMs: 3000 },
+          };
+        },
+      },
+    },
+  );
+}
+```
+
 ## A Socket.IO session
 
 The chat server reports the same codes in `connect_error.data` during login and in a `session.error` event before closing. Read a token on each attempt. Only `session.ready` releases the lines that arrived early. A server disconnect without an error code leads to an ordinary retry.

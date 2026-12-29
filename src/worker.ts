@@ -204,6 +204,10 @@ export function serveWorker(
     Record<string, Source<Events> | ((token: () => Promise<string>) => Source<Events>)>
   >,
 ): Stop {
+  for (const entry of Object.values(Object.getOwnPropertyDescriptors(sources))) {
+    const reason = (entry.value as Definition | undefined)?.localOnly;
+    if (reason) throw new TypeError(reason);
+  }
   const controller = new AbortController();
   const scope = { clock: defaults, signal: controller.signal };
   let receive: ((message: unknown) => void) | undefined;
@@ -248,6 +252,11 @@ export function serveWorker(
     try {
       const entry = sources[name]!;
       const source = typeof entry === "function" ? entry(token) : entry;
+      const reason = (source as Definition).localOnly;
+      if (reason) {
+        post(["fail", "unsupported", reason]);
+        return stop();
+      }
       if ((source as Definition)["eventradio.v1.adapter"].owner === "borrowed") post("borrowed");
       const decode = data[2] ? decoder(source["eventradio.v1.source"]) : undefined;
       if (decode) port.send = (reply) => post(reply, true);

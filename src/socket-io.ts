@@ -1,15 +1,18 @@
-import { thenable } from "./list.js";
+import { noop, thenable } from "./list.js";
+import type { LocalDelivery } from "./channel.js";
 import { gateOf } from "./source.js";
 import { protocol, type Protocol } from "./protocol.js";
 import { source, type InputEvents } from "./rules.js";
-import { size } from "./time.js";
+import { bounded, positive, size } from "./time.js";
 import type {
   Adapter,
   Attempt,
   Checked,
   CredentialRequest,
   Decision,
+  Limits,
   Policy,
+  Route,
   Source,
   Stop,
 } from "./types.js";
@@ -77,6 +80,22 @@ export interface Socket {
  * const checks: SocketAcks = { heartbeat: { accept: args => args[0] === "ok" } };
  */
 export interface SocketAcks {
+  /** Select a room on an owned socket. Return undefined for ordinary routes.
+   * Do not share this source across tabs or run it in a worker. */
+  readonly room?: (route: Route) =>
+    | undefined
+    | {
+        /** Send this frame to join. The library appends the callback. */
+        readonly join: SocketFrame;
+        /** Confirm cleanup before another opening of this event and key. */
+        readonly leave: SocketFrame;
+        /** Check the server arguments synchronously. Only joined releases held input. */
+        readonly classifyJoin: (args: readonly unknown[]) => "joined" | "retryable" | "denied";
+        /** Only a timely true permits reuse. A new opening can retry cleanup once. */
+        readonly acceptLeave: (args: readonly unknown[]) => boolean;
+        /** Tighten the source limits for messages held before confirmation. */
+        readonly limits?: Partial<Limits>;
+      };
   /** Require a timely callback instead of a pong. Set protocol.heartbeat.confirms
    * to true. An error, a rejected answer or a throw leaves the timeout in place. */
   readonly heartbeat?: {
@@ -146,6 +165,7 @@ function connection(
   options: SocketIOOptions,
   state: { notified: boolean },
   check: SocketAcks["heartbeat"],
+  select: SocketAcks["room"],
 ) {
   const owned = owner === "owned";
   const { live, fail } = attempt;
@@ -155,13 +175,13 @@ function connection(
     gateOf(attempt).report("listener", undefined, cause);
   }
   // A promise cannot confirm a heartbeat. Still observe its rejection.
-  function invoke(read: () => unknown) {
+  function invoke<T>(read: () => T, reject = report): T | undefined {
     try {
       const result = read();
-      if (thenable(result)) Promise.resolve(result).catch(report);
+      if (thenable(result)) Promise.resolve(result).catch(reject);
       else return result;
     } catch (cause) {
-      report(cause);
+      reject(cause);
     }
   }
   function write(frame: SocketFrame, acknowledge?: () => boolean, deadline = Infinity) {
@@ -206,10 +226,26 @@ function connection(
         if (input.receive === receive) fail(reason, cause);
       },
     };
-    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes, !!check);
+    // A frame can both announce readiness and carry data. Even its last
+    // packet arrived before any request made while processing that frame.
+    let latest = 0,
+      arrival = { id: 0, at: 0 };
+    const room =
+      select &&
+      checkedRooms(
+        peer,
+        attempt,
+        select,
+        options,
+        (read) => invoke(read, () => report(undefined)),
+        () => latest,
+        () => arrival,
+      );
+    const session = protocol(current, codec, write, answerTimeoutMs, owner, bytes, !!check, room);
     function receive(...frame: [name: string, ...args: unknown[]]) {
       if (input.receive !== receive) return;
       // Checking the link and measuring the frame can take time. Count the age from arrival.
+      const id = select ? ++latest : 0;
       const at = attempt.clock.now();
       if (!live()) return;
       const name = frame[0];
@@ -217,10 +253,14 @@ function connection(
       if (reserved.test(name)) return;
       // The owner answers acknowledgements. Its callback is not part of the event.
       if (typeof frame.at(-1) === "function") frame.pop();
+      const previous = arrival;
+      if (select) arrival = { id, at };
       try {
         session.receive(frame, measure(frame), at);
       } catch (cause) {
         current.fail("decode", cause);
+      } finally {
+        arrival = previous;
       }
     }
     return { session, receive };
@@ -314,6 +354,9 @@ export function socketIO<const E extends InputEvents>(
   events: Checked<E>,
   options: SocketIOOptions = {},
 ): Source<E> {
+  const select = options.acks?.room;
+  const localOnly = "Use acks.room on an owned Socket.IO socket without tabs or a worker.";
+  if (select && typeof endpoint !== "function") throw new TypeError(localOnly);
   const check = options.acks?.heartbeat;
   if (check && options.protocol?.heartbeat?.confirms !== true)
     throw new TypeError("For acks.heartbeat, set protocol.heartbeat.confirms to true.");
@@ -337,7 +380,7 @@ export function socketIO<const E extends InputEvents>(
             return;
           }
           socket = peer;
-          link = connection(peer, attempt, owner, options, state, check);
+          link = connection(peer, attempt, owner, options, state, check, select);
           link.start();
         } catch (cause) {
           fail("retry", cause);
@@ -355,5 +398,214 @@ export function socketIO<const E extends InputEvents>(
       };
     };
   };
-  return source({ owner, create }, events, options);
+  const feed = source({ owner, create }, events, options);
+  return select ? Object.assign(feed, { localOnly }) : feed;
+}
+
+type SelectRoom = NonNullable<SocketAcks["room"]>;
+type Room = NonNullable<ReturnType<SelectRoom>>;
+
+// Reserve the eventual leave before writing a join. A failed cleanup keeps its
+// place until another opening proves that this route is clear or the link ends.
+type Fence = {
+  frame: SocketFrame;
+  accept: Room["acceptLeave"];
+  charge: number;
+  cancel?: Stop;
+  check?: Stop;
+  waiting?: (clear: boolean) => void;
+  failed?: boolean;
+};
+
+function checkedRooms(
+  peer: Socket,
+  attempt: Attempt,
+  select: SelectRoom,
+  { answerTimeoutMs = 10000, maxKeys = 4096 }: SocketIOOptions,
+  invoke: <T>(read: () => T) => T | undefined,
+  latest: () => number,
+  arrival: () => { id: number; at: number },
+) {
+  const { clock, live, limits } = attempt;
+  gateOf(attempt).callbackJoins = true;
+  const fences = new Map<string, Fence>();
+  let reservedBytes = 0;
+  attempt.signal.addEventListener(
+    "abort",
+    () => {
+      for (const fence of fences.values()) fence.cancel?.();
+      fences.clear();
+    },
+    { once: true },
+  );
+
+  function leave(key: string, fence: Fence) {
+    const due = clock.now() + answerTimeoutMs;
+    const ticket = confirmation((error, args) => {
+      if (!current()) return;
+      const accepted = error == null && invoke(() => fence.accept(args)) === true;
+      if (current()) finish(accepted);
+    });
+    function current() {
+      if (!live() || fence.cancel !== cancel) return false;
+      if (clock.now() < due) return true;
+      finish(false);
+      return false;
+    }
+    function finish(clear: boolean) {
+      cancel();
+      const next = fence.waiting;
+      delete fence.waiting;
+      if (clear) {
+        fences.delete(key);
+        reservedBytes -= fence.charge;
+      } else fence.failed = true;
+      next?.(clear);
+    }
+    let timer: Stop = noop;
+    function cancel() {
+      ticket.answer = undefined;
+      delete fence.cancel;
+      delete fence.check;
+      timer();
+    }
+    function check() {
+      if (current()) timer = clock.after(due - clock.now(), check);
+    }
+    fence.failed = false;
+    fence.cancel = cancel;
+    fence.check = current;
+    check();
+    try {
+      if (current())
+        peer.timeout(Math.ceil(due - clock.now())).emit(...fence.frame, ticket.receive);
+    } catch {
+      if (current()) finish(false);
+    }
+  }
+
+  function valid(frame: SocketFrame) {
+    return (
+      Array.isArray(frame) &&
+      typeof frame[0] === "string" &&
+      !!frame[0] &&
+      !reserved.test(frame[0]) &&
+      !frame.some((value) => typeof value === "function") &&
+      bytes(frame) <= limits.bytes
+    );
+  }
+
+  return (sink: LocalDelivery, route: Route): Stop | undefined => {
+    const selected = invoke(() => {
+      const spec = select(route);
+      if (spec === undefined) return "ordinary";
+      if (thenable(spec)) return spec;
+      const { join, leave, classifyJoin, acceptLeave } = spec;
+      const budget = bounded(spec.limits, limits);
+      if (
+        !valid(join) ||
+        !valid(leave) ||
+        typeof classifyJoin !== "function" ||
+        typeof acceptLeave !== "function" ||
+        !positive(budget.count) ||
+        !positive(budget.bytes) ||
+        !positive(budget.ageMs)
+      )
+        return;
+      return {
+        join: [...join] as SocketFrame,
+        leave: [...leave] as SocketFrame,
+        classifyJoin,
+        acceptLeave,
+        budget,
+      };
+    });
+    if (selected === "ordinary") {
+      delete sink.timeout;
+      return;
+    }
+    const fail = () => sink.park("retryable");
+    sink.room = noop;
+    if (!selected || !("budget" in selected)) return fail;
+    const room = selected;
+    const { budget } = room;
+    const key = JSON.stringify([sink.event, sink.key]);
+    const charge = bytes(room.leave);
+    let sent: number | undefined,
+      retried = false,
+      used = 0;
+    let held: [unknown, number, number][] | undefined = [];
+    const ticket = confirmation((error, args) => {
+      if (!sink.needed()) return;
+      const answer = error == null && invoke(() => room.classifyJoin(args));
+      if (!sink.needed()) return;
+      if (answer !== "joined") return sink.park(answer === "denied" ? "denied" : "retryable");
+      sink.joined();
+      // Keep appending during activation and publication. A nested arrival
+      // cannot overtake an older item or escape this opening's limits.
+      for (const [data, size, until] of held!) {
+        if (!sink.needed()) return;
+        if (clock.now() >= until) return fail();
+        sink.deliver(data, size, false, until, fail);
+      }
+      held = undefined;
+    });
+    sink.room = (data, size, deadline) => {
+      const frame = arrival();
+      if (sent === undefined || frame.id <= sent || !sink.needed()) return;
+      if (!held) return sink.deliver(data, size, false, deadline);
+      const until = Math.min(deadline, frame.at + budget.ageMs);
+      if (
+        held.length >= Math.min(budget.count, limits.count) ||
+        (used += size) > Math.min(budget.bytes, limits.bytes) ||
+        clock.now() >= until
+      )
+        return fail();
+      held.push([data, size, until]);
+      sink.shorten(until);
+    };
+    function start() {
+      if (!sink.needed()) return;
+      const old = fences.get(key);
+      if (old) {
+        old.waiting = resume;
+        if (old.failed) resume(false);
+        else old.check?.();
+        return;
+      }
+      if (fences.size >= Math.min(maxKeys, limits.count) || reservedBytes + charge > limits.bytes)
+        return fail();
+      try {
+        const writer = peer.timeout(Math.ceil(sink.joinBy - clock.now()));
+        if (!sink.needed()) return;
+        fences.set(key, { frame: room.leave, accept: room.acceptLeave, charge });
+        reservedBytes += charge;
+        sent = latest();
+        writer.emit(...room.join, ticket.receive);
+      } catch {
+        if (ticket.answer) fail();
+      }
+    }
+    function resume(clear: boolean) {
+      if (!sink.needed()) return;
+      if (clear) return start();
+      if (retried) return fail();
+      retried = true;
+      const old = fences.get(key)!;
+      old.waiting = resume;
+      leave(key, old);
+    }
+    sink.signal.addEventListener(
+      "abort",
+      () => {
+        ticket.answer = undefined;
+        const fence = fences.get(key);
+        if (!fence) return;
+        if (fence.waiting === resume) delete fence.waiting;
+        if (sent !== undefined && live() && peer.connected) leave(key, fence);
+      },
+      { once: true },
+    );
+    return start;
+  };
 }

@@ -125,6 +125,7 @@ export function keyed(rule: InputRule, key: (...args: never[]) => string = (name
 export interface Definition extends Source<InputEvents> {
   "eventradio.v1.adapter": Adapter;
   policy: Policy;
+  localOnly?: string;
   claim?: (scope: Scope, label: string) => void;
 }
 

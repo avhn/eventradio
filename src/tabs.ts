@@ -60,6 +60,8 @@ export function tabs<E extends Events>(
   const { name } = options;
   if (typeof name !== "string" || !name.trim())
     throw new TypeError("Shared source: Include the source and account in the tab name.");
+  const spec = feed as Source<E> & Definition;
+  if (spec.localOnly) throw new TypeError(spec.localOnly);
   let locks: LockManager;
   try {
     if (!globalThis.window || !globalThis.navigator?.locks || !globalThis.BroadcastChannel)
@@ -68,7 +70,6 @@ export function tabs<E extends Events>(
   } catch {
     return feed;
   }
-  const spec = feed as Source<E> & Definition;
   if (spec.claim) throw new TypeError("Shared source: Keep local and test emitters in one tab.");
   const adapter: Adapter = {
     owner: "borrowed",

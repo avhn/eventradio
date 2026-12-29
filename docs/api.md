@@ -335,6 +335,9 @@ interface Health {
   /** Count breaks in coverage, not missing messages. A break means the channel may have
    * missed an update, even if the connection stayed open. */
   readonly losses: number;
+  /** A checked room join failed. Release the last listener and subscribe again.
+   * A new connection also retries a retryable failure, but not a denial. */
+  readonly joinFailure?: "retryable" | "denied";
 }
 ```
 
@@ -3328,6 +3331,22 @@ Check replies to outgoing Socket.IO messages on the connection owner.
 
 ```ts
 interface SocketAcks {
+  /** Select a room on an owned socket. Return undefined for ordinary routes.
+   * Do not share this source across tabs or run it in a worker. */
+  readonly room?: (route: Route) =>
+    | undefined
+    | {
+        /** Send this frame to join. The library appends the callback. */
+        readonly join: SocketFrame;
+        /** Confirm cleanup before another opening of this event and key. */
+        readonly leave: SocketFrame;
+        /** Check the server arguments synchronously. Only joined releases held input. */
+        readonly classifyJoin: (args: readonly unknown[]) => "joined" | "retryable" | "denied";
+        /** Only a timely true permits reuse. A new opening can retry cleanup once. */
+        readonly acceptLeave: (args: readonly unknown[]) => boolean;
+        /** Tighten the source limits for messages held before confirmation. */
+        readonly limits?: Partial<Limits>;
+      };
   /** Require a timely callback instead of a pong. Set protocol.heartbeat.confirms
    * to true. An error, a rejected answer or a throw leaves the timeout in place. */
   readonly heartbeat?: {
